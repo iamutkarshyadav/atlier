@@ -619,9 +619,17 @@ export default function LuxuryAdminOrdersPage() {
 
                             <div className="space-y-1 text-2xs">
                               <div className="flex justify-between">
-                                <span className="text-zinc-500">Tracking Code:</span>
-                                <span className="text-zinc-200 font-mono">{trackingCode}</span>
+                                <span className="text-zinc-500">Tracking / AWB:</span>
+                                <span className="text-zinc-200 font-mono">
+                                  {(ord as any).awb_code || trackingCode}
+                                </span>
                               </div>
+                              {(ord as any).carrier_name && (
+                                <div className="flex justify-between">
+                                  <span className="text-zinc-500">3PL Carrier:</span>
+                                  <span className="text-cyan-300">{(ord as any).carrier_name}</span>
+                                </div>
+                              )}
                               <div className="flex justify-between">
                                 <span className="text-zinc-500">Official Invoice:</span>
                                 <span className="text-amber-300 font-mono">{invoiceNum}</span>
@@ -638,7 +646,19 @@ export default function LuxuryAdminOrdersPage() {
                               </div>
                             </div>
 
-                            <div className="pt-2 border-t border-chrome-800 flex gap-2">
+                            <div className="pt-2 border-t border-chrome-800 flex flex-wrap gap-2">
+                              <Link
+                                href={`/dispatch?orderId=${ord.id}`}
+                                className="w-full"
+                              >
+                                <Button
+                                  variant="outline"
+                                  size="sm"
+                                  className="w-full text-2xs bg-cyan-950/30 hover:bg-cyan-900/40 border-cyan-700/70 text-cyan-300 flex items-center justify-center gap-1.5 font-semibold"
+                                >
+                                  <Truck className="w-3.5 h-3.5" /> Open in WMS Pick &amp; Pack
+                                </Button>
+                              </Link>
                               <Link
                                 href={`/invoice/${ord.id}`}
                                 target="_blank"

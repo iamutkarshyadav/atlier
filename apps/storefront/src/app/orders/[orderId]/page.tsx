@@ -126,6 +126,11 @@ export default function OrderLiveTrackingPage() {
                     delivery_partner_id:
                       updated.delivery_partner_id ?? prev.delivery_partner_id,
                     tracking_barcode: updated.tracking_barcode ?? prev.tracking_barcode,
+                    carrier_name: updated.carrier_name ?? prev.carrier_name,
+                    awb_code: updated.awb_code ?? prev.awb_code,
+                    packed_at: updated.packed_at ?? prev.packed_at,
+                    dispatched_at: updated.dispatched_at ?? prev.dispatched_at,
+                    delivered_at: updated.delivered_at ?? prev.delivered_at,
                     updated_at: updated.updated_at ?? new Date().toISOString(),
                   }
                 : prev
@@ -157,6 +162,9 @@ export default function OrderLiveTrackingPage() {
                         try_on_decision:
                           updatedItem.try_on_decision ?? item.try_on_decision,
                         is_kept: updatedItem.is_kept ?? item.is_kept,
+                        picked_from_shelf_id:
+                          updatedItem.picked_from_shelf_id ?? item.picked_from_shelf_id,
+                        picked_at: updatedItem.picked_at ?? item.picked_at,
                       }
                     : item
                 ),

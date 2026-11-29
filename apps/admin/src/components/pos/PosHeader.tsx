@@ -24,6 +24,7 @@ interface PosHeaderProps {
   scannerActive: boolean
   lastScannedBarcode: string | null
   borisMode: boolean
+  shiftActive?: boolean
   onToggleBoris: () => void
   onOpenShiftModal: () => void
   onOpenShortcutsModal: () => void
@@ -40,6 +41,7 @@ export function PosHeader({
   scannerActive,
   lastScannedBarcode,
   borisMode,
+  shiftActive = false,
   onToggleBoris,
   onOpenShiftModal,
   onOpenShortcutsModal,
@@ -89,10 +91,24 @@ export function PosHeader({
         <div className="hidden xl:flex items-center gap-3 border-l border-chrome-800 pl-3 text-3xs text-zinc-400">
           <span>Operator: <strong className="text-zinc-200">{cashierName}</strong></span>
           <span className="text-zinc-600">&bull;</span>
-          <span className="flex items-center gap-1.5">
-            <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
-            <span className="text-emerald-400 font-medium">Shift Active</span>
-          </span>
+          <button
+            type="button"
+            onClick={onOpenShiftModal}
+            className="flex items-center gap-1.5 hover:opacity-80 transition-opacity"
+            title="Manage POS Shift Session"
+          >
+            {shiftActive ? (
+              <>
+                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
+                <span className="text-emerald-400 font-medium">Shift Active</span>
+              </>
+            ) : (
+              <>
+                <span className="w-1.5 h-1.5 rounded-full bg-zinc-500" />
+                <span className="text-zinc-400 font-medium">No Active Shift</span>
+              </>
+            )}
+          </button>
         </div>
       </div>
 

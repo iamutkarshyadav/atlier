@@ -18,6 +18,8 @@ import {
   ArrowRightLeft,
   MapPin,
   Globe,
+  Tags,
+  X,
 } from 'lucide-react'
 import {
   Button,
@@ -25,12 +27,14 @@ import {
 } from '@repo/ui'
 import { createBrowserClient } from '@repo/supabase/browser'
 import {
-  adjustVariantStock,
   getInventoryLevels,
   getVariantShelfPlacements,
   moveShelfStock,
   formatINR,
   DEFAULT_CATEGORIES,
+  normalizeCategoryRow,
+  partitionCategoryTree,
+  resolveProductTaxonomyIds,
   type CompleteInventoryProduct,
   type CompleteInventoryVariant,
   type StoreLocation,
@@ -41,6 +45,7 @@ import {
 import { useLocation } from '@/context/LocationContext'
 import { StatusBadge } from '@/components/ui/StatusBadge'
 import { SlideOverDrawer } from '@/components/ui/SlideOverDrawer'
+import { CategorySubcategorySelector } from '@/components/CategorySubcategorySelector'
 
 interface InventoryDataGridProps {
   initialProducts: CompleteInventoryProduct[]
@@ -53,14 +58,38 @@ export function InventoryDataGrid({
   initialCategories = DEFAULT_CATEGORIES,
   initialLocations = [],
 }: InventoryDataGridProps) {
-  const { locations: contextLocations } = useLocation()
+  const { locations: contextLocations, activeLocationId } = useLocation()
   const activeLocationsList = contextLocations && contextLocations.length > 0 ? contextLocations : initialLocations
 
   const [products, setProducts] = useState<CompleteInventoryProduct[]>(initialProducts)
-  const [categoriesList, setCategoriesList] = useState<Category[]>(initialCategories)
+  const [categoriesList, setCategoriesList] = useState<Category[]>(() =>
+    initialCategories.map(normalizeCategoryRow)
+  )
   const [expandedProductIds, setExpandedProductIds] = useState<Set<string>>(
     new Set(initialProducts.slice(0, 3).map((p) => p.id))
   )
+
+  // Bulk & Inline Category Classification State
+  const [selectedProductIds, setSelectedProductIds] = useState<Set<string>>(new Set())
+  const [bulkCategoryId, setBulkCategoryId] = useState<string>('')
+  const [bulkTaxonomyMeta, setBulkTaxonomyMeta] = useState<{
+    parentCategoryId: string
+    subcategoryId: string
+    effectiveCategoryName: string
+  }>({ parentCategoryId: '', subcategoryId: '', effectiveCategoryName: '' })
+  const [classifyDrawerProduct, setClassifyDrawerProduct] =
+    useState<CompleteInventoryProduct | null>(null)
+  const [drawerCategoryId, setDrawerCategoryId] = useState<string>('')
+  const [drawerTaxonomyMeta, setDrawerTaxonomyMeta] = useState<{
+    parentCategoryId: string
+    subcategoryId: string
+    effectiveCategoryName: string
+  }>({ parentCategoryId: '', subcategoryId: '', effectiveCategoryName: '' })
+  const [isAssigningCategory, setIsAssigningCategory] = useState(false)
+  const [classificationBanner, setClassificationBanner] = useState<{
+    type: 'success' | 'error'
+    message: string
+  } | null>(null)
 
   // Filters
   const [searchQuery, setSearchQuery] = useState('')
@@ -98,35 +127,28 @@ export function InventoryDataGrid({
     )
   }, [activeLocationsList])
 
-  // Build category hierarchy lookup using real categories.parent_id
-  const categoryMap = useMemo(() => {
-    const map = new Map<string, Category>()
-    categoriesList.forEach((c) => map.set(c.id, c))
-    return map
-  }, [categoriesList])
+  // Build category hierarchy lookup using shared partitioner (handles parent_id & legacy tags)
+  const { parents: rootCategories, categoryById } = useMemo(
+    () => partitionCategoryTree(categoriesList),
+    [categoriesList]
+  )
 
-  // Top-level root categories (parent_id is null)
-  const rootCategories = useMemo(() => {
-    return categoriesList.filter((c) => !c.parent_id)
-  }, [categoriesList])
-
-  // Subcategories (parent_id is not null)
-  const allSubcategories = useMemo(() => {
-    return categoriesList.filter((c) => !!c.parent_id)
-  }, [categoriesList])
+  const allSubcategories = useMemo(
+    () => Object.values(categoryById).filter((c) => !!c.parent_id),
+    [categoryById]
+  )
 
   // Dynamic cascading subcategories for current category filter
   const availableSubcategories = useMemo(() => {
     if (categoryFilter === 'all') {
       return allSubcategories
     }
-    // Match either by id or name
-    const selectedCategory = categoriesList.find(
+    const selectedCategory = Object.values(categoryById).find(
       (c) => c.id === categoryFilter || c.name === categoryFilter
     )
     if (!selectedCategory) return allSubcategories
     return allSubcategories.filter((s) => s.parent_id === selectedCategory.id)
-  }, [categoryFilter, categoriesList, allSubcategories])
+  }, [categoryFilter, categoryById, allSubcategories])
 
   // Reset subcategory filter when category filter changes
   const handleCategoryFilterChange = (newCat: string) => {
@@ -134,65 +156,131 @@ export function InventoryDataGrid({
     setSubcategoryFilter('all')
   }
 
-  // Resolve garment's category & subcategory dynamically from categories table
+  // Resolve garment's category & subcategory dynamically using shared taxonomy helper
   const resolveGarmentCategory = (product: CompleteInventoryProduct) => {
-    // 1. Try resolving via category_id
-    if (product.category_id && categoryMap.has(product.category_id)) {
-      const cat = categoryMap.get(product.category_id)!
-      if (cat.parent_id && categoryMap.has(cat.parent_id)) {
-        const parent = categoryMap.get(cat.parent_id)!
-        return {
-          parentCategory: parent.name,
-          parentId: parent.id,
-          subcategory: cat.name,
-          subcategoryId: cat.id,
-        }
-      }
+    const resolved = resolveProductTaxonomyIds(
+      categoriesList,
+      product.category_id,
+      product.category
+    )
+    if (resolved.parentCategory) {
       return {
-        parentCategory: cat.name,
-        parentId: cat.id,
-        subcategory: null,
-        subcategoryId: null,
+        parentCategory: resolved.parentCategory.name,
+        parentId: resolved.parentCategory.id,
+        subcategory: resolved.subcategory?.name ?? null,
+        subcategoryId: resolved.subcategory?.id ?? null,
       }
     }
-
-    // 2. Try resolving via product.category string matching against live categories
-    if (product.category) {
-      const found = categoriesList.find(
-        (c) =>
-          c.name.toLowerCase() === product.category!.toLowerCase() ||
-          c.slug.toLowerCase() === product.category!.toLowerCase()
-      )
-      if (found) {
-        if (found.parent_id && categoryMap.has(found.parent_id)) {
-          const parent = categoryMap.get(found.parent_id)!
-          return {
-            parentCategory: parent.name,
-            parentId: parent.id,
-            subcategory: found.name,
-            subcategoryId: found.id,
-          }
-        }
-        return {
-          parentCategory: found.name,
-          parentId: found.id,
-          subcategory: null,
-          subcategoryId: null,
-        }
-      }
-      return {
-        parentCategory: product.category,
-        parentId: null,
-        subcategory: null,
-        subcategoryId: null,
-      }
-    }
-
     return {
-      parentCategory: 'General',
+      parentCategory: product.category || 'Unassigned',
       parentId: null,
       subcategory: null,
       subcategoryId: null,
+    }
+  }
+
+  const handleCategoryCreated = (created: Category) => {
+    const normalized = normalizeCategoryRow(created)
+    setCategoriesList((prev) =>
+      prev.some((c) => c.id === normalized.id) ? prev : [...prev, normalized]
+    )
+  }
+
+  const toggleProductSelection = (productId: string) => {
+    setSelectedProductIds((prev) => {
+      const next = new Set(prev)
+      if (next.has(productId)) next.delete(productId)
+      else next.add(productId)
+      return next
+    })
+  }
+
+  const openClassifyDrawer = (product: CompleteInventoryProduct) => {
+    const resolved = resolveProductTaxonomyIds(
+      categoriesList,
+      product.category_id,
+      product.category
+    )
+    const fallbackParent = rootCategories[0]
+    const initialEffective =
+      resolved.subcategory?.id ||
+      resolved.parentCategory?.id ||
+      fallbackParent?.id ||
+      ''
+    setClassifyDrawerProduct(product)
+    setDrawerCategoryId(initialEffective)
+    setDrawerTaxonomyMeta({
+      parentCategoryId: resolved.parentCategoryId || fallbackParent?.id || '',
+      subcategoryId: resolved.subcategoryId,
+      effectiveCategoryName:
+        resolved.subcategory?.name ||
+        resolved.parentCategory?.name ||
+        fallbackParent?.name ||
+        '',
+    })
+  }
+
+  const submitCategoryAssignment = async (
+    targetProductIds: string[],
+    meta: { parentCategoryId: string; subcategoryId: string }
+  ) => {
+    if (targetProductIds.length === 0 || !meta.parentCategoryId) return
+    setIsAssigningCategory(true)
+    setClassificationBanner(null)
+    try {
+      const res = await fetch('/api/admin/inventory/assign-category', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          productIds: targetProductIds,
+          parentCategoryId: meta.parentCategoryId,
+          subcategoryId: meta.subcategoryId || null,
+        }),
+      })
+      const json = await res.json()
+      if (!res.ok || !json.success) {
+        throw new Error(json.error || 'Failed to update category assignment')
+      }
+
+      const idSet = new Set(targetProductIds)
+      setProducts((prev) =>
+        prev.map((p) =>
+          idSet.has(p.id)
+            ? {
+                ...p,
+                category_id: json.assignment.categoryId,
+                category: json.assignment.categoryName,
+              }
+            : p
+        )
+      )
+
+      const targetLabel = json.assignment.subcategoryName
+        ? `${json.assignment.parentCategoryName} / ${json.assignment.subcategoryName}`
+        : json.assignment.parentCategoryName
+
+      setClassificationBanner({
+        type: 'success',
+        message: `Assigned ${json.updatedCount} garment${json.updatedCount === 1 ? '' : 's'} to ${targetLabel}.`,
+      })
+
+      if (classifyDrawerProduct && idSet.has(classifyDrawerProduct.id)) {
+        setClassifyDrawerProduct(null)
+      }
+      if (targetProductIds.length > 0) {
+        setSelectedProductIds((prev) => {
+          const next = new Set(prev)
+          targetProductIds.forEach((id) => next.delete(id))
+          return next
+        })
+      }
+    } catch (err: any) {
+      setClassificationBanner({
+        type: 'error',
+        message: err?.message || 'Error updating category assignment.',
+      })
+    } finally {
+      setIsAssigningCategory(false)
     }
   }
 
@@ -369,7 +457,7 @@ export function InventoryDataGrid({
     }
   }
 
-  // Atomic Inline Variant Stock Adjustment
+  // Shelf-Backed Atomic Variant Stock Adjustment (Single-Source-of-Truth + Storefront Revalidation)
   const handleStockAdjustment = async (
     productId: string,
     variantId: string,
@@ -396,17 +484,27 @@ export function InventoryDataGrid({
     )
 
     try {
-      const supabase = createBrowserClient()
-      const res = await adjustVariantStock(supabase, variantId, delta)
+      const apiRes = await fetch('/api/admin/inventory/adjust', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          variantId,
+          delta,
+          locationId: activeLocationId || activeLocationsList[0]?.id || null,
+          notes: 'Inventory Matrix inline cycle count adjustment',
+        }),
+      })
+      const res = await apiRes.json().catch(() => ({}))
 
-      if (res.success && res.newStock !== undefined) {
+      if (apiRes.ok && res.success && res.newStock !== undefined) {
         setProducts((prev) =>
           prev.map((prod) => {
             if (prod.id !== productId) return prod
             const updatedVariants = prod.variants.map((v) =>
-              v.id === variantId ? { ...v, stock: res.newStock! } : v
+              v.id === variantId ? { ...v, stock: res.newStock } : v
             )
-            const nextTotal = res.newProductStock ?? updatedVariants.reduce((sum, v) => sum + v.stock, 0)
+            const nextTotal =
+              res.newProductStock ?? updatedVariants.reduce((sum, v) => sum + v.stock, 0)
             return {
               ...prod,
               stock: nextTotal,
@@ -415,6 +513,25 @@ export function InventoryDataGrid({
             }
           })
         )
+
+        // Refresh multi-location levels & expanded shelf placements to stay 100% synced
+        const supabase = createBrowserClient()
+        const [levels, placements] = await Promise.all([
+          getInventoryLevels(supabase),
+          variantShelves[variantId]
+            ? getVariantShelfPlacements(supabase, variantId)
+            : Promise.resolve(null),
+        ])
+        const map: Record<string, Record<string, number>> = {}
+        levels.forEach((lvl: any) => {
+          const locCode = lvl.location?.code || lvl.location_id
+          if (!map[lvl.variant_id]) map[lvl.variant_id] = {}
+          map[lvl.variant_id][locCode] = (lvl.available ?? lvl.on_hand) || 0
+        })
+        setInventoryLevels(map)
+        if (placements) {
+          setVariantShelves((prev) => ({ ...prev, [variantId]: placements }))
+        }
       }
     } catch (err) {
       console.warn('Stock adjustment exception:', err)
@@ -650,12 +767,100 @@ export function InventoryDataGrid({
         </div>
       </div>
 
+      {/* Classification Feedback Toast Banner */}
+      {classificationBanner && (
+        <div
+          className={`px-3 py-2 border text-xs flex items-center justify-between gap-3 ${
+            classificationBanner.type === 'success'
+              ? 'bg-emerald-950/40 border-emerald-700/60 text-emerald-300'
+              : 'bg-rose-950/40 border-rose-700/60 text-rose-300'
+          }`}
+        >
+          <span>{classificationBanner.message}</span>
+          <button
+            type="button"
+            onClick={() => setClassificationBanner(null)}
+            className="text-zinc-400 hover:text-white p-0.5"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
+      {/* Bulk Taxonomy Assignment Bar (visible when 1+ garments checked) */}
+      {selectedProductIds.size > 0 && (
+        <div className="bg-chrome-900 border border-emerald-700/70 p-3 flex flex-col lg:flex-row lg:items-end justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <span className="px-2 py-0.5 bg-emerald-950 border border-emerald-700 text-emerald-300 text-2xs font-mono font-bold">
+              {selectedProductIds.size} SELECTED
+            </span>
+            <span className="text-xs text-zinc-200 font-medium">
+              Bulk Assign Category & Subcategory
+            </span>
+            <button
+              type="button"
+              onClick={() => setSelectedProductIds(new Set())}
+              className="text-2xs font-mono text-zinc-400 hover:text-zinc-200 underline"
+            >
+              Clear
+            </button>
+          </div>
+
+          <div className="flex flex-col sm:flex-row sm:items-end gap-2.5 flex-1 min-w-0 lg:max-w-2xl">
+            <div className="flex-1 min-w-0">
+              <CategorySubcategorySelector
+                compact
+                showQuickCreate
+                categories={categoriesList}
+                value={bulkCategoryId}
+                onChange={(effectiveId, meta) => {
+                  setBulkCategoryId(effectiveId)
+                  setBulkTaxonomyMeta(meta)
+                }}
+                onCategoryCreated={handleCategoryCreated}
+              />
+            </div>
+            <Button
+              type="button"
+              size="sm"
+              disabled={!bulkTaxonomyMeta.parentCategoryId || isAssigningCategory}
+              isLoading={isAssigningCategory}
+              onClick={() =>
+                submitCategoryAssignment(Array.from(selectedProductIds), bulkTaxonomyMeta)
+              }
+              className="h-8 px-3 bg-emerald-700 hover:bg-emerald-600 text-white font-mono text-2xs uppercase tracking-wider rounded-none shrink-0"
+            >
+              Apply Classification
+            </Button>
+          </div>
+        </div>
+      )}
+
       {/* Main Multi-Location Matrix Table */}
       <div className="bg-chrome-900 border border-chrome-800 overflow-x-auto select-none">
         <table className="w-full text-left text-xs border-collapse">
           <thead>
             <tr className="border-b border-chrome-800 bg-chrome-950 text-3xs uppercase tracking-wider text-zinc-400">
-              <th className="py-2 px-3 w-8"></th>
+              <th className="py-2 px-3 w-14">
+                <div className="flex items-center gap-2">
+                  <input
+                    type="checkbox"
+                    aria-label="Select all visible garments"
+                    checked={
+                      filteredProducts.length > 0 &&
+                      filteredProducts.every((p) => selectedProductIds.has(p.id))
+                    }
+                    onChange={(e) => {
+                      if (e.target.checked) {
+                        setSelectedProductIds(new Set(filteredProducts.map((p) => p.id)))
+                      } else {
+                        setSelectedProductIds(new Set())
+                      }
+                    }}
+                    className="w-3.5 h-3.5 accent-emerald-600 cursor-pointer"
+                  />
+                </div>
+              </th>
               <th className="py-2 px-3 font-semibold">SKU / Garment</th>
               <th className="py-2 px-3 font-semibold">Category & Subcategory</th>
               <th className="py-2 px-3 font-semibold text-right">Price / MRP</th>
@@ -692,19 +897,28 @@ export function InventoryDataGrid({
                       isExpanded ? 'bg-chrome-850/50' : ''
                     }`}
                   >
-                    {/* Expand Toggle */}
+                    {/* Selection Checkbox & Expand Toggle */}
                     <td className="py-2 px-3 text-center">
-                      <button
-                        onClick={() => toggleRowExpansion(product.id)}
-                        className="p-1 text-zinc-400 hover:text-zinc-100"
-                        title={isExpanded ? 'Collapse Variants' : 'Expand Variants'}
-                      >
-                        {isExpanded ? (
-                          <ChevronDown className="w-3.5 h-3.5" />
-                        ) : (
-                          <ChevronRight className="w-3.5 h-3.5" />
-                        )}
-                      </button>
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          type="checkbox"
+                          aria-label={`Select ${product.title}`}
+                          checked={selectedProductIds.has(product.id)}
+                          onChange={() => toggleProductSelection(product.id)}
+                          className="w-3.5 h-3.5 accent-emerald-600 cursor-pointer"
+                        />
+                        <button
+                          onClick={() => toggleRowExpansion(product.id)}
+                          className="p-1 text-zinc-400 hover:text-zinc-100"
+                          title={isExpanded ? 'Collapse Variants' : 'Expand Variants'}
+                        >
+                          {isExpanded ? (
+                            <ChevronDown className="w-3.5 h-3.5" />
+                          ) : (
+                            <ChevronRight className="w-3.5 h-3.5" />
+                          )}
+                        </button>
+                      </div>
                     </td>
 
                     {/* Garment Title & Image */}
@@ -742,17 +956,27 @@ export function InventoryDataGrid({
 
                     {/* Dynamic Category & Subcategory Hierarchy */}
                     <td className="py-2 px-3">
-                      <div className="space-y-0.5">
-                        <span className="text-zinc-200 text-xs font-medium block">
-                          {hierarchy.parentCategory}
-                        </span>
-                        {hierarchy.subcategory ? (
-                          <span className="inline-block px-1.5 py-0.5 text-3xs font-mono bg-chrome-950 text-zinc-400 border border-chrome-800">
-                            {hierarchy.subcategory}
+                      <div className="flex items-start justify-between gap-2 group/cat">
+                        <div className="space-y-0.5 min-w-0">
+                          <span className="text-zinc-200 text-xs font-medium block truncate">
+                            {hierarchy.parentCategory}
                           </span>
-                        ) : (
-                          <span className="text-zinc-600 text-3xs font-mono">—</span>
-                        )}
+                          {hierarchy.subcategory ? (
+                            <span className="inline-block px-1.5 py-0.5 text-3xs font-mono bg-chrome-950 text-zinc-400 border border-chrome-800">
+                              {hierarchy.subcategory}
+                            </span>
+                          ) : (
+                            <span className="text-zinc-600 text-3xs font-mono">—</span>
+                          )}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => openClassifyDrawer(product)}
+                          title="Move / Reclassify Category & Subcategory"
+                          className="p-1 text-zinc-500 hover:text-emerald-400 hover:bg-chrome-800 transition-colors shrink-0"
+                        >
+                          <Tags className="w-3 h-3" />
+                        </button>
                       </div>
                     </td>
 
@@ -1128,6 +1352,69 @@ export function InventoryDataGrid({
           </div>
         </div>
       )}
+
+      {/* Single-Garment Category & Subcategory Reclassification Drawer */}
+      <SlideOverDrawer
+        isOpen={!!classifyDrawerProduct}
+        onClose={() => setClassifyDrawerProduct(null)}
+        title="Classify Garment Taxonomy"
+        description={
+          classifyDrawerProduct
+            ? `Assign ${classifyDrawerProduct.title} to a Parent Category and optional Subcategory`
+            : undefined
+        }
+        width="md"
+      >
+        {classifyDrawerProduct && (
+          <div className="space-y-5">
+            <div className="p-3 bg-chrome-950 border border-chrome-800 space-y-1">
+              <div className="text-xs font-semibold text-zinc-100">
+                {classifyDrawerProduct.title}
+              </div>
+              <div className="text-2xs font-mono text-zinc-400">
+                Current: {resolveGarmentCategory(classifyDrawerProduct).parentCategory}
+                {resolveGarmentCategory(classifyDrawerProduct).subcategory
+                  ? ` / ${resolveGarmentCategory(classifyDrawerProduct).subcategory}`
+                  : ''}
+              </div>
+            </div>
+
+            <CategorySubcategorySelector
+              categories={categoriesList}
+              value={drawerCategoryId}
+              onChange={(effectiveId, meta) => {
+                setDrawerCategoryId(effectiveId)
+                setDrawerTaxonomyMeta(meta)
+              }}
+              onCategoryCreated={handleCategoryCreated}
+            />
+
+            <div className="pt-3 border-t border-chrome-800 flex items-center justify-end gap-2">
+              <Button
+                type="button"
+                variant="terminal"
+                size="sm"
+                onClick={() => setClassifyDrawerProduct(null)}
+                className="h-8 px-3 text-2xs font-mono rounded-none"
+              >
+                Cancel
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                disabled={!drawerTaxonomyMeta.parentCategoryId || isAssigningCategory}
+                isLoading={isAssigningCategory}
+                onClick={() =>
+                  submitCategoryAssignment([classifyDrawerProduct.id], drawerTaxonomyMeta)
+                }
+                className="h-8 px-4 bg-emerald-700 hover:bg-emerald-600 text-white font-mono text-2xs uppercase tracking-wider rounded-none"
+              >
+                Save Classification
+              </Button>
+            </div>
+          </div>
+        )}
+      </SlideOverDrawer>
     </div>
   )
 }

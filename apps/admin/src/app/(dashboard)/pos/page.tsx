@@ -611,6 +611,7 @@ export default function PosTerminalPage() {
         scannerActive={scannerActive}
         lastScannedBarcode={lastScannedBarcode}
         borisMode={borisModalOpen}
+        shiftActive={Boolean(activePosSession?.is_active)}
         onToggleBoris={() => setBorisModalOpen((prev) => !prev)}
         onOpenShiftModal={() => setShiftModalOpen(true)}
         onOpenShortcutsModal={() => setShortcutsModalOpen(true)}

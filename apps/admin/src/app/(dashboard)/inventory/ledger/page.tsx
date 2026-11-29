@@ -113,8 +113,12 @@ export default function InventoryLedgerPage() {
             <option value="online_fulfillment">Online Dispatch / Pick</option>
             <option value="transfer_out">Stock Transfer (Out)</option>
             <option value="transfer_in">Stock Transfer (In)</option>
+            <option value="transit_loss">Transfer Transit Loss</option>
             <option value="cycle_count_adjustment">Cycle Count Adjustment</option>
             <option value="boris_return">In-Store Return (BORIS)</option>
+            <option value="quarantine_isolate">Quarantine Isolation</option>
+            <option value="quarantine_release">Quarantine Release to Sellable</option>
+            <option value="shrinkage_writeoff">Shrinkage / Write-Off</option>
           </select>
         </div>
       </div>

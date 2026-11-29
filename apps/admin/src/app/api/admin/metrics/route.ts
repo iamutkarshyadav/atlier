@@ -1,70 +1,196 @@
-import { NextResponse } from 'next/server'
+import { NextRequest, NextResponse } from 'next/server'
 import { createServiceRoleClient } from '@repo/supabase/server'
+import {
+  buildAdminNotificationAlerts,
+  ORDER_OPEN_STATUSES,
+  ORDER_PICK_QUEUE_STATUSES,
+  PO_OPEN_STATUSES,
+  QUARANTINE_ZONE_TYPES,
+  TRANSFER_PENDING_STATUSES,
+  type AdminMetricsSummary,
+} from '@repo/supabase/utils'
+import { resolveAdminStaffContext } from '@/lib/adminAuth'
 
 export const dynamic = 'force-dynamic'
 
-export async function GET() {
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+export async function GET(req: NextRequest) {
   try {
+    const auth = await resolveAdminStaffContext()
+    if (!auth.authorized && process.env.NODE_ENV === 'production') {
+      return NextResponse.json({ success: false, error: 'Unauthorized' }, { status: 401 })
+    }
+
+    const { searchParams } = new URL(req.url)
+    const rawLocationId = searchParams.get('locationId')
+    const locationId =
+      rawLocationId && UUID_REGEX.test(rawLocationId.trim()) ? rawLocationId.trim() : null
+
     const supabase = createServiceRoleClient()
 
-    // 1. Open / in-flight orders count
-    const { count: openOrdersCount } = await supabase
+    // 1. POS active register shifts
+    let posQuery = supabase
+      .from('pos_sessions')
+      .select('id', { count: 'exact', head: true })
+      .eq('is_active', true)
+    if (locationId) {
+      posQuery = posQuery.eq('location_id', locationId)
+    }
+
+    // 2. Open / in-flight omnichannel orders
+    let openOrdersQuery = supabase
       .from('orders')
       .select('id', { count: 'exact', head: true })
-      .in('status', ['pending', 'processing', 'out_for_delivery'])
+      .in('status', [...ORDER_OPEN_STATUSES])
+    if (locationId) {
+      openOrdersQuery = openOrdersQuery.eq('fulfillment_location_id', locationId)
+    }
 
-    // 2. Low-stock / depleted products count
-    const { count: lowStockCount } = await supabase
-      .from('products')
+    // 3. Orders awaiting pick / pack / dispatch
+    let pickOrdersQuery = supabase
+      .from('orders')
       .select('id', { count: 'exact', head: true })
-      .lte('stock', 15)
-      .eq('is_archived', false)
-
-    // 3. Pending transfers count
-    let pendingTransfersCount = 0
-    try {
-      const { count } = await supabase
-        .from('stock_transfers')
-        .select('id', { count: 'exact', head: true })
-        .in('status', ['requested', 'picked', 'in_transit'])
-      pendingTransfersCount = count ?? 0
-    } catch {
-      pendingTransfersCount = 0
+      .in('status', [...ORDER_PICK_QUEUE_STATUSES])
+    if (locationId) {
+      pickOrdersQuery = pickOrdersQuery.eq('fulfillment_location_id', locationId)
     }
 
-    // 4. Open purchase orders awaiting GRN receipt
-    let openPoCount = 0
-    try {
-      const { count } = await supabase
-        .from('purchase_orders')
-        .select('id', { count: 'exact', head: true })
-        .in('status', ['issued', 'partially_received'])
-      openPoCount = count ?? 0
-    } catch {
-      openPoCount = 0
+    // 4. Active Bolt Concierge Try-On orders
+    let boltOrdersQuery = supabase
+      .from('orders')
+      .select('id', { count: 'exact', head: true })
+      .in('status', [...ORDER_OPEN_STATUSES])
+      .or('delivery_mode.eq.try_on,order_type.eq.bolt_try_on')
+    if (locationId) {
+      boltOrdersQuery = boltOrdersQuery.eq('fulfillment_location_id', locationId)
     }
 
-    // 5. Pending reviews requiring moderation
-    let pendingReviewsCount = 0
-    try {
-      const { count } = await supabase
-        .from('product_reviews')
-        .select('id', { count: 'exact', head: true })
-        .eq('status', 'pending')
-      pendingReviewsCount = count ?? 0
-    } catch {
-      pendingReviewsCount = 0
+    // 5. Low-stock items (location-scoped inventory_levels when a facility is active, else global products)
+    const lowStockPromise = locationId
+      ? supabase
+          .from('inventory_levels')
+          .select('id', { count: 'exact', head: true })
+          .eq('location_id', locationId)
+          .lte('available', 15)
+      : supabase
+          .from('products')
+          .select('id', { count: 'exact', head: true })
+          .lte('stock', 15)
+          .eq('is_archived', false)
+
+    // 6. Pending stock transfers
+    let transfersQuery = supabase
+      .from('stock_transfers')
+      .select('id', { count: 'exact', head: true })
+      .in('status', [...TRANSFER_PENDING_STATUSES])
+    if (locationId) {
+      transfersQuery = transfersQuery.or(
+        `source_location_id.eq.${locationId},destination_location_id.eq.${locationId}`
+      )
     }
+
+    // 7. Open purchase orders awaiting GRN
+    let poQuery = supabase
+      .from('purchase_orders')
+      .select('id', { count: 'exact', head: true })
+      .in('status', [...PO_OPEN_STATUSES])
+    if (locationId) {
+      poQuery = poQuery.eq('destination_location_id', locationId)
+    }
+
+    // 8. Pending return requests
+    const returnsPromise = supabase
+      .from('return_requests')
+      .select('id', { count: 'exact', head: true })
+      .in('status', ['requested', 'approved'])
+
+    // 9. Pending customer reviews
+    const reviewsPromise = supabase
+      .from('product_reviews')
+      .select('id', { count: 'exact', head: true })
+      .eq('status', 'pending')
+
+    // 10. Quarantine shelf holds (active shelves in quarantine zones with quantity > 0)
+    let shelvesQuery = supabase.from('shelves').select('id, zone_id, location_id').eq('is_active', true)
+    if (locationId) {
+      shelvesQuery = shelvesQuery.eq('location_id', locationId)
+    }
+
+    const [
+      posRes,
+      openOrdersRes,
+      pickOrdersRes,
+      boltOrdersRes,
+      lowStockRes,
+      transfersRes,
+      poRes,
+      returnsRes,
+      reviewsRes,
+      shelvesRes,
+      zonesRes,
+      quarantineInvRes,
+    ] = await Promise.all([
+      posQuery,
+      openOrdersQuery,
+      pickOrdersQuery,
+      boltOrdersQuery,
+      lowStockPromise,
+      transfersQuery,
+      poQuery,
+      returnsPromise,
+      reviewsPromise,
+      shelvesQuery,
+      supabase.from('location_zones').select('*'),
+      supabase.from('shelf_inventory').select('shelf_id, quantity').gt('quantity', 0),
+    ])
+
+    const zoneTypes = new Map<string, string>(
+      ((zonesRes.data || []) as Array<Record<string, any>>).map((z) => [
+        z.id,
+        String(z.type || z.zone_type || 'bulk_storage'),
+      ])
+    )
+    const quarantineShelfIds = new Set<string>()
+    for (const sh of shelvesRes.data || []) {
+      const zt = zoneTypes.get(sh.zone_id) || 'bulk_storage'
+      if ((QUARANTINE_ZONE_TYPES as readonly string[]).includes(zt)) {
+        quarantineShelfIds.add(sh.id)
+      }
+    }
+
+    let quarantineItemsCount = 0
+    for (const row of quarantineInvRes.data || []) {
+      if (quarantineShelfIds.has(row.shelf_id) && (row.quantity || 0) > 0) {
+        quarantineItemsCount += 1
+      }
+    }
+
+    const pendingPickOrdersCount = pickOrdersRes.error ? 0 : pickOrdersRes.count ?? 0
+    const pendingReturnsCount = returnsRes.error ? 0 : returnsRes.count ?? 0
+
+    const metrics: AdminMetricsSummary = {
+      activePosSessionsCount: posRes.error ? 0 : posRes.count ?? 0,
+      openOrdersCount: openOrdersRes.error ? 0 : openOrdersRes.count ?? 0,
+      pendingPickOrdersCount,
+      activeBoltCount: boltOrdersRes.error ? 0 : boltOrdersRes.count ?? 0,
+      pendingReturnsCount,
+      quarantineItemsCount,
+      outboundQueueCount: pendingPickOrdersCount + pendingReturnsCount + quarantineItemsCount,
+      lowStockCount: lowStockRes.error ? 0 : lowStockRes.count ?? 0,
+      pendingTransfersCount: transfersRes.error ? 0 : transfersRes.count ?? 0,
+      openPoCount: poRes.error ? 0 : poRes.count ?? 0,
+      pendingReviewsCount: reviewsRes.error ? 0 : reviewsRes.count ?? 0,
+    }
+
+    const alerts = buildAdminNotificationAlerts(metrics)
 
     return NextResponse.json({
       success: true,
-      metrics: {
-        openOrdersCount: openOrdersCount ?? 0,
-        lowStockCount: lowStockCount ?? 0,
-        pendingTransfersCount,
-        openPoCount,
-        pendingReviewsCount,
-      },
+      locationId: locationId || 'ALL',
+      metrics,
+      alerts,
+      updatedAt: new Date().toISOString(),
     })
   } catch (err: any) {
     return NextResponse.json(

@@ -24,10 +24,13 @@ import {
   Printer,
   CheckCircle2,
   AlertTriangle,
+  Bell,
+  RefreshCw,
 } from 'lucide-react'
 import { createBrowserClient } from '@repo/supabase/browser'
 import { useLocation } from '@/context/LocationContext'
 import { useTheme } from '@/context/ThemeContext'
+import { useAdminMetrics } from '@/context/AdminMetricsContext'
 import { useBarcodeScanner } from '@/lib/useBarcodeScanner'
 import { StatusBadge } from '@/components/ui/StatusBadge'
 
@@ -58,18 +61,21 @@ const AVAILABLE_FONTS = [
 export function AdminHeader() {
   const router = useRouter()
   const { locations, activeLocation, setActiveLocation, activeLocationCode } = useLocation()
-  const { theme, toggleTheme, isLight } = useTheme()
+  const { toggleTheme, isLight } = useTheme()
+  const { alerts, totalAlertCount, isRefreshing, lastUpdatedAt, refreshMetrics } = useAdminMetrics()
 
   const [staffName, setStaffName] = useState('Staff Operator')
   const [staffEmail, setStaffEmail] = useState('operator@atelier.internal')
   const [staffRole, setStaffRole] = useState<'admin' | 'warehouse_manager' | 'store_manager' | 'pos_cashier'>('admin')
   const [locationDropdownOpen, setLocationDropdownOpen] = useState(false)
+  const [notificationsOpen, setNotificationsOpen] = useState(false)
   const [fontDropdownOpen, setFontDropdownOpen] = useState(false)
   const [selectedFont, setSelectedFont] = useState('plus-jakarta')
   const [paletteOpen, setPaletteOpen] = useState(false)
   const [searchQuery, setSearchQuery] = useState('')
   const searchInputRef = useRef<HTMLInputElement>(null)
   const dropdownRef = useRef<HTMLDivElement>(null)
+  const notifDropdownRef = useRef<HTMLDivElement>(null)
   const fontDropdownRef = useRef<HTMLDivElement>(null)
 
   // Live Action Drawer States (Hardware Scanner Resolutions)
@@ -127,6 +133,7 @@ export function AdminHeader() {
       } else if (e.key === 'Escape') {
         setPaletteOpen(false)
         setLocationDropdownOpen(false)
+        setNotificationsOpen(false)
       }
     }
     window.addEventListener('keydown', handleKeyDown)
@@ -138,6 +145,9 @@ export function AdminHeader() {
     const handleClickOutside = (e: MouseEvent) => {
       if (dropdownRef.current && !dropdownRef.current.contains(e.target as Node)) {
         setLocationDropdownOpen(false)
+      }
+      if (notifDropdownRef.current && !notifDropdownRef.current.contains(e.target as Node)) {
+        setNotificationsOpen(false)
       }
       if (fontDropdownRef.current && !fontDropdownRef.current.contains(e.target as Node)) {
         setFontDropdownOpen(false)
@@ -434,8 +444,128 @@ export function AdminHeader() {
           </button>
         </div>
 
-        {/* Right: Staff Profile Chip & Session Actions */}
+        {/* Right: Live Operations Notification Center, Staff Profile & Session Actions */}
         <div className="flex items-center gap-3">
+          {/* Live Operations Notification Center */}
+          <div className="relative" ref={notifDropdownRef}>
+            <button
+              type="button"
+              onClick={() => setNotificationsOpen((prev) => !prev)}
+              className="relative p-1.5 text-zinc-300 hover:text-white hover:bg-chrome-900 transition-colors border border-chrome-800 bg-chrome-900/60 rounded flex items-center gap-1.5"
+              title={
+                totalAlertCount > 0
+                  ? `${totalAlertCount} active operational alert(s) (${activeLocationCode})`
+                  : `All queues clear (${activeLocationCode})`
+              }
+              aria-label="Live Operational Alerts"
+            >
+              <Bell className="w-3.5 h-3.5 text-zinc-300" />
+              {totalAlertCount > 0 && (
+                <>
+                  <span className="text-2xs font-mono font-bold px-1.5 py-0.2 rounded-full bg-rose-950/70 text-rose-300 border border-rose-800/70 tabular-nums leading-tight">
+                    {totalAlertCount > 99 ? '99+' : totalAlertCount}
+                  </span>
+                  {alerts.some((a) => a.severity === 'critical' || a.severity === 'live') && (
+                    <span className="relative flex h-1.5 w-1.5">
+                      <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
+                      <span className="relative inline-flex rounded-full h-1.5 w-1.5 bg-emerald-500" />
+                    </span>
+                  )}
+                </>
+              )}
+            </button>
+
+            {notificationsOpen && (
+              <div className="absolute right-0 top-full mt-1.5 w-80 sm:w-96 bg-chrome-900 border border-chrome-750 shadow-2xl z-50 font-mono text-xs">
+                <div className="px-3 py-2 border-b border-chrome-800 bg-chrome-950 flex items-center justify-between">
+                  <div>
+                    <div className="text-3xs uppercase tracking-wider text-zinc-300 font-bold">
+                      Live Operational Alerts &bull; {activeLocationCode}
+                    </div>
+                    <div className="text-[10px] text-zinc-500">
+                      {lastUpdatedAt
+                        ? `Synced ${new Date(lastUpdatedAt).toLocaleTimeString([], {
+                            hour: '2-digit',
+                            minute: '2-digit',
+                            second: '2-digit',
+                          })}`
+                        : 'Connecting realtime feed...'}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => refreshMetrics()}
+                    className="p-1 text-zinc-400 hover:text-white hover:bg-chrome-850 rounded transition-colors"
+                    title="Refresh live alerts"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${isRefreshing ? 'animate-spin text-emerald-400' : ''}`} />
+                  </button>
+                </div>
+
+                {alerts.length === 0 ? (
+                  <div className="px-4 py-8 text-center text-zinc-400 space-y-1">
+                    <CheckCircle2 className="w-5 h-5 text-emerald-400 mx-auto" />
+                    <div className="text-xs font-semibold text-zinc-200">All Operations Clear</div>
+                    <div className="text-[11px] text-zinc-500">
+                      Zero pending orders, transfers, low-stock items, or holds for {activeLocationCode}.
+                    </div>
+                  </div>
+                ) : (
+                  <div className="max-h-80 overflow-y-auto divide-y divide-chrome-800">
+                    {alerts.map((alert) => {
+                      const dotClass =
+                        alert.severity === 'critical'
+                          ? 'bg-rose-500'
+                          : alert.severity === 'warning'
+                            ? 'bg-amber-400'
+                            : alert.severity === 'live'
+                              ? 'bg-emerald-400'
+                              : 'bg-zinc-400'
+
+                      const badgeClass =
+                        alert.severity === 'critical'
+                          ? 'bg-rose-950/70 text-rose-300 border-rose-800/70'
+                          : alert.severity === 'warning'
+                            ? 'bg-amber-950/70 text-amber-300 border-amber-800/70'
+                            : alert.severity === 'live'
+                              ? 'bg-emerald-950/70 text-emerald-300 border-emerald-800/70'
+                              : 'bg-zinc-800 text-zinc-300 border-zinc-700'
+
+                      return (
+                        <button
+                          key={alert.id}
+                          type="button"
+                          onClick={() => {
+                            setNotificationsOpen(false)
+                            router.push(alert.href)
+                          }}
+                          className="w-full text-left px-3 py-2.5 hover:bg-chrome-850 transition-colors flex items-start justify-between gap-3"
+                        >
+                          <div className="flex items-start gap-2.5 min-w-0">
+                            <span className={`w-2 h-2 rounded-full mt-1 shrink-0 ${dotClass}`} />
+                            <div className="min-w-0">
+                              <div className="text-xs font-semibold text-zinc-100 truncate">
+                                {alert.title}
+                              </div>
+                              <div className="text-[11px] font-sans text-zinc-400 truncate mt-0.5">
+                                {alert.detail}
+                              </div>
+                            </div>
+                          </div>
+                          <span
+                            className={`px-1.5 py-0.5 text-2xs font-bold border rounded-full shrink-0 tabular-nums ${badgeClass}`}
+                          >
+                            {alert.count > 99 ? '99+' : alert.count}
+                          </span>
+                        </button>
+                      )
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+
           <div className="flex items-center gap-2 text-xs font-mono">
             <div className="hidden md:flex flex-col text-right leading-tight">
               <span className="text-zinc-200 font-semibold truncate max-w-[150px]">{staffName}</span>

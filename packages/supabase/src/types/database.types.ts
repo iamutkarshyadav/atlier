@@ -69,6 +69,10 @@ export type InventoryMovementType =
   | 'outbound_pick'
   | 'try_on_restock'
   | 'quarantine_isolate'
+  | 'transit_loss'
+  | 'transfer_discrepancy'
+  | 'quarantine_release'
+  | 'shrinkage_writeoff'
 
 export type PoStatus = 'draft' | 'issued' | 'partially_received' | 'received' | 'cancelled'
 export type QcStatus = 'accepted' | 'rejected_damaged' | 'pending_qc'
@@ -695,6 +699,10 @@ export interface Database {
           eway_bill_number: string | null
           dispatched_at: string | null
           received_at: string | null
+          cancelled_at?: string | null
+          receiving_notes?: string | null
+          dispatched_by?: string | null
+          received_by?: string | null
           created_by: string | null
           created_at: string
           updated_at: string
@@ -708,6 +716,10 @@ export interface Database {
           eway_bill_number?: string | null
           dispatched_at?: string | null
           received_at?: string | null
+          cancelled_at?: string | null
+          receiving_notes?: string | null
+          dispatched_by?: string | null
+          received_by?: string | null
           created_by?: string | null
           created_at?: string
           updated_at?: string
@@ -721,6 +733,10 @@ export interface Database {
           eway_bill_number?: string | null
           dispatched_at?: string | null
           received_at?: string | null
+          cancelled_at?: string | null
+          receiving_notes?: string | null
+          dispatched_by?: string | null
+          received_by?: string | null
           created_by?: string | null
           created_at?: string
           updated_at?: string
@@ -746,27 +762,36 @@ export interface Database {
           transfer_id: string
           variant_id: string
           source_shelf_id: string | null
+          destination_shelf_id?: string | null
           quantity_requested: number
           quantity_shipped: number
           quantity_received: number
+          quantity_damaged?: number
+          discrepancy_notes?: string | null
         }
         Insert: {
           id?: string
           transfer_id: string
           variant_id: string
           source_shelf_id?: string | null
+          destination_shelf_id?: string | null
           quantity_requested: number
           quantity_shipped?: number
           quantity_received?: number
+          quantity_damaged?: number
+          discrepancy_notes?: string | null
         }
         Update: {
           id?: string
           transfer_id?: string
           variant_id?: string
           source_shelf_id?: string | null
+          destination_shelf_id?: string | null
           quantity_requested?: number
           quantity_shipped?: number
           quantity_received?: number
+          quantity_damaged?: number
+          discrepancy_notes?: string | null
         }
         Relationships: [
           {
@@ -1344,6 +1369,13 @@ export interface Database {
           coupon_code?: string | null
           discount_breakdown?: Json | null
           margin_protected?: boolean | null
+          carrier_name?: string | null
+          awb_code?: string | null
+          package_weight_kg?: number | null
+          package_dimensions?: string | null
+          packed_at?: string | null
+          dispatched_at?: string | null
+          delivered_at?: string | null
           created_at: string
           updated_at: string
         }
@@ -1386,6 +1418,13 @@ export interface Database {
           coupon_code?: string | null
           discount_breakdown?: Json | null
           margin_protected?: boolean | null
+          carrier_name?: string | null
+          awb_code?: string | null
+          package_weight_kg?: number | null
+          package_dimensions?: string | null
+          packed_at?: string | null
+          dispatched_at?: string | null
+          delivered_at?: string | null
           created_at?: string
           updated_at?: string
         }
@@ -1428,6 +1467,13 @@ export interface Database {
           coupon_code?: string | null
           discount_breakdown?: Json | null
           margin_protected?: boolean | null
+          carrier_name?: string | null
+          awb_code?: string | null
+          package_weight_kg?: number | null
+          package_dimensions?: string | null
+          packed_at?: string | null
+          dispatched_at?: string | null
+          delivered_at?: string | null
           created_at?: string
           updated_at?: string
         }
@@ -1481,6 +1527,11 @@ export interface Database {
           try_on_decision: TryOnDecision
           rejection_reason: string | null
           picked_from_shelf_id?: string | null
+          picked_at?: string | null
+          picked_by?: string | null
+          pick_tote_id?: string | null
+          return_inwarded_at?: string | null
+          return_refund_mode?: string | null
           hsn_code?: string | null
           cgst_rate?: number | null
           cgst_amount?: number | null
@@ -1506,6 +1557,11 @@ export interface Database {
           try_on_decision?: TryOnDecision
           rejection_reason?: string | null
           picked_from_shelf_id?: string | null
+          picked_at?: string | null
+          picked_by?: string | null
+          pick_tote_id?: string | null
+          return_inwarded_at?: string | null
+          return_refund_mode?: string | null
           hsn_code?: string | null
           cgst_rate?: number | null
           cgst_amount?: number | null
@@ -1531,6 +1587,11 @@ export interface Database {
           try_on_decision?: TryOnDecision
           rejection_reason?: string | null
           picked_from_shelf_id?: string | null
+          picked_at?: string | null
+          picked_by?: string | null
+          pick_tote_id?: string | null
+          return_inwarded_at?: string | null
+          return_refund_mode?: string | null
           hsn_code?: string | null
           cgst_rate?: number | null
           cgst_amount?: number | null
@@ -2432,6 +2493,7 @@ export interface Database {
           p_scanned_shelf_barcode: string
           p_scanned_variant_barcode?: string | null
           p_operator_id?: string | null
+          p_tote_id?: string | null
         }
         Returns: Json
       }
@@ -2453,6 +2515,28 @@ export interface Database {
         }
         Returns: Json
       }
+      approve_and_inward_return_request: {
+        Args: {
+          p_return_request_id: string
+          p_action: string
+          p_qc_condition?: string
+          p_target_shelf_id?: string | null
+          p_operator_id?: string | null
+          p_notes?: string | null
+        }
+        Returns: Json
+      }
+      adjust_variant_stock_on_shelf: {
+        Args: {
+          p_variant_id: string
+          p_delta: number
+          p_location_id?: string | null
+          p_shelf_id?: string | null
+          p_operator_id?: string | null
+          p_notes?: string | null
+        }
+        Returns: Json
+      }
       execute_stock_transfer_lifecycle: {
         Args: {
           p_transfer_id: string
@@ -2460,6 +2544,7 @@ export interface Database {
           p_target_shelf_id?: string | null
           p_operator_id?: string | null
           p_notes?: string | null
+          p_items_payload?: Json | null
         }
         Returns: Json
       }

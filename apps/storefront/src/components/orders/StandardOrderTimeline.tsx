@@ -17,12 +17,13 @@ const STANDARD_STAGES = [
   { key: 'delivered', label: 'Delivered' },
 ] as const
 
-function resolveStandardStageIndex(status: string): number {
-  switch (status) {
+function resolveStandardStageIndex(order: OrderWithItems): number {
+  const hasPickedItems = (order.order_items || []).some((it) => Boolean(it.picked_from_shelf_id))
+  switch (order.status) {
     case 'pending':
-      return 0
+      return hasPickedItems || Boolean(order.packed_at) ? 1 : 0
     case 'processing':
-      return 2
+      return order.dispatched_at ? 2 : 1
     case 'out_for_delivery':
       return 3
     case 'delivered':
@@ -35,8 +36,10 @@ function resolveStandardStageIndex(status: string): number {
 export function StandardOrderTimeline({ order, courier }: StandardOrderTimelineProps) {
   const [copiedAwb, setCopiedAwb] = useState(false)
 
-  const awbCode = order.tracking_barcode || 'Pending assignment'
-  const hasAwb = Boolean(order.tracking_barcode)
+  const awbCode = order.awb_code || order.tracking_barcode || 'Pending assignment'
+  const hasAwb = Boolean(order.awb_code || order.tracking_barcode)
+  const carrierDisplay =
+    courier?.name || order.carrier_name || 'Maison TG Priority Express'
 
   const handleCopyAwb = () => {
     if (!hasAwb || typeof navigator === 'undefined' || !navigator.clipboard) return
@@ -59,7 +62,7 @@ export function StandardOrderTimeline({ order, courier }: StandardOrderTimelineP
     )
   }
 
-  const activeIndex = resolveStandardStageIndex(order.status)
+  const activeIndex = resolveStandardStageIndex(order)
 
   return (
     <div className="border border-[#d3d6db] bg-white rounded-sm p-5 sm:p-6 space-y-6 font-sans text-[#14293a]">
@@ -113,9 +116,15 @@ export function StandardOrderTimeline({ order, courier }: StandardOrderTimelineP
                 {idx === 0 && (
                   <p className="text-[10px] text-[#6c7079]">{formatIstTimestamp(order.created_at)}</p>
                 )}
+                {idx === 1 && order.packed_at && (
+                  <p className="text-[10px] text-[#6c7079]">{formatIstTimestamp(order.packed_at)}</p>
+                )}
+                {idx === 2 && order.dispatched_at && (
+                  <p className="text-[10px] text-[#6c7079]">{formatIstTimestamp(order.dispatched_at)}</p>
+                )}
                 {idx === 4 && order.status === 'delivered' && (
                   <p className="text-[10px] text-emerald-700 font-medium">
-                    {formatIstTimestamp(order.updated_at)}
+                    {formatIstTimestamp(order.delivered_at || order.updated_at)}
                   </p>
                 )}
               </div>
@@ -133,7 +142,7 @@ export function StandardOrderTimeline({ order, courier }: StandardOrderTimelineP
             </span>
             <span className="font-semibold text-[#14293a] flex items-center gap-1.5 mt-0.5">
               <Package className="w-3.5 h-3.5 text-[#14293a]" strokeWidth={1.75} />
-              <span>{courier?.name || 'Maison TG Priority Express'}</span>
+              <span>{carrierDisplay}</span>
             </span>
           </div>
         </div>

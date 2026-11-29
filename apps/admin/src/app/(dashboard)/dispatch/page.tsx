@@ -1,419 +1,522 @@
 'use client'
 
-import React, { useEffect, useState, useMemo, useCallback } from 'react'
+import React, { Suspense, useCallback, useEffect, useMemo, useState } from 'react'
 import Link from 'next/link'
+import { useSearchParams } from 'next/navigation'
 import {
-  Truck,
+  AlertTriangle,
+  Box,
   CheckCircle2,
   Clock,
-  RefreshCw,
   ExternalLink,
-  MapPin,
-  Box,
   Layers,
+  MapPin,
   Printer,
+  RefreshCw,
   RotateCcw,
-  ShieldCheck,
   Scan,
-  AlertTriangle,
+  ShieldAlert,
+  ShieldCheck,
+  Trash2,
+  Truck,
 } from 'lucide-react'
 import { Button } from '@repo/ui'
-import { createBrowserClient } from '@repo/supabase/browser'
-import {
-  generateBinDirectedPickWave,
-  confirmShelfPick,
-  inwardBoltReturnsAtDock,
-  updateOrderStatus,
-  type OrderWithItems,
-  type StoreLocation,
-  type Shelf,
-  type QcStatus,
-} from '@repo/supabase/utils'
+import type { QcStatus, Shelf } from '@repo/supabase/utils'
 import { StatusBadge } from '@/components/ui/StatusBadge'
 import { useLocation } from '@/context/LocationContext'
 import { ShippingLabelModal, type ShippingLabelData } from '@/components/ui/PrintTemplates'
+
+interface CandidateBin {
+  shelf_id: string
+  coordinate: string
+  barcode: string
+  zone_name: string
+  quantity: number
+}
 
 interface PickTask {
   id: string
   orderId: string
   orderNumber: string
+  orderStatus: string
   orderItemId: string
   productTitle: string
-  variantId?: string
-  variantBarcode?: string
+  variantId: string
+  variantBarcode: string
   size: string
   sku: string
   quantity: number
   shelfId: string
   shelfCoordinate: string
   shelfBarcode: string
-  zoneName?: string
-  toteId: string
+  zoneName: string
+  availableBins: CandidateBin[]
+  toteId: string | null
+  pickedAt: string | null
   isPicked: boolean
 }
 
-interface ReturnedItemRow {
+interface BoltReturnRow {
   orderId: string
   orderNumber: string
   orderItemId: string
+  productId: string
   variantId: string
   customerName: string
   customerAddress: string
   productTitle: string
   size: string
   sku: string
+  quantity: number
   unitPrice: number
   rejectionReason: string
   qcCondition: QcStatus
   targetShelfId: string
-  refundMode: 'store_credit' | 'original_payment'
+  refundMode: 'original_payment' | 'store_credit'
   isRestocked: boolean
-  restockedShelfCoordinate?: string
+  returnInwardedAt: string | null
 }
 
-export default function OutboundDispatchPage() {
-  const { activeLocationCode, activeLocationId } = useLocation()
-  const [activeTab, setActiveTab] = useState<'pick_waves' | 'packing_station' | 'tryon_returns'>('pick_waves')
-  const [orders, setOrders] = useState<OrderWithItems[]>([])
-  const [shelves, setShelves] = useState<Shelf[]>([])
-  const [isLoading, setIsLoading] = useState(true)
-  const [toastMessage, setToastMessage] = useState<string | null>(null)
+interface StorefrontReturnRow {
+  id: string
+  order_id: string
+  order_item_id: string
+  orderNumber: string
+  customerName: string
+  productTitle: string
+  sku: string
+  size: string
+  quantity: number
+  unitPrice: number
+  request_type: 'exchange' | 'return'
+  replacement_size: string | null
+  replacementAvailableStock: number | null
+  reason: string
+  notes: string | null
+  status: string
+  returnInwardedAt: string | null
+  qcCondition: QcStatus
+  targetShelfId: string
+  productId?: string
+}
 
-  // Hardware Scanner / Pick Wave State
+interface QuarantineRow {
+  id: string
+  locationId: string
+  locationCode: string
+  quarantineShelfId: string
+  quarantineCoordinate: string
+  variantId: string
+  productId: string | null
+  productTitle: string
+  sku: string
+  size: string
+  quantity: number
+  releaseQty: number
+  targetShelfId: string
+  actionNotes: string
+}
+
+function OutboundDispatchWorkbench() {
+  const searchParams = useSearchParams()
+  const urlOrderId = searchParams.get('orderId')
+  const { activeLocationCode, activeLocationId } = useLocation()
+
+  const [activeTab, setActiveTab] = useState<
+    'pick_waves' | 'packing_station' | 'unified_returns' | 'quarantine'
+  >('pick_waves')
+
+  const [orders, setOrders] = useState<any[]>([])
+  const [pickTasks, setPickTasks] = useState<PickTask[]>([])
+  const [sellableShelves, setSellableShelves] = useState<Shelf[]>([])
+  const [quarantineShelf, setQuarantineShelf] = useState<Shelf | null>(null)
+  const [couriers, setCouriers] = useState<Array<{ id: string; name: string; phone?: string }>>([])
+
+  const [boltReturns, setBoltReturns] = useState<BoltReturnRow[]>([])
+  const [storefrontReturns, setStorefrontReturns] = useState<StorefrontReturnRow[]>([])
+  const [quarantineRows, setQuarantineRows] = useState<QuarantineRow[]>([])
+  const [qrnShelvesByLoc, setQrnShelvesByLoc] = useState<Record<string, Shelf[]>>({})
+
+  const [isLoading, setIsLoading] = useState(true)
+  const [toast, setToast] = useState<{ kind: 'info' | 'error'; message: string } | null>(null)
+
+  // Pick Wave Controls
   const [currentToteId, setCurrentToteId] = useState('TOTE-042')
   const [scannedBarcode, setScannedBarcode] = useState('')
-  const [pickTasks, setPickTasks] = useState<PickTask[]>([])
   const [pickFilter, setPickFilter] = useState<'all' | 'pending' | 'picked'>('all')
-  const [manualShelfInput, setManualShelfInput] = useState<{ [taskId: string]: string }>({})
+  const [selectedBinByTask, setSelectedBinByTask] = useState<Record<string, string>>({})
+  const [manualShelfInput, setManualShelfInput] = useState<Record<string, string>>({})
   const [pickingTaskId, setPickingTaskId] = useState<string | null>(null)
+  const [batchPickingOrderId, setBatchPickingOrderId] = useState<string | null>(null)
 
   // Packing Station State
-  const [selectedPackingOrderId, setSelectedPackingOrderId] = useState<string | null>(null)
+  const [selectedPackingOrderId, setSelectedPackingOrderId] = useState<string | null>(urlOrderId)
   const [packageWeightKg, setPackageWeightKg] = useState('1.25')
   const [packageDimensions, setPackageDimensions] = useState('32 x 24 x 10 cm')
   const [carrierName, setCarrierName] = useState('Bluedart Express')
-  const [awbCode, setAwbCode] = useState('BD-88239012')
+  const [awbCode, setAwbCode] = useState('')
+  const [assignedCourierId, setAssignedCourierId] = useState('unassigned')
+  const [isPackingSubmitting, setIsPackingSubmitting] = useState(false)
   const [isShippingLabelOpen, setIsShippingLabelOpen] = useState(false)
   const [shippingLabelData, setShippingLabelData] = useState<ShippingLabelData | null>(null)
 
-  // Bolt Try-On Returns Restock State
-  const [returnedItems, setReturnedItems] = useState<ReturnedItemRow[]>([])
-  const [processingReturnItemId, setProcessingReturnItemId] = useState<string | null>(null)
+  // Returns & Quarantine State
+  const [processingReturnId, setProcessingReturnId] = useState<string | null>(null)
+  const [processingQrnKey, setProcessingQrnKey] = useState<string | null>(null)
 
-  const showToast = (msg: string) => {
-    setToastMessage(msg)
-    setTimeout(() => setToastMessage(null), 4000)
+  const showToast = (kind: 'info' | 'error', message: string) => {
+    setToast({ kind, message })
+    setTimeout(() => setToast(null), 5000)
   }
 
-  // Initial Data Fetching
   const loadData = useCallback(async () => {
     setIsLoading(true)
     try {
-      let fetchedOrders: OrderWithItems[] = []
-      try {
-        const res = await fetch('/api/orders')
-        const data = await res.json()
-        if (data.success && Array.isArray(data.orders)) {
-          fetchedOrders = data.orders
-        }
-      } catch {}
+      const locQuery = activeLocationId ? `?locationId=${encodeURIComponent(activeLocationId)}` : ''
+      const [dispatchRes, returnsRes, qrnRes] = await Promise.all([
+        fetch(`/api/admin/dispatch${locQuery}`, { cache: 'no-store' }).then((r) => r.json()).catch(() => ({})),
+        fetch(`/api/admin/returns${locQuery}`, { cache: 'no-store' }).then((r) => r.json()).catch(() => ({})),
+        fetch(`/api/admin/quarantine${locQuery}`, { cache: 'no-store' }).then((r) => r.json()).catch(() => ({})),
+      ])
 
-      const locRes = await fetch('/api/admin/locations').then((r) => r.json()).catch(() => ({ locations: [] }))
-      const fetchedLocations: StoreLocation[] = Array.isArray(locRes?.locations) ? locRes.locations : []
+      const loadedOrders = Array.isArray(dispatchRes?.orders) ? dispatchRes.orders : []
+      const loadedShelves: Shelf[] = Array.isArray(dispatchRes?.sellableShelves)
+        ? dispatchRes.sellableShelves
+        : []
 
-      setOrders(fetchedOrders)
+      setOrders(loadedOrders)
+      setPickTasks(Array.isArray(dispatchRes?.pickTasks) ? dispatchRes.pickTasks : [])
+      setSellableShelves(loadedShelves)
+      setQuarantineShelf(dispatchRes?.quarantineShelf || null)
+      setCouriers(Array.isArray(dispatchRes?.couriers) ? dispatchRes.couriers : [])
 
-      // Find current location UUID
-      const matchedLoc =
-        fetchedLocations.find((l) => l.code === activeLocationCode) ||
-        fetchedLocations[0] || { id: activeLocationId || 'd1000000-0000-0000-0000-000000000001' }
+      const defaultSellableId = loadedShelves[0]?.id || ''
 
-      const shRes = await fetch(`/api/admin/shelves?locationId=${matchedLoc.id}`).then((r) => r.json()).catch(() => ({ shelves: [] }))
-      const fetchedShelves: Shelf[] = Array.isArray(shRes?.shelves) ? shRes.shelves : []
-      setShelves(fetchedShelves)
-
-      const activeOrders = fetchedOrders.filter(
-        (o) => o.status === 'pending' || o.status === 'processing'
+      setBoltReturns(
+        (Array.isArray(returnsRes?.boltReturns) ? returnsRes.boltReturns : []).map((row: any) => ({
+          ...row,
+          qcCondition: 'accepted' as QcStatus,
+          targetShelfId: defaultSellableId,
+          refundMode: row.refundMode === 'store_credit' ? 'store_credit' : 'original_payment',
+        }))
       )
 
-      // 1. Generate Bin-Directed Pick Wave via authoritative PostgreSQL RPC
-      const tasks: PickTask[] = []
-      const supabase = createBrowserClient()
+      setStorefrontReturns(
+        (Array.isArray(returnsRes?.storefrontReturns) ? returnsRes.storefrontReturns : []).map((row: any) => ({
+          ...row,
+          productId: row.order_item?.product_id,
+          qcCondition: 'accepted' as QcStatus,
+          targetShelfId: defaultSellableId,
+        }))
+      )
 
-      if (activeOrders.length > 0) {
-        try {
-          const waveRes = await generateBinDirectedPickWave(supabase, {
-            orderIds: activeOrders.map((o) => o.id),
-            locationId: matchedLoc.id,
-          })
-
-          if (waveRes.success && waveRes.tasks && waveRes.tasks.length > 0) {
-            waveRes.tasks.forEach((t) => {
-              tasks.push({
-                id: `task-${t.order_id}-${t.order_item_id}`,
-                orderId: t.order_id,
-                orderNumber: t.order_number,
-                orderItemId: t.order_item_id,
-                productTitle: t.product_name,
-                variantId: t.variant_id,
-                variantBarcode: t.variant_barcode,
-                size: t.size || 'M',
-                sku: t.sku || `SKU-${t.product_name.slice(0, 4).toUpperCase()}`,
-                quantity: t.quantity || 1,
-                shelfId: t.shelf_id,
-                shelfCoordinate: t.shelf_coordinate,
-                shelfBarcode: t.shelf_barcode || `LOC-${t.shelf_coordinate}`,
-                zoneName: t.zone_name,
-                toteId: currentToteId,
-                isPicked: false,
-              })
-            })
-          }
-        } catch (waveErr) {
-          console.warn('Could not call generateBinDirectedPickWave:', waveErr)
-        }
-      }
-
-      // Fallback: build tasks from active orders if RPC returned empty (e.g. mock test data)
-      if (tasks.length === 0) {
-        const defaultShelf = fetchedShelves[0] || {
-          id: 'sh-blr-01',
-          coordinate: 'BLK-A-01-A1',
-          barcode: 'LOC-BLK-A-01-A1',
-        }
-
-        activeOrders.forEach((ord, ordIdx) => {
-          const items = ord.order_items || []
-          items.forEach((item, itemIdx) => {
-            const assignedShelf =
-              fetchedShelves[(ordIdx + itemIdx) % Math.max(1, fetchedShelves.length)] || defaultShelf
-
-            tasks.push({
-              id: `task-${ord.id}-${item.id}`,
-              orderId: ord.id,
-              orderNumber: ord.order_number || `ORD-${ord.id.slice(0, 8).toUpperCase()}`,
-              orderItemId: item.id,
-              productTitle: item.product?.title || 'Luxury Garment',
-              variantId: item.variant_id || item.variant?.id || '',
-              variantBarcode: item.variant?.barcode || '',
-              size: item.size || 'M',
-              sku:
-                item.variant?.sku ||
-                `SKU-${(item.product?.title || 'GAR').slice(0, 4).toUpperCase()}-${item.size || 'M'}`,
-              quantity: item.quantity || 1,
-              shelfId: assignedShelf.id,
-              shelfCoordinate: assignedShelf.coordinate,
-              shelfBarcode: assignedShelf.barcode || `LOC-${assignedShelf.coordinate}`,
-              zoneName: 'Bulk Storage',
-              toteId: currentToteId,
-              isPicked: ord.status === 'processing' && itemIdx === 0,
-            })
-          })
-        })
-      }
-
-      // Sort pick tasks strictly by physical shelf coordinate (Zone -> Aisle -> Rack -> Shelf)
-      tasks.sort((a, b) => a.shelfCoordinate.localeCompare(b.shelfCoordinate))
-      setPickTasks(tasks)
-
-      // 2. Build Bolt 45m Try-On Returned Items
-      const retRows: ReturnedItemRow[] = []
-      fetchedOrders
-        .filter((o) => o.delivery_mode === 'try_on' || o.order_type === 'bolt_try_on')
-        .forEach((ord) => {
-          const items = ord.order_items || []
-          items.forEach((item) => {
-            if (item.is_kept === false || item.try_on_decision === 'rejected') {
-              retRows.push({
-                orderId: ord.id,
-                orderNumber: ord.order_number || `ATL-ORD-${ord.id.slice(0, 6).toUpperCase()}`,
-                orderItemId: item.id,
-                variantId: item.variant_id || item.variant?.id || '',
-                customerName: ord.shipping_address?.split(',')[0] || 'Customer Indiranagar',
-                customerAddress: ord.shipping_address || 'Bengaluru Atelier Address',
-                productTitle: item.product?.title || 'Tailored Garment',
-                size: item.size || 'M',
-                sku:
-                  item.variant?.sku ||
-                  `SKU-${(item.product?.title || 'GAR').slice(0, 4).toUpperCase()}-${item.size || 'M'}`,
-                unitPrice: Number(item.unit_price || 0),
-                rejectionReason:
-                  item.rejection_reason || 'Doorstep fitting preference: requested size exchange',
-                qcCondition: 'accepted',
-                targetShelfId: fetchedShelves[0]?.id || 'sh-blr-01',
-                refundMode: 'original_payment',
-                isRestocked: false,
-              })
-            }
-          })
-        })
-
-      setReturnedItems(retRows)
+      const qrnMap: Record<string, Shelf[]> = qrnRes?.sellableShelvesByLoc || {}
+      setQrnShelvesByLoc(qrnMap)
+      setQuarantineRows(
+        (Array.isArray(qrnRes?.items) ? qrnRes.items : []).map((it: any) => ({
+          ...it,
+          releaseQty: it.quantity || 1,
+          targetShelfId: qrnMap[it.locationId]?.[0]?.id || '',
+          actionNotes: '',
+        }))
+      )
     } finally {
       setIsLoading(false)
     }
-  }, [activeLocationCode, activeLocationId, currentToteId])
+  }, [activeLocationId])
 
   useEffect(() => {
     loadData()
   }, [loadData])
 
-  // Pick Wave: Confirm Pick of a single item (Supports Hardware Scanner and Manual Fallback)
+  // Sync packing fields when selecting an order
+  const activePackingOrder = useMemo(() => {
+    if (selectedPackingOrderId) {
+      const found = orders.find((o) => o.id === selectedPackingOrderId)
+      if (found) return found
+    }
+    return orders.find((o) => o.status === 'processing') || orders[0] || null
+  }, [orders, selectedPackingOrderId])
+
+  useEffect(() => {
+    if (!activePackingOrder) return
+    setCarrierName(activePackingOrder.carrier_name || 'Bluedart Express')
+    setAwbCode(
+      activePackingOrder.awb_code ||
+        activePackingOrder.tracking_barcode ||
+        `AWB-${(activePackingOrder.order_number || activePackingOrder.id.slice(0, 6)).replace(/[^A-Z0-9]/gi, '').slice(-8).toUpperCase()}`
+    )
+    setPackageWeightKg(
+      activePackingOrder.package_weight_kg ? String(activePackingOrder.package_weight_kg) : '1.25'
+    )
+    setPackageDimensions(activePackingOrder.package_dimensions || '32 x 24 x 10 cm')
+    setAssignedCourierId(activePackingOrder.delivery_partner_id || 'unassigned')
+  }, [activePackingOrder])
+
+  // Way 1 & Way 2: Confirm Individual Pick (Barcode Scan OR Alternate Shelf Dropdown)
   const handleConfirmPick = async (task: PickTask, overrideBarcode?: string) => {
     setPickingTaskId(task.id)
     try {
-      const supabase = createBrowserClient()
-      const barcodeToVerify =
+      const shelfToScan =
         overrideBarcode?.trim() ||
         manualShelfInput[task.id]?.trim() ||
+        selectedBinByTask[task.id] ||
         task.shelfBarcode ||
         task.shelfCoordinate
 
-      const { success, error } = await confirmShelfPick(supabase, {
-        orderItemId: task.orderItemId,
-        scannedShelfBarcode: barcodeToVerify,
-        scannedVariantBarcode: task.variantBarcode || null,
-        operatorId: 'OP-DISPATCH-01',
-      })
-
-      if (!success) {
-        showToast(`Pick Error: ${error || 'Failed to update shelf inventory'}`)
+      if (!shelfToScan || shelfToScan === 'UNASSIGNED') {
+        showToast('error', `No shelf barcode selected or stock available for ${task.sku}.`)
         return
       }
 
-      setPickTasks((prev) =>
-        prev.map((t) => (t.id === task.id ? { ...t, isPicked: true, toteId: currentToteId } : t))
-      )
+      const res = await fetch('/api/admin/dispatch', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'pick_item',
+          orderItemId: task.orderItemId,
+          scannedShelfBarcode: shelfToScan,
+          scannedVariantBarcode: task.variantBarcode || null,
+          toteId: currentToteId,
+        }),
+      })
 
-      showToast(`Pick Verified: ${task.sku} from ${task.shelfCoordinate} into ${currentToteId}`)
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok || !data.success) {
+        showToast('error', data?.error || 'Pick confirmation failed')
+        return
+      }
+
+      showToast('info', `Pick verified: ${task.sku} into ${currentToteId}`)
+      await loadData()
     } finally {
       setPickingTaskId(null)
     }
   }
 
-  // Barcode Wedge Scanner Listener
+  // Way 1: Hardware Barcode Wedge Scan Submit
   const handleBarcodeScanSubmit = (e: React.FormEvent) => {
     e.preventDefault()
-    if (!scannedBarcode.trim()) return
-
     const raw = scannedBarcode.trim().toUpperCase()
-    // Look for matching task by shelf barcode, coordinate, variant barcode, SKU, or order number
+    if (!raw) return
+
     const match = pickTasks.find(
       (t) =>
         !t.isPicked &&
         (t.shelfBarcode.toUpperCase() === raw ||
           t.shelfCoordinate.toUpperCase() === raw ||
-          `LOC-${t.shelfCoordinate}`.toUpperCase() === raw ||
           (t.variantBarcode && t.variantBarcode.toUpperCase() === raw) ||
           t.sku.toUpperCase() === raw ||
-          t.orderNumber.toUpperCase() === raw)
+          t.orderNumber.toUpperCase() === raw ||
+          t.availableBins.some(
+            (b) => b.barcode.toUpperCase() === raw || b.coordinate.toUpperCase() === raw
+          ))
     )
 
     if (match) {
-      handleConfirmPick(match, raw)
+      const matchedBin = match.availableBins.find(
+        (b) => b.barcode.toUpperCase() === raw || b.coordinate.toUpperCase() === raw
+      )
+      handleConfirmPick(match, matchedBin?.barcode || match.shelfBarcode || raw)
       setScannedBarcode('')
     } else {
-      showToast(`No pending pick found matching scan: ${raw}`)
+      showToast('error', `No pending pick task matched scan "${raw}".`)
     }
   }
 
-  // Selected Order for Packing Station
-  const activePackingOrder = useMemo(() => {
-    if (!selectedPackingOrderId) {
-      return orders.find((o) => o.status === 'processing') || orders[0] || null
-    }
-    return orders.find((o) => o.id === selectedPackingOrderId) || null
-  }, [orders, selectedPackingOrderId])
-
-  // Packing: Open Thermal 4x6 Label Modal
-  const handleOpenShippingLabel = () => {
-    if (!activePackingOrder) return
-
-    const labelData: ShippingLabelData = {
-      orderNumber: activePackingOrder.order_number || `ORD-${activePackingOrder.id.slice(0, 8).toUpperCase()}`,
-      awbNumber: awbCode,
-      carrierName: carrierName,
-      deliveryMode: activePackingOrder.delivery_mode === 'try_on' ? '45M TRY-ON EXPRESS' : 'STANDARD DELIVERY',
-      originHub: `${activeLocationCode} FULFILLMENT HUB`,
-      recipientName: activePackingOrder.shipping_address?.split(',')[0] || 'Valued Customer',
-      recipientPhone: '+91 98450 12890',
-      addressLine1: activePackingOrder.shipping_address || 'Bengaluru Atelier Address',
-      city: 'Bengaluru',
-      state: 'Karnataka',
-      pincode: activePackingOrder.bolt_pincode || '560038',
-      weightKg: parseFloat(packageWeightKg) || 1.25,
-      itemCount: activePackingOrder.order_items?.length || 1,
-    }
-
-    setShippingLabelData(labelData)
-    setIsShippingLabelOpen(true)
-  }
-
-  // Packing: Complete Packing & Seal Box
-  const handleCompletePacking = async () => {
-    if (!activePackingOrder) return
-    const supabase = createBrowserClient()
-
-    const { success, error } = await updateOrderStatus(supabase, activePackingOrder.id, 'out_for_delivery')
-    if (!success) {
-      showToast(`Error packing order: ${error}`)
-      return
-    }
-
-    setOrders((prev) =>
-      prev.map((o) => (o.id === activePackingOrder.id ? { ...o, status: 'out_for_delivery' } : o))
-    )
-
-    showToast(`Order ${activePackingOrder.order_number} packed with AWB ${awbCode} and ready for carrier handoff!`)
-  }
-
-  // Bolt Try-On: Warehouse Dock Inwarding with QC Quarantine Isolation
-  const handleInwardReturn = async (item: ReturnedItemRow) => {
-    setProcessingReturnItemId(item.orderItemId)
+  // Way 3: One-Click Batch Pick Whole Order
+  const handleBatchPickOrder = async (orderId: string) => {
+    setBatchPickingOrderId(orderId)
     try {
-      const supabase = createBrowserClient()
-      const isDamaged = item.qcCondition === 'rejected_damaged'
-      const { success, error } = await inwardBoltReturnsAtDock(supabase, {
-        orderId: item.orderId,
-        returnItems: [
-          {
-            order_item_id: item.orderItemId,
-            variant_id: item.variantId,
-            qc_condition: isDamaged ? 'damaged' : 'pass',
-            target_shelf_id: isDamaged ? null : item.targetShelfId,
-          },
-        ],
-        operatorId: 'OP-DISPATCH-01',
+      const res = await fetch('/api/admin/dispatch', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'pick_order_batch',
+          orderId,
+          toteId: currentToteId,
+          locationId: activeLocationId || null,
+        }),
       })
-
-      if (!success) {
-        showToast(`Dock Inwarding Error: ${error || 'Failed to return stock to shelf'}`)
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok || (!data.success && !data.alreadyPicked)) {
+        showToast('error', data?.error || 'Batch pick failed')
         return
       }
 
-      const assignedCoordinate = isDamaged
-        ? 'QRN-BIN-01'
-        : (shelves.find((s) => s.id === item.targetShelfId)?.coordinate || 'BLK-A-01-A1')
-
-      setReturnedItems((prev) =>
-        prev.map((r) =>
-          r.orderItemId === item.orderItemId
-            ? { ...r, isRestocked: true, restockedShelfCoordinate: assignedCoordinate }
-            : r
-        )
-      )
-
-      showToast(
-        isDamaged
-          ? `QC REJECTED: Item isolated in Quarantine bin (QRN-BIN-01). Ledger recorded.`
-          : `QC PASSED: Restocked ${item.sku} onto sellable shelf ${assignedCoordinate}. Ledger recorded.`
-      )
+      showToast('info', `Batch picked ${data.pickedCount || 0} item(s) into ${currentToteId}.`)
+      await loadData()
     } finally {
-      setProcessingReturnItemId(null)
+      setBatchPickingOrderId(null)
     }
   }
 
-  // Filtered pick tasks
+  // Packing: Print 4x6 Thermal Label
+  const handleOpenShippingLabel = () => {
+    if (!activePackingOrder) return
+    setShippingLabelData({
+      orderNumber: activePackingOrder.order_number || activePackingOrder.id.slice(0, 8),
+      awbNumber: awbCode || activePackingOrder.tracking_barcode || 'PENDING-AWB',
+      carrierName,
+      deliveryMode:
+        activePackingOrder.delivery_mode === 'try_on' ? '45M TRY-ON EXPRESS' : 'STANDARD DELIVERY',
+      originHub: `${activeLocationCode} FULFILLMENT HUB`,
+      recipientName: activePackingOrder.shipping_address?.split(',')[0] || 'Client',
+      recipientPhone: activePackingOrder.shipping_address_json?.phone || '+91',
+      addressLine1: activePackingOrder.shipping_address || 'Address on dossier',
+      city: activePackingOrder.bolt_pincode ? 'Metro Hub' : 'India',
+      state: '',
+      pincode: activePackingOrder.bolt_pincode || '560038',
+      weightKg: parseFloat(packageWeightKg) || 1.25,
+      itemCount: activePackingOrder.order_items?.length || 1,
+    })
+    setIsShippingLabelOpen(true)
+  }
+
+  // Packing: Persist Carrier, AWB, Package Specs, Courier & Mark Out for Delivery
+  const handleCompletePacking = async () => {
+    if (!activePackingOrder) return
+    setIsPackingSubmitting(true)
+    try {
+      const res = await fetch('/api/admin/dispatch', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'pack_and_dispatch',
+          orderId: activePackingOrder.id,
+          carrierName,
+          awbCode,
+          packageWeightKg,
+          packageDimensions,
+          deliveryPartnerId: assignedCourierId,
+        }),
+      })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok || !data.success) {
+        showToast('error', data?.error || 'Failed to dispatch order')
+        return
+      }
+      showToast(
+        'info',
+        `${activePackingOrder.order_number} packed & dispatched via ${carrierName} (AWB: ${awbCode}).`
+      )
+      await loadData()
+    } finally {
+      setIsPackingSubmitting(false)
+    }
+  }
+
+  // Phase 4 Stream 1: Bolt Return Inward
+  const handleInwardBoltReturn = async (item: BoltReturnRow) => {
+    setProcessingReturnId(item.orderItemId)
+    try {
+      const res = await fetch('/api/admin/returns', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          stream: 'bolt',
+          orderId: item.orderId,
+          orderItemId: item.orderItemId,
+          variantId: item.variantId,
+          productId: item.productId,
+          qcCondition: item.qcCondition,
+          targetShelfId:
+            item.qcCondition === 'accepted' ? item.targetShelfId : quarantineShelf?.id || null,
+          refundMode: item.refundMode,
+        }),
+      })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok || !data.success) {
+        showToast('error', data?.error || 'Failed to inward Bolt return')
+        return
+      }
+      showToast(
+        'info',
+        item.qcCondition === 'accepted'
+          ? `Restocked ${item.sku} onto sellable shelf.`
+          : `Isolated ${item.sku} in Quarantine (${quarantineShelf?.coordinate || 'Quarantine Zone'}).`
+      )
+      await loadData()
+    } finally {
+      setProcessingReturnId(null)
+    }
+  }
+
+  // Phase 4 Stream 2: Storefront Return / Exchange Action
+  const handleProcessStorefrontReturn = async (
+    row: StorefrontReturnRow,
+    action: 'approve_pickup' | 'reject' | 'inward_complete'
+  ) => {
+    setProcessingReturnId(row.id)
+    try {
+      const res = await fetch('/api/admin/returns', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          stream: 'storefront',
+          returnRequestId: row.id,
+          action,
+          qcCondition: row.qcCondition,
+          targetShelfId:
+            row.qcCondition === 'accepted' ? row.targetShelfId : quarantineShelf?.id || null,
+          productId: row.productId,
+        }),
+      })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok || !data.success) {
+        showToast('error', data?.error || 'Return action failed')
+        return
+      }
+
+      if (data.exchangeOutOfStock) {
+        showToast(
+          'error',
+          `${row.orderNumber} garment inwarded safely, but replacement size "${row.replacement_size}" is out of stock. Issue refund or store credit.`
+        )
+      } else {
+        showToast('info', `Return request updated (${data.status}).`)
+      }
+      await loadData()
+    } finally {
+      setProcessingReturnId(null)
+    }
+  }
+
+  // Phase 4: Quarantine Workbench Release / Write-Off
+  const handleQuarantineAction = async (row: QuarantineRow, action: 'release' | 'write_off') => {
+    setProcessingQrnKey(row.id)
+    try {
+      const res = await fetch('/api/admin/quarantine', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action,
+          locationId: row.locationId,
+          quarantineShelfId: row.quarantineShelfId,
+          targetShelfId: action === 'release' ? row.targetShelfId : undefined,
+          variantId: row.variantId,
+          quantity: row.releaseQty,
+          notes: row.actionNotes || undefined,
+        }),
+      })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok || !data.success) {
+        showToast('error', data?.error || `Quarantine ${action} failed`)
+        return
+      }
+
+      showToast(
+        'info',
+        action === 'release'
+          ? `Released ${data.quantityReleased}u of ${row.sku} back to sellable stock (ledger logged & storefront synced).`
+          : `Wrote off ${data.quantityWrittenOff}u of ${row.sku} as shrinkage_writeoff.`
+      )
+      await loadData()
+    } finally {
+      setProcessingQrnKey(null)
+    }
+  }
+
   const filteredPickTasks = useMemo(() => {
     if (pickFilter === 'pending') return pickTasks.filter((t) => !t.isPicked)
     if (pickFilter === 'picked') return pickTasks.filter((t) => t.isPicked)
@@ -424,6 +527,25 @@ export default function OutboundDispatchPage() {
   const totalCount = pickTasks.length
   const pickPercentage = totalCount > 0 ? Math.round((pickedCount / totalCount) * 100) : 0
 
+  const pendingReturnsCount =
+    boltReturns.filter((r) => !r.isRestocked).length +
+    storefrontReturns.filter((r) => r.status !== 'completed' && r.status !== 'rejected').length
+
+  const pendingOrdersWithUnpicked = useMemo(() => {
+    const map = new Map<string, { orderId: string; orderNumber: string; pendingItems: number }>()
+    for (const t of pickTasks) {
+      if (t.isPicked) continue
+      const prev = map.get(t.orderId) || {
+        orderId: t.orderId,
+        orderNumber: t.orderNumber,
+        pendingItems: 0,
+      }
+      prev.pendingItems += 1
+      map.set(t.orderId, prev)
+    }
+    return Array.from(map.values())
+  }, [pickTasks])
+
   return (
     <div className="space-y-4 font-mono pb-16">
       {/* Header */}
@@ -431,82 +553,97 @@ export default function OutboundDispatchPage() {
         <div>
           <h1 className="text-base font-semibold text-zinc-100 flex items-center gap-2">
             <Truck className="w-4 h-4 text-cyan-400" />
-            <span>Outbound Pick-Pack-Ship & Online WMS Hub</span>
+            <span>Outbound Pick-Pack-Dispatch &amp; Reverse Logistics</span>
           </h1>
           <p className="text-2xs text-zinc-400">
-            Fulfill online & endless aisle orders from bin-directed shelf coordinates ({activeLocationCode}) into carrier totes
+            Active Hub: <span className="text-cyan-300 font-bold">{activeLocationCode}</span> · Quarantine Bin:{' '}
+            <span className="text-amber-300">{quarantineShelf?.coordinate || 'Not Configured'}</span>
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
-          <Button
-            variant="terminal"
-            size="sm"
-            onClick={loadData}
-            isLoading={isLoading}
-            className="h-7 px-2.5 text-2xs flex items-center gap-1.5"
-          >
-            <RefreshCw className="w-3 h-3" /> Refresh WMS
-          </Button>
-        </div>
+        <Button
+          variant="terminal"
+          size="sm"
+          onClick={loadData}
+          isLoading={isLoading}
+          className="h-7 px-2.5 text-2xs flex items-center gap-1.5"
+        >
+          <RefreshCw className="w-3 h-3" /> Refresh WMS
+        </Button>
       </div>
 
-      {toastMessage && (
-        <div className="p-2.5 bg-chrome-850 border border-cyan-500/60 text-cyan-300 text-xs flex justify-between items-center shadow-lg">
-          <span className="font-semibold">{toastMessage}</span>
-          <button onClick={() => setToastMessage(null)} className="text-zinc-400 hover:text-white font-bold ml-4">
+      {toast && (
+        <div
+          className={`p-2.5 border text-xs flex justify-between items-center ${
+            toast.kind === 'error'
+              ? 'bg-rose-950/60 border-rose-700 text-rose-200'
+              : 'bg-chrome-850 border-cyan-500/60 text-cyan-200'
+          }`}
+        >
+          <span className="font-semibold">{toast.message}</span>
+          <button onClick={() => setToast(null)} className="text-zinc-400 hover:text-white ml-4">
             ×
           </button>
         </div>
       )}
 
-      {/* 3 Operational Sub-Tabs */}
-      <div className="flex border-b border-chrome-800 bg-chrome-950">
+      {/* 4 Operational Sub-Tabs */}
+      <div className="flex flex-wrap border-b border-chrome-800 bg-chrome-950">
         <button
           onClick={() => setActiveTab('pick_waves')}
-          className={`flex items-center gap-2 px-4 py-2 text-2xs font-bold uppercase tracking-wider transition-colors border-b-2 ${
+          className={`flex items-center gap-2 px-4 py-2 text-2xs font-bold uppercase tracking-wider border-b-2 transition-colors ${
             activeTab === 'pick_waves'
               ? 'border-cyan-400 text-cyan-400 bg-chrome-900'
               : 'border-transparent text-zinc-400 hover:text-zinc-200'
           }`}
         >
           <Layers className="w-3.5 h-3.5" />
-          <span>1. Bin-Directed Pick Waves ({pickedCount}/{totalCount})</span>
+          <span>1. Pick Waves ({pickedCount}/{totalCount})</span>
         </button>
 
         <button
           onClick={() => setActiveTab('packing_station')}
-          className={`flex items-center gap-2 px-4 py-2 text-2xs font-bold uppercase tracking-wider transition-colors border-b-2 ${
+          className={`flex items-center gap-2 px-4 py-2 text-2xs font-bold uppercase tracking-wider border-b-2 transition-colors ${
             activeTab === 'packing_station'
               ? 'border-cyan-400 text-cyan-400 bg-chrome-900'
               : 'border-transparent text-zinc-400 hover:text-zinc-200'
           }`}
         >
           <Box className="w-3.5 h-3.5" />
-          <span>2. Packing & Box Verification</span>
+          <span>2. Pack &amp; Carrier Dispatch</span>
         </button>
 
         <button
-          onClick={() => setActiveTab('tryon_returns')}
-          className={`flex items-center gap-2 px-4 py-2 text-2xs font-bold uppercase tracking-wider transition-colors border-b-2 ${
-            activeTab === 'tryon_returns'
-              ? 'border-cyan-400 text-cyan-400 bg-chrome-900'
+          onClick={() => setActiveTab('unified_returns')}
+          className={`flex items-center gap-2 px-4 py-2 text-2xs font-bold uppercase tracking-wider border-b-2 transition-colors ${
+            activeTab === 'unified_returns'
+              ? 'border-emerald-400 text-emerald-300 bg-chrome-900'
               : 'border-transparent text-zinc-400 hover:text-zinc-200'
           }`}
         >
           <RotateCcw className="w-3.5 h-3.5" />
-          <span>3. Bolt 45m Try-On Restock ({returnedItems.filter((r) => !r.isRestocked).length})</span>
+          <span>3. Returns &amp; Exchanges ({pendingReturnsCount})</span>
+        </button>
+
+        <button
+          onClick={() => setActiveTab('quarantine')}
+          className={`flex items-center gap-2 px-4 py-2 text-2xs font-bold uppercase tracking-wider border-b-2 transition-colors ${
+            activeTab === 'quarantine'
+              ? 'border-amber-400 text-amber-300 bg-chrome-900'
+              : 'border-transparent text-zinc-400 hover:text-zinc-200'
+          }`}
+        >
+          <ShieldAlert className="w-3.5 h-3.5" />
+          <span>4. Quarantine Workbench ({quarantineRows.length})</span>
         </button>
       </div>
 
       {/* ========================================================= */}
-      {/* TAB 1: ALLOCATION & BIN-DIRECTED PICK WAVES */}
+      {/* TAB 1: MULTI-METHOD BIN-DIRECTED PICK WAVES                */}
       {/* ========================================================= */}
       {activeTab === 'pick_waves' && (
         <div className="space-y-4">
-          {/* Pick Wave Controls & Barcode Wedge Listener */}
           <div className="grid grid-cols-1 md:grid-cols-12 gap-3 p-3 bg-chrome-900 border border-chrome-800 items-center">
-            {/* Active Tote Input */}
             <div className="md:col-span-3 flex items-center gap-2">
               <span className="text-2xs text-zinc-400 uppercase font-semibold">Carrier Tote:</span>
               <input
@@ -517,12 +654,11 @@ export default function OutboundDispatchPage() {
               />
             </div>
 
-            {/* Hardware Barcode Wedge Input */}
             <form onSubmit={handleBarcodeScanSubmit} className="md:col-span-6 flex items-center gap-2">
               <Scan className="w-4 h-4 text-emerald-400 shrink-0" />
               <input
                 type="text"
-                placeholder="Scan Shelf Barcode (e.g. LOC-BLK-A-01-A1) or Item SKU to Confirm Pick..."
+                placeholder="Scan Shelf Barcode, SKU, or Order # to Confirm Pick..."
                 value={scannedBarcode}
                 onChange={(e) => setScannedBarcode(e.target.value)}
                 className="w-full bg-chrome-950 border border-chrome-700 px-3 py-1 text-xs text-zinc-100 placeholder:text-zinc-600 focus:outline-none focus:border-cyan-400 font-mono"
@@ -532,9 +668,8 @@ export default function OutboundDispatchPage() {
               </Button>
             </form>
 
-            {/* Filter Pills & Progress */}
             <div className="md:col-span-3 flex items-center justify-end gap-2 text-2xs">
-              <span className="text-zinc-400">Wave Progress:</span>
+              <span className="text-zinc-400">Progress:</span>
               <span className="font-bold text-cyan-300 tabular-nums">{pickPercentage}%</span>
               <div className="w-20 bg-chrome-950 h-2 border border-chrome-750 overflow-hidden">
                 <div className="bg-cyan-400 h-full transition-all" style={{ width: `${pickPercentage}%` }} />
@@ -542,143 +677,183 @@ export default function OutboundDispatchPage() {
             </div>
           </div>
 
+          {/* Quick Batch Pick Bar by Order */}
+          {pendingOrdersWithUnpicked.length > 0 && (
+            <div className="p-2.5 bg-chrome-950 border border-chrome-800 flex flex-wrap items-center gap-2 text-2xs">
+              <span className="text-zinc-400 font-semibold uppercase tracking-wider mr-1">
+                One-Click Order Batch Pick:
+              </span>
+              {pendingOrdersWithUnpicked.map((po) => (
+                <button
+                  key={po.orderId}
+                  onClick={() => handleBatchPickOrder(po.orderId)}
+                  disabled={batchPickingOrderId === po.orderId}
+                  className="px-2.5 py-1 bg-cyan-950/40 hover:bg-cyan-900/50 border border-cyan-800/70 text-cyan-300 font-semibold transition-colors"
+                >
+                  {batchPickingOrderId === po.orderId
+                    ? `Picking ${po.orderNumber}...`
+                    : `Pick All · ${po.orderNumber} (${po.pendingItems})`}
+                </button>
+              ))}
+            </div>
+          )}
+
           {/* Filter Pills */}
           <div className="flex gap-2 text-2xs">
-            <button
-              onClick={() => setPickFilter('all')}
-              className={`px-2.5 py-1 border ${
-                pickFilter === 'all'
-                  ? 'bg-chrome-800 text-zinc-100 border-chrome-600'
-                  : 'bg-chrome-950 text-zinc-400 border-chrome-800 hover:text-zinc-200'
-              }`}
-            >
-              All Items ({totalCount})
-            </button>
-            <button
-              onClick={() => setPickFilter('pending')}
-              className={`px-2.5 py-1 border ${
-                pickFilter === 'pending'
-                  ? 'bg-amber-950/40 text-amber-300 border-amber-800'
-                  : 'bg-chrome-950 text-zinc-400 border-chrome-800 hover:text-zinc-200'
-              }`}
-            >
-              Pending Pick ({totalCount - pickedCount})
-            </button>
-            <button
-              onClick={() => setPickFilter('picked')}
-              className={`px-2.5 py-1 border ${
-                pickFilter === 'picked'
-                  ? 'bg-emerald-950/40 text-emerald-300 border-emerald-800'
-                  : 'bg-chrome-950 text-zinc-400 border-chrome-800 hover:text-zinc-200'
-              }`}
-            >
-              Picked into Tote ({pickedCount})
-            </button>
+            {(['all', 'pending', 'picked'] as const).map((mode) => (
+              <button
+                key={mode}
+                onClick={() => setPickFilter(mode)}
+                className={`px-2.5 py-1 border capitalize ${
+                  pickFilter === mode
+                    ? 'bg-chrome-800 text-zinc-100 border-chrome-600 font-semibold'
+                    : 'bg-chrome-950 text-zinc-400 border-chrome-800 hover:text-zinc-200'
+                }`}
+              >
+                {mode === 'all'
+                  ? `All Items (${totalCount})`
+                  : mode === 'pending'
+                    ? `Pending Pick (${totalCount - pickedCount})`
+                    : `Picked (${pickedCount})`}
+              </button>
+            ))}
           </div>
 
-          {/* Pick Tasks Grid (Sorted by Shelf Coordinate) */}
+          {/* Pick Table */}
           <div className="bg-chrome-900 border border-chrome-800 overflow-x-auto">
             <table className="w-full text-left text-xs border-collapse">
               <thead>
                 <tr className="border-b border-chrome-800 bg-chrome-950 text-3xs uppercase tracking-wider text-zinc-400">
-                  <th className="py-2 px-3 font-semibold text-cyan-400">Shelf Coordinate</th>
+                  <th className="py-2 px-3 font-semibold text-cyan-400">Shelf Bin / Override</th>
                   <th className="py-2 px-3 font-semibold">Garment Piece</th>
-                  <th className="py-2 px-3 font-semibold">Size & SKU</th>
+                  <th className="py-2 px-3 font-semibold">Size &amp; SKU</th>
                   <th className="py-2 px-3 font-semibold">Order Ref</th>
                   <th className="py-2 px-3 font-semibold text-center">Tote</th>
                   <th className="py-2 px-3 font-semibold">Status</th>
-                  <th className="py-2 px-3 font-semibold text-right">Pick Action (Manual & Scan)</th>
+                  <th className="py-2 px-3 font-semibold text-right">Pick Action</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-chrome-800">
-                {filteredPickTasks.map((task) => (
-                  <tr
-                    key={task.id}
-                    className={`hover:bg-chrome-850 transition-colors ${
-                      task.isPicked ? 'bg-chrome-950/60 opacity-75' : ''
-                    }`}
-                  >
-                    <td className="py-2.5 px-3">
-                      <div className="flex items-center gap-1.5">
-                        <MapPin className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
-                        <span className="font-bold text-cyan-300 text-xs tabular-nums">
-                          {task.shelfCoordinate}
-                        </span>
-                      </div>
-                      <span className="text-3xs text-zinc-500 font-mono block pl-5">
-                        {task.shelfBarcode}
-                      </span>
-                    </td>
-
-                    <td className="py-2.5 px-3 font-semibold text-zinc-200">
-                      {task.productTitle}
-                    </td>
-
-                    <td className="py-2.5 px-3 text-2xs">
-                      <span className="text-amber-300 font-bold">{task.size}</span>
-                      <span className="text-zinc-500 ml-1.5 tabular-nums">({task.sku})</span>
-                    </td>
-
-                    <td className="py-2.5 px-3 text-2xs text-zinc-400 font-mono">
-                      {task.orderNumber}
-                    </td>
-
-                    <td className="py-2.5 px-3 text-center text-2xs">
-                      <span className="px-1.5 py-0.5 bg-chrome-800 border border-chrome-700 text-zinc-300 uppercase font-semibold">
-                        {task.toteId}
-                      </span>
-                    </td>
-
-                    <td className="py-2.5 px-3 text-2xs">
-                      {task.isPicked ? (
-                        <span className="inline-flex items-center gap-1 text-emerald-400 bg-emerald-950/40 border border-emerald-900/60 px-1.5 py-0.5">
-                          <CheckCircle2 className="w-3 h-3" /> Picked
-                        </span>
-                      ) : (
-                        <span className="inline-flex items-center gap-1 text-amber-400 bg-amber-950/40 border border-amber-900/60 px-1.5 py-0.5">
-                          <Clock className="w-3 h-3" /> Awaiting Pick
-                        </span>
-                      )}
-                    </td>
-
-                    <td className="py-2.5 px-3 text-right">
-                      {task.isPicked ? (
-                        <span className="text-3xs text-zinc-500 uppercase">In Tote</span>
-                      ) : (
-                        <div className="flex items-center justify-end gap-1.5">
-                          {/* Manual shelf input fallback for test environments without physical scanner */}
-                          <input
-                            type="text"
-                            placeholder={task.shelfCoordinate}
-                            value={manualShelfInput[task.id] || ''}
+                {filteredPickTasks.map((task) => {
+                  const chosenBin = selectedBinByTask[task.id] ?? task.shelfBarcode
+                  return (
+                    <tr
+                      key={task.id}
+                      className={`hover:bg-chrome-850 transition-colors ${
+                        task.isPicked ? 'bg-chrome-950/60 opacity-75' : ''
+                      }`}
+                    >
+                      <td className="py-2.5 px-3">
+                        {task.isPicked ? (
+                          <div className="flex items-center gap-1.5">
+                            <MapPin className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                            <span className="font-bold text-emerald-300 text-xs tabular-nums">
+                              {task.shelfCoordinate}
+                            </span>
+                          </div>
+                        ) : task.availableBins.length > 0 ? (
+                          <select
+                            value={chosenBin}
                             onChange={(e) =>
-                              setManualShelfInput((prev) => ({
+                              setSelectedBinByTask((prev) => ({
                                 ...prev,
                                 [task.id]: e.target.value,
                               }))
                             }
-                            className="w-24 bg-chrome-950 border border-chrome-700 px-1.5 py-0.5 text-3xs text-zinc-200 font-mono focus:border-cyan-400 focus:outline-none"
-                            title="Optional manual shelf barcode override"
-                          />
-                          <Button
-                            variant="terminal"
-                            size="sm"
-                            onClick={() => handleConfirmPick(task)}
-                            isLoading={pickingTaskId === task.id}
-                            className="h-6 px-2.5 text-3xs border-cyan-500/60 text-cyan-300 hover:bg-cyan-950/40"
+                            className="bg-chrome-950 border border-chrome-700 px-2 py-1 text-2xs text-cyan-300 font-mono focus:outline-none"
                           >
-                            Confirm Pick
-                          </Button>
-                        </div>
-                      )}
-                    </td>
-                  </tr>
-                ))}
+                            {task.availableBins.map((b) => (
+                              <option key={b.shelf_id} value={b.barcode}>
+                                {b.coordinate} ({b.quantity}u)
+                              </option>
+                            ))}
+                          </select>
+                        ) : (
+                          <span className="text-3xs text-rose-400 font-semibold">
+                            No Sellable Bin Stock
+                          </span>
+                        )}
+                      </td>
+
+                      <td className="py-2.5 px-3 font-semibold text-zinc-200">
+                        {task.productTitle}
+                      </td>
+
+                      <td className="py-2.5 px-3 text-2xs">
+                        <span className="text-amber-300 font-bold">{task.size}</span>
+                        <span className="text-zinc-500 ml-1.5 tabular-nums">
+                          ({task.sku}) · ×{task.quantity}
+                        </span>
+                      </td>
+
+                      <td className="py-2.5 px-3 text-2xs text-zinc-300 font-mono">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSelectedPackingOrderId(task.orderId)
+                            setActiveTab('packing_station')
+                          }}
+                          className="hover:text-cyan-300 underline underline-offset-2"
+                        >
+                          {task.orderNumber}
+                        </button>
+                      </td>
+
+                      <td className="py-2.5 px-3 text-center text-2xs">
+                        <span className="px-1.5 py-0.5 bg-chrome-800 border border-chrome-700 text-zinc-300 uppercase font-semibold">
+                          {task.toteId || currentToteId}
+                        </span>
+                      </td>
+
+                      <td className="py-2.5 px-3 text-2xs">
+                        {task.isPicked ? (
+                          <span className="inline-flex items-center gap-1 text-emerald-400 bg-emerald-950/40 border border-emerald-900/60 px-1.5 py-0.5">
+                            <CheckCircle2 className="w-3 h-3" /> Picked
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center gap-1 text-amber-400 bg-amber-950/40 border border-amber-900/60 px-1.5 py-0.5">
+                            <Clock className="w-3 h-3" /> Awaiting Pick
+                          </span>
+                        )}
+                      </td>
+
+                      <td className="py-2.5 px-3 text-right">
+                        {task.isPicked ? (
+                          <span className="text-3xs text-zinc-500 uppercase">Verified</span>
+                        ) : (
+                          <div className="flex items-center justify-end gap-1.5">
+                            <input
+                              type="text"
+                              placeholder="Shelf barcode..."
+                              value={manualShelfInput[task.id] || ''}
+                              onChange={(e) =>
+                                setManualShelfInput((prev) => ({
+                                  ...prev,
+                                  [task.id]: e.target.value,
+                                }))
+                              }
+                              className="w-24 bg-chrome-950 border border-chrome-700 px-1.5 py-0.5 text-3xs text-zinc-200 font-mono focus:border-cyan-400 focus:outline-none"
+                            />
+                            <Button
+                              variant="terminal"
+                              size="sm"
+                              onClick={() => handleConfirmPick(task)}
+                              isLoading={pickingTaskId === task.id}
+                              className="h-6 px-2.5 text-3xs border-cyan-500/60 text-cyan-300 hover:bg-cyan-950/40"
+                            >
+                              Confirm Pick
+                            </Button>
+                          </div>
+                        )}
+                      </td>
+                    </tr>
+                  )
+                })}
 
                 {filteredPickTasks.length === 0 && (
                   <tr>
                     <td colSpan={7} className="py-12 text-center text-xs text-zinc-500">
-                      No pick tasks match the selected filter.
+                      No pick tasks match this filter.
                     </td>
                   </tr>
                 )}
@@ -689,114 +864,121 @@ export default function OutboundDispatchPage() {
       )}
 
       {/* ========================================================= */}
-      {/* TAB 2: PACKING STATION & BOX VERIFICATION */}
+      {/* TAB 2: PACKING STATION & PERSISTENT CARRIER HANDOFF       */}
       {/* ========================================================= */}
       {activeTab === 'packing_station' && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-          {/* Left Column: Order Selection */}
           <div className="lg:col-span-5 space-y-3">
             <h2 className="text-2xs font-bold uppercase tracking-wider text-zinc-400">
-              Orders Ready for Packing ({orders.filter((o) => o.status !== 'delivered' && o.status !== 'cancelled').length})
+              Active Orders ({orders.length})
             </h2>
 
             <div className="bg-chrome-900 border border-chrome-800 divide-y divide-chrome-800 max-h-[560px] overflow-y-auto">
-              {orders
-                .filter((o) => o.status !== 'delivered' && o.status !== 'cancelled')
-                .map((ord) => {
-                  const isSelected = activePackingOrder?.id === ord.id
-                  const itemsCount = ord.order_items?.length || 0
+              {orders.map((ord) => {
+                const isSelected = activePackingOrder?.id === ord.id
+                const items = ord.order_items || []
+                const pickedItems = items.filter((it: any) => Boolean(it.picked_from_shelf_id)).length
 
-                  return (
-                    <div
-                      key={ord.id}
-                      onClick={() => setSelectedPackingOrderId(ord.id)}
-                      className={`p-3 cursor-pointer transition-colors ${
-                        isSelected
-                          ? 'bg-cyan-950/30 border-l-2 border-cyan-400'
-                          : 'hover:bg-chrome-850'
-                      }`}
-                    >
-                      <div className="flex justify-between items-center text-xs">
-                        <span className="font-bold text-zinc-100 tabular-nums">
-                          {ord.order_number || `ORD-${ord.id.slice(0, 8).toUpperCase()}`}
-                        </span>
-                        <StatusBadge variant={ord.status} dot />
-                      </div>
-                      <div className="flex justify-between items-center text-2xs text-zinc-400 mt-1">
-                        <span>{itemsCount} Garment Piece{itemsCount > 1 ? 's' : ''}</span>
-                        <span className="uppercase text-zinc-300">
-                          {ord.delivery_mode === 'try_on' ? '45m Try-On' : 'Standard'}
-                        </span>
-                      </div>
-                      <p className="text-3xs text-zinc-500 truncate mt-1">
-                        {ord.shipping_address || 'Studio Indiranagar, Bengaluru'}
-                      </p>
+                return (
+                  <div
+                    key={ord.id}
+                    onClick={() => setSelectedPackingOrderId(ord.id)}
+                    className={`p-3 cursor-pointer transition-colors ${
+                      isSelected
+                        ? 'bg-cyan-950/30 border-l-2 border-cyan-400'
+                        : 'hover:bg-chrome-850'
+                    }`}
+                  >
+                    <div className="flex justify-between items-center text-xs">
+                      <span className="font-bold text-zinc-100 tabular-nums">
+                        {ord.order_number || ord.id.slice(0, 8)}
+                      </span>
+                      <StatusBadge variant={ord.status} dot />
                     </div>
-                  )
-                })}
+                    <div className="flex justify-between items-center text-2xs text-zinc-400 mt-1">
+                      <span>
+                        Picked {pickedItems}/{items.length} ·{' '}
+                        {ord.delivery_mode === 'try_on' ? 'Bolt 45m' : 'Standard'}
+                      </span>
+                      <span className="text-cyan-300 font-mono">
+                        {ord.awb_code || ord.tracking_barcode || 'No AWB'}
+                      </span>
+                    </div>
+                    <p className="text-3xs text-zinc-500 truncate mt-1">
+                      {ord.shipping_address || 'Studio Indiranagar'}
+                    </p>
+                  </div>
+                )
+              })}
             </div>
           </div>
 
-          {/* Right Column: Packing Workbench */}
           <div className="lg:col-span-7 bg-chrome-900 border border-chrome-800 p-4 space-y-4">
             {activePackingOrder ? (
               <>
                 <div className="flex justify-between items-center border-b border-chrome-800 pb-3">
                   <div>
                     <span className="text-3xs uppercase tracking-wider text-cyan-400 font-bold block">
-                      Packing Workbench
+                      Packing &amp; Manifest Persistence
                     </span>
                     <h3 className="text-sm font-bold text-zinc-100">
-                      {activePackingOrder.order_number || `ORD-${activePackingOrder.id.slice(0, 8).toUpperCase()}`}
+                      {activePackingOrder.order_number || activePackingOrder.id.slice(0, 8)}
                     </h3>
                   </div>
                   <div className="text-right text-2xs">
-                    <span className="text-zinc-500 block">DESTINATION PIN:</span>
-                    <strong className="text-zinc-200 font-mono font-bold">
-                      {activePackingOrder.bolt_pincode || '560038'}
+                    <span className="text-zinc-500 block">PINCODE:</span>
+                    <strong className="text-zinc-200 font-mono">
+                      {activePackingOrder.bolt_pincode || 'Pan-India'}
                     </strong>
                   </div>
                 </div>
 
-                {/* Garments in this box */}
-                <div className="space-y-1.5">
-                  <span className="text-3xs uppercase text-zinc-400 font-semibold block">
-                    Verified Items in Box:
-                  </span>
+                {/* Items & Pick Status */}
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-3xs uppercase text-zinc-400 font-semibold">
+                      Order Line Items Pick Status
+                    </span>
+                    {(activePackingOrder.order_items || []).some((it: any) => !it.picked_from_shelf_id) && (
+                      <button
+                        type="button"
+                        onClick={() => handleBatchPickOrder(activePackingOrder.id)}
+                        disabled={batchPickingOrderId === activePackingOrder.id}
+                        className="text-3xs px-2.5 py-1 bg-amber-950/40 border border-amber-700/70 text-amber-300 font-semibold hover:bg-amber-900/40"
+                      >
+                        {batchPickingOrderId === activePackingOrder.id
+                          ? 'Picking...'
+                          : 'Batch Pick Unpicked Items'}
+                      </button>
+                    )}
+                  </div>
+
                   <div className="border border-chrome-800 bg-chrome-950 p-2 space-y-1 text-2xs">
-                    {(activePackingOrder.order_items || []).map((it, idx) => (
-                      <div key={idx} className="flex justify-between items-center py-0.5 border-b border-chrome-850 last:border-0">
-                        <span className="font-semibold text-zinc-200">
-                          {it.product?.title || 'Luxury Garment'} (Size {it.size || 'M'})
-                        </span>
-                        <span className="text-zinc-400 tabular-nums">Qty: {it.quantity || 1}</span>
+                    {(activePackingOrder.order_items || []).map((it: any, idx: number) => (
+                      <div
+                        key={it.id || idx}
+                        className="flex justify-between items-center py-1 border-b border-chrome-850 last:border-0"
+                      >
+                        <div>
+                          <span className="font-semibold text-zinc-200">
+                            {it.product?.title || 'Garment'} (Size {it.size || 'OS'}) × {it.quantity}
+                          </span>
+                          <span className="block text-3xs text-zinc-500">
+                            {it.picked_from_shelf_id ? 'Picked & Verified' : 'Not yet picked from shelf'}
+                          </span>
+                        </div>
+                        {it.picked_from_shelf_id ? (
+                          <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                        ) : (
+                          <Clock className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                        )}
                       </div>
                     ))}
                   </div>
                 </div>
 
-                {/* Packing Specs Form */}
-                <div className="grid grid-cols-2 gap-3 text-2xs">
-                  <div className="space-y-1">
-                    <label className="text-zinc-400 font-semibold block">Box Weight (KG) *</label>
-                    <input
-                      type="text"
-                      value={packageWeightKg}
-                      onChange={(e) => setPackageWeightKg(e.target.value)}
-                      className="w-full bg-chrome-950 border border-chrome-750 px-2.5 py-1.5 text-zinc-100 focus:outline-none focus:border-cyan-400 tabular-nums"
-                    />
-                  </div>
-
-                  <div className="space-y-1">
-                    <label className="text-zinc-400 font-semibold block">Box Dimensions (L x W x H) *</label>
-                    <input
-                      type="text"
-                      value={packageDimensions}
-                      onChange={(e) => setPackageDimensions(e.target.value)}
-                      className="w-full bg-chrome-950 border border-chrome-750 px-2.5 py-1.5 text-zinc-100 focus:outline-none focus:border-cyan-400 tabular-nums"
-                    />
-                  </div>
-
+                {/* Persistent Carrier, AWB & Courier Assignment */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-2xs">
                   <div className="space-y-1">
                     <label className="text-zinc-400 font-semibold block">Logistics Carrier *</label>
                     <select
@@ -806,8 +988,8 @@ export default function OutboundDispatchPage() {
                     >
                       <option value="Bluedart Express">Bluedart Express (Air Cargo)</option>
                       <option value="Delhivery Surface">Delhivery Surface Express</option>
-                      <option value="Shadowfax Hyperlocal">Shadowfax Hyperlocal (City)</option>
-                      <option value="Dunzo 45m Quick-Commerce">Dunzo 45m Quick-Commerce</option>
+                      <option value="Shadowfax Hyperlocal">Shadowfax Hyperlocal</option>
+                      <option value="Maison TG Bolt Fleet">Maison TG Bolt Fleet</option>
                     </select>
                   </div>
 
@@ -817,18 +999,53 @@ export default function OutboundDispatchPage() {
                       type="text"
                       value={awbCode}
                       onChange={(e) => setAwbCode(e.target.value.toUpperCase())}
-                      className="w-full bg-chrome-950 border border-chrome-750 px-2.5 py-1.5 text-cyan-300 focus:outline-none focus:border-cyan-400 font-mono uppercase"
+                      className="w-full bg-chrome-950 border border-chrome-750 px-2.5 py-1.5 text-cyan-300 font-mono uppercase focus:outline-none focus:border-cyan-400"
                     />
+                  </div>
+
+                  <div className="space-y-1">
+                    <label className="text-zinc-400 font-semibold block">Assign In-House Courier (Optional)</label>
+                    <select
+                      value={assignedCourierId}
+                      onChange={(e) => setAssignedCourierId(e.target.value)}
+                      className="w-full bg-chrome-950 border border-chrome-750 px-2.5 py-1.5 text-zinc-100 focus:outline-none focus:border-cyan-400"
+                    >
+                      <option value="unassigned">— External 3PL Only —</option>
+                      {couriers.map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {c.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <div className="space-y-1">
+                      <label className="text-zinc-400 font-semibold block">Weight (KG)</label>
+                      <input
+                        type="text"
+                        value={packageWeightKg}
+                        onChange={(e) => setPackageWeightKg(e.target.value)}
+                        className="w-full bg-chrome-950 border border-chrome-750 px-2 py-1.5 text-zinc-100 tabular-nums focus:outline-none"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label className="text-zinc-400 font-semibold block">Dimensions</label>
+                      <input
+                        type="text"
+                        value={packageDimensions}
+                        onChange={(e) => setPackageDimensions(e.target.value)}
+                        className="w-full bg-chrome-950 border border-chrome-750 px-2 py-1.5 text-zinc-100 focus:outline-none"
+                      />
+                    </div>
                   </div>
                 </div>
 
                 {/* Print Triggers */}
                 <div className="p-3 bg-chrome-950 border border-chrome-800 flex flex-wrap items-center justify-between gap-2">
-                  <div className="space-y-0.5">
-                    <span className="text-2xs font-bold text-zinc-200 block">Print Dispatch Collateral:</span>
-                    <span className="text-3xs text-zinc-500">4x6&quot; Thermal Shipping Label & Official GST Tax Invoice</span>
-                  </div>
-
+                  <span className="text-3xs text-zinc-400">
+                    4x6&quot; Thermal Shipping Label &amp; GST Tax Invoice
+                  </span>
                   <div className="flex items-center gap-2">
                     <Button
                       variant="terminal"
@@ -838,32 +1055,31 @@ export default function OutboundDispatchPage() {
                     >
                       <Printer className="w-3.5 h-3.5" /> Print 4x6&quot; Label
                     </Button>
-
                     <Link
                       href={`/invoice/${activePackingOrder.id}?print=true`}
                       target="_blank"
                       className="inline-flex items-center gap-1.5 px-3 py-1 bg-chrome-800 hover:bg-chrome-750 text-zinc-200 border border-chrome-700 text-2xs"
                     >
-                      <ExternalLink className="w-3.5 h-3.5" /> A4 Tax Invoice
+                      <ExternalLink className="w-3.5 h-3.5" /> Tax Invoice
                     </Link>
                   </div>
                 </div>
 
-                {/* Final Packing Action */}
-                <div className="pt-2 flex justify-end">
+                <div className="pt-1 flex justify-end">
                   <Button
                     variant="default"
                     size="sm"
                     onClick={handleCompletePacking}
+                    isLoading={isPackingSubmitting}
                     className="bg-cyan-500 hover:bg-cyan-400 text-zinc-950 font-bold rounded-none flex items-center gap-1.5 px-4"
                   >
-                    <ShieldCheck className="w-4 h-4" /> Seal Box & Mark Out for Delivery
+                    <ShieldCheck className="w-4 h-4" /> Persist Carrier &amp; Dispatch Order
                   </Button>
                 </div>
               </>
             ) : (
               <div className="py-20 text-center text-xs text-zinc-500">
-                Select an order from the list on the left to begin packing.
+                No active orders in packing queue.
               </div>
             )}
           </div>
@@ -871,19 +1087,346 @@ export default function OutboundDispatchPage() {
       )}
 
       {/* ========================================================= */}
-      {/* TAB 3: BOLT 45M TRY-ON RETURN RESTOCK & QC DOCK */}
+      {/* TAB 3: UNIFIED RETURNS & STOREFRONT EXCHANGES             */}
       {/* ========================================================= */}
-      {activeTab === 'tryon_returns' && (
-        <div className="space-y-4">
-          <div className="p-3 bg-chrome-900 border border-chrome-800 flex justify-between items-center text-2xs">
-            <div className="space-y-0.5">
-              <span className="text-zinc-200 font-bold block">45-Minute Doorstep Try-On Rejections</span>
-              <span className="text-zinc-400">
-                Garments tried at customer doorstep and returned. Inspect QC condition and inward back to warehouse shelf (or isolate in quarantine).
+      {activeTab === 'unified_returns' && (
+        <div className="space-y-6">
+          {/* Stream A: Storefront Return & Size Exchange Requests */}
+          <div className="space-y-2">
+            <div className="p-3 bg-chrome-900 border border-chrome-800 flex justify-between items-center text-2xs">
+              <div>
+                <span className="text-zinc-100 font-bold block">
+                  Storefront Standard Returns &amp; Size Exchanges
+                </span>
+                <span className="text-zinc-400">
+                  Approve pickup, inspect returned garment, restock or isolate in quarantine, and reserve exchange sizes automatically.
+                </span>
+              </div>
+              <span className="px-2 py-0.5 bg-chrome-800 border border-chrome-700 text-zinc-200 uppercase font-bold">
+                {storefrontReturns.length} Total Requests
               </span>
             </div>
-            <span className="px-2 py-0.5 bg-chrome-800 border border-chrome-700 text-zinc-300 uppercase font-bold">
-              {returnedItems.filter((r) => !r.isRestocked).length} Awaiting Warehouse Dock Inwarding
+
+            <div className="bg-chrome-900 border border-chrome-800 overflow-x-auto">
+              <table className="w-full text-left text-xs border-collapse">
+                <thead>
+                  <tr className="border-b border-chrome-800 bg-chrome-950 text-3xs uppercase tracking-wider text-zinc-400">
+                    <th className="py-2 px-3">Order &amp; Client</th>
+                    <th className="py-2 px-3">Item &amp; Type</th>
+                    <th className="py-2 px-3">Reason</th>
+                    <th className="py-2 px-3">QC &amp; Putaway Shelf</th>
+                    <th className="py-2 px-3">Status</th>
+                    <th className="py-2 px-3 text-right">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-chrome-800">
+                  {storefrontReturns.map((row) => {
+                    const isClosed = row.status === 'completed' || row.status === 'rejected'
+                    return (
+                      <tr key={row.id} className="hover:bg-chrome-850">
+                        <td className="py-2.5 px-3 text-2xs">
+                          <span className="font-bold text-zinc-100 block">{row.orderNumber}</span>
+                          <span className="text-zinc-400">{row.customerName}</span>
+                        </td>
+
+                        <td className="py-2.5 px-3 text-2xs">
+                          <span className="font-semibold text-zinc-200 block">{row.productTitle}</span>
+                          <span className="text-zinc-400">
+                            Size {row.size} ({row.sku}) ·{' '}
+                            <strong
+                              className={
+                                row.request_type === 'exchange' ? 'text-cyan-300' : 'text-amber-300'
+                              }
+                            >
+                              {row.request_type === 'exchange'
+                                ? `Exchange -> ${row.replacement_size}`
+                                : 'Refund Return'}
+                            </strong>
+                          </span>
+                          {row.request_type === 'exchange' &&
+                            row.replacementAvailableStock !== null &&
+                            row.replacementAvailableStock < row.quantity && (
+                              <span className="block text-3xs text-rose-400 font-semibold mt-0.5">
+                                Replacement size OOS (inward will flag for refund/credit)
+                              </span>
+                            )}
+                        </td>
+
+                        <td className="py-2.5 px-3 text-2xs text-zinc-400 max-w-xs">
+                          {row.reason}
+                        </td>
+
+                        <td className="py-2.5 px-3 text-2xs space-y-1">
+                          {!isClosed && !row.returnInwardedAt ? (
+                            <>
+                              <select
+                                value={row.qcCondition}
+                                onChange={(e) => {
+                                  const val = e.target.value as QcStatus
+                                  setStorefrontReturns((prev) =>
+                                    prev.map((r) => (r.id === row.id ? { ...r, qcCondition: val } : r))
+                                  )
+                                }}
+                                className="w-full bg-chrome-950 border border-chrome-750 px-2 py-1 text-2xs text-zinc-200"
+                              >
+                                <option value="accepted">Accepted (Restock Sellable)</option>
+                                <option value="pending_qc">Pending QC ({quarantineShelf?.coordinate || 'Quarantine'})</option>
+                                <option value="rejected_damaged">Damaged ({quarantineShelf?.coordinate || 'Quarantine'})</option>
+                              </select>
+                              {row.qcCondition === 'accepted' && (
+                                <select
+                                  value={row.targetShelfId}
+                                  onChange={(e) => {
+                                    const val = e.target.value
+                                    setStorefrontReturns((prev) =>
+                                      prev.map((r) => (r.id === row.id ? { ...r, targetShelfId: val } : r))
+                                    )
+                                  }}
+                                  className="w-full bg-chrome-950 border border-chrome-750 px-2 py-1 text-2xs text-cyan-300 font-mono"
+                                >
+                                  {sellableShelves.map((sh) => (
+                                    <option key={sh.id} value={sh.id}>
+                                      {sh.coordinate}
+                                    </option>
+                                  ))}
+                                </select>
+                              )}
+                            </>
+                          ) : (
+                            <span className="text-3xs text-zinc-400">
+                              {row.returnInwardedAt ? 'Inwarded & Logged' : '—'}
+                            </span>
+                          )}
+                        </td>
+
+                        <td className="py-2.5 px-3">
+                          <StatusBadge variant={row.status} dot />
+                        </td>
+
+                        <td className="py-2.5 px-3 text-right">
+                          {!isClosed ? (
+                            <div className="flex items-center justify-end gap-1.5">
+                              {row.status === 'requested' && (
+                                <button
+                                  onClick={() => handleProcessStorefrontReturn(row, 'approve_pickup')}
+                                  disabled={processingReturnId === row.id}
+                                  className="px-2 py-1 text-3xs bg-amber-950/40 border border-amber-700 text-amber-300 font-semibold"
+                                >
+                                  Approve Pickup
+                                </button>
+                              )}
+                              {!row.returnInwardedAt && (
+                                <button
+                                  onClick={() => handleProcessStorefrontReturn(row, 'inward_complete')}
+                                  disabled={processingReturnId === row.id}
+                                  className="px-2 py-1 text-3xs bg-emerald-950/40 border border-emerald-700 text-emerald-300 font-semibold"
+                                >
+                                  Inward &amp; Complete
+                                </button>
+                              )}
+                              <button
+                                onClick={() => handleProcessStorefrontReturn(row, 'reject')}
+                                disabled={processingReturnId === row.id}
+                                className="px-2 py-1 text-3xs bg-chrome-950 border border-chrome-750 text-zinc-400 hover:text-rose-300"
+                              >
+                                Reject
+                              </button>
+                            </div>
+                          ) : (
+                            <span className="text-3xs text-zinc-500 uppercase">{row.status}</span>
+                          )}
+                        </td>
+                      </tr>
+                    )
+                  })}
+
+                  {storefrontReturns.length === 0 && (
+                    <tr>
+                      <td colSpan={6} className="py-8 text-center text-xs text-zinc-500">
+                        No storefront return or exchange requests logged.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          {/* Stream B: Bolt 45m Try-On Doorstep Rejections */}
+          <div className="space-y-2">
+            <div className="p-3 bg-chrome-900 border border-chrome-800 flex justify-between items-center text-2xs">
+              <div>
+                <span className="text-zinc-100 font-bold block">
+                  Bolt 45-Minute Doorstep Rejections (Dock Inwarding)
+                </span>
+                <span className="text-zinc-400">
+                  Idempotent dock verification: Accepted Grade A items restock to sellable bins; Pending QC &amp; Damaged route dynamically to quarantine.
+                </span>
+              </div>
+              <span className="px-2 py-0.5 bg-chrome-800 border border-chrome-700 text-zinc-200 uppercase font-bold">
+                {boltReturns.filter((r) => !r.isRestocked).length} Awaiting Dock Inward
+              </span>
+            </div>
+
+            <div className="bg-chrome-900 border border-chrome-800 overflow-x-auto">
+              <table className="w-full text-left text-xs border-collapse">
+                <thead>
+                  <tr className="border-b border-chrome-800 bg-chrome-950 text-3xs uppercase tracking-wider text-zinc-400">
+                    <th className="py-2 px-3">Order &amp; Customer</th>
+                    <th className="py-2 px-3">Returned SKU</th>
+                    <th className="py-2 px-3">Rejection Reason</th>
+                    <th className="py-2 px-3">QC Inspection</th>
+                    <th className="py-2 px-3">Putaway Bin</th>
+                    <th className="py-2 px-3">Settlement Mode</th>
+                    <th className="py-2 px-3 text-right">Dock Action</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-chrome-800">
+                  {boltReturns.map((item) => (
+                    <tr
+                      key={item.orderItemId}
+                      className={item.isRestocked ? 'bg-chrome-950/60 opacity-65' : 'hover:bg-chrome-850'}
+                    >
+                      <td className="py-2.5 px-3 text-2xs">
+                        <span className="font-bold text-zinc-100 block">{item.orderNumber}</span>
+                        <span className="text-zinc-400">{item.customerName}</span>
+                      </td>
+
+                      <td className="py-2.5 px-3 text-2xs">
+                        <span className="font-semibold text-zinc-200 block">{item.productTitle}</span>
+                        <span className="text-amber-300 font-bold">Size {item.size}</span>
+                        <span className="text-zinc-500 ml-1">({item.sku})</span>
+                      </td>
+
+                      <td className="py-2.5 px-3 text-2xs text-zinc-400 italic max-w-xs">
+                        &ldquo;{item.rejectionReason}&rdquo;
+                      </td>
+
+                      <td className="py-2.5 px-3 text-2xs">
+                        {item.isRestocked ? (
+                          <span className="text-zinc-400">Completed</span>
+                        ) : (
+                          <select
+                            value={item.qcCondition}
+                            onChange={(e) => {
+                              const val = e.target.value as QcStatus
+                              setBoltReturns((prev) =>
+                                prev.map((r) =>
+                                  r.orderItemId === item.orderItemId ? { ...r, qcCondition: val } : r
+                                )
+                              )
+                            }}
+                            className="bg-chrome-950 border border-chrome-750 px-2 py-1 text-2xs text-zinc-200"
+                          >
+                            <option value="accepted">Accepted (Grade A - Restock)</option>
+                            <option value="pending_qc">Pending QC / Dry Clean (Quarantine)</option>
+                            <option value="rejected_damaged">Damaged (Quarantine)</option>
+                          </select>
+                        )}
+                      </td>
+
+                      <td className="py-2.5 px-3 text-2xs">
+                        {item.isRestocked ? (
+                          <span className="text-emerald-400 font-semibold">Locked</span>
+                        ) : item.qcCondition !== 'accepted' ? (
+                          <span className="text-amber-300 font-mono flex items-center gap-1">
+                            <AlertTriangle className="w-3.5 h-3.5" />
+                            {quarantineShelf?.coordinate || 'Dynamic Quarantine Bin'}
+                          </span>
+                        ) : (
+                          <select
+                            value={item.targetShelfId}
+                            onChange={(e) => {
+                              const val = e.target.value
+                              setBoltReturns((prev) =>
+                                prev.map((r) =>
+                                  r.orderItemId === item.orderItemId ? { ...r, targetShelfId: val } : r
+                                )
+                              )
+                            }}
+                            className="bg-chrome-950 border border-chrome-750 px-2 py-1 text-2xs text-cyan-300 font-mono"
+                          >
+                            {sellableShelves.map((sh) => (
+                              <option key={sh.id} value={sh.id}>
+                                {sh.coordinate}
+                              </option>
+                            ))}
+                          </select>
+                        )}
+                      </td>
+
+                      <td className="py-2.5 px-3 text-2xs">
+                        {item.isRestocked ? (
+                          <span className="uppercase text-zinc-400">{item.refundMode}</span>
+                        ) : (
+                          <select
+                            value={item.refundMode}
+                            onChange={(e) => {
+                              const val = e.target.value as 'original_payment' | 'store_credit'
+                              setBoltReturns((prev) =>
+                                prev.map((r) =>
+                                  r.orderItemId === item.orderItemId ? { ...r, refundMode: val } : r
+                                )
+                              )
+                            }}
+                            className="bg-chrome-950 border border-chrome-750 px-2 py-1 text-2xs text-zinc-200"
+                          >
+                            <option value="original_payment">Original Payment / Hold</option>
+                            <option value="store_credit">Store Credit</option>
+                          </select>
+                        )}
+                      </td>
+
+                      <td className="py-2.5 px-3 text-right">
+                        {item.isRestocked ? (
+                          <span className="inline-flex items-center gap-1 text-emerald-400 text-3xs font-bold uppercase">
+                            <CheckCircle2 className="w-3.5 h-3.5" /> Inwarded
+                          </span>
+                        ) : (
+                          <Button
+                            variant="terminal"
+                            size="sm"
+                            onClick={() => handleInwardBoltReturn(item)}
+                            isLoading={processingReturnId === item.orderItemId}
+                            className="h-6 px-2.5 text-3xs border-emerald-500/60 text-emerald-300 hover:bg-emerald-950/40"
+                          >
+                            Inward at Dock
+                          </Button>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+
+                  {boltReturns.length === 0 && (
+                    <tr>
+                      <td colSpan={7} className="py-8 text-center text-xs text-zinc-500">
+                        No Bolt doorstep rejections recorded.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ========================================================= */}
+      {/* TAB 4: QUARANTINE WORKBENCH (RELEASE OR SHRINKAGE AUDIT)  */}
+      {/* ========================================================= */}
+      {activeTab === 'quarantine' && (
+        <div className="space-y-4">
+          <div className="p-3 bg-chrome-900 border border-chrome-800 flex justify-between items-center text-2xs">
+            <div>
+              <span className="text-zinc-100 font-bold block">
+                Quarantine Isolation &amp; QC Resolution Workbench
+              </span>
+              <span className="text-zinc-400">
+                Items here are excluded from storefront ATP. Pass QC to release back onto a sellable bin (triggers storefront sync) or write off permanently as shrinkage.
+              </span>
+            </div>
+            <span className="px-2 py-0.5 bg-amber-950/40 border border-amber-700 text-amber-300 uppercase font-bold">
+              {quarantineRows.reduce((acc, r) => acc + r.quantity, 0)} Units Isolated
             </span>
           </div>
 
@@ -891,142 +1434,118 @@ export default function OutboundDispatchPage() {
             <table className="w-full text-left text-xs border-collapse">
               <thead>
                 <tr className="border-b border-chrome-800 bg-chrome-950 text-3xs uppercase tracking-wider text-zinc-400">
-                  <th className="py-2.5 px-3 font-semibold">Order & Customer</th>
-                  <th className="py-2.5 px-3 font-semibold">Returned Garment</th>
-                  <th className="py-2.5 px-3 font-semibold">Doorstep Rejection Reason</th>
-                  <th className="py-2.5 px-3 font-semibold">QC Inspection</th>
-                  <th className="py-2.5 px-3 font-semibold">Target Putaway Shelf</th>
-                  <th className="py-2.5 px-3 font-semibold">Refund Mode</th>
-                  <th className="py-2.5 px-3 font-semibold text-right">Dock Inward Action</th>
+                  <th className="py-2 px-3">Hub &amp; Bin</th>
+                  <th className="py-2 px-3">Garment &amp; SKU</th>
+                  <th className="py-2 px-3 text-center">Qty Isolated</th>
+                  <th className="py-2 px-3">Process Qty</th>
+                  <th className="py-2 px-3">Target Sellable Bin</th>
+                  <th className="py-2 px-3">Audit Notes</th>
+                  <th className="py-2 px-3 text-right">Resolution</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-chrome-800">
-                {returnedItems.map((item) => (
-                  <tr
-                    key={item.orderItemId}
-                    className={`hover:bg-chrome-850 transition-colors ${
-                      item.isRestocked ? 'bg-chrome-950/60 opacity-75' : ''
-                    }`}
-                  >
-                    <td className="py-2.5 px-3 text-2xs">
-                      <span className="font-bold text-zinc-100 block font-mono">{item.orderNumber}</span>
-                      <span className="text-zinc-400">{item.customerName}</span>
-                    </td>
+                {quarantineRows.map((row) => {
+                  const hubShelves = qrnShelvesByLoc[row.locationId] || sellableShelves
+                  const isBusy = processingQrnKey === row.id
 
-                    <td className="py-2.5 px-3 text-2xs">
-                      <span className="font-semibold text-zinc-200 block">{item.productTitle}</span>
-                      <span className="text-amber-300 font-bold">Size {item.size}</span>
-                      <span className="text-zinc-500 ml-1">({item.sku})</span>
-                    </td>
+                  return (
+                    <tr key={row.id} className="hover:bg-chrome-850">
+                      <td className="py-2.5 px-3 text-2xs">
+                        <span className="font-bold text-amber-300 block">{row.locationCode}</span>
+                        <span className="text-zinc-400 font-mono">{row.quarantineCoordinate}</span>
+                      </td>
 
-                    <td className="py-2.5 px-3 text-2xs text-zinc-400 italic max-w-xs">
-                      &ldquo;{item.rejectionReason}&rdquo;
-                    </td>
-
-                    <td className="py-2.5 px-3">
-                      {item.isRestocked ? (
-                        <span className="text-2xs text-zinc-400 uppercase font-semibold">
-                          Condition: {item.qcCondition}
+                      <td className="py-2.5 px-3 text-2xs">
+                        <span className="font-semibold text-zinc-100 block">{row.productTitle}</span>
+                        <span className="text-zinc-400">
+                          {row.sku} · Size {row.size}
                         </span>
-                      ) : (
-                        <select
-                          value={item.qcCondition}
+                      </td>
+
+                      <td className="py-2.5 px-3 text-center font-bold text-amber-300 tabular-nums">
+                        {row.quantity}
+                      </td>
+
+                      <td className="py-2.5 px-3">
+                        <input
+                          type="number"
+                          min={1}
+                          max={row.quantity}
+                          value={row.releaseQty}
                           onChange={(e) => {
-                            const val = e.target.value as QcStatus
-                            setReturnedItems((prev) =>
-                              prev.map((r) =>
-                                r.orderItemId === item.orderItemId ? { ...r, qcCondition: val } : r
-                              )
+                            const val = Math.min(row.quantity, Math.max(1, parseInt(e.target.value, 10) || 1))
+                            setQuarantineRows((prev) =>
+                              prev.map((r) => (r.id === row.id ? { ...r, releaseQty: val } : r))
                             )
                           }}
-                          className="bg-chrome-950 border border-chrome-750 px-2 py-1 text-2xs text-zinc-200 focus:outline-none"
-                        >
-                          <option value="accepted">Accepted (Grade A - Fold & Restock)</option>
-                          <option value="rejected_damaged">Damaged (Isolate in QRN-BIN-01)</option>
-                          <option value="pending_qc">Quarantine (Dry Clean Review)</option>
-                        </select>
-                      )}
-                    </td>
+                          className="w-16 bg-chrome-950 border border-chrome-750 px-2 py-1 text-xs text-zinc-100 tabular-nums"
+                        />
+                      </td>
 
-                    <td className="py-2.5 px-3">
-                      {item.isRestocked ? (
-                        <span className="text-2xs font-bold text-emerald-400 tabular-nums">
-                          {item.restockedShelfCoordinate}
-                        </span>
-                      ) : item.qcCondition === 'rejected_damaged' ? (
-                        <span className="text-2xs text-amber-400 font-mono font-bold flex items-center gap-1">
-                          <AlertTriangle className="w-3.5 h-3.5" /> QRN-BIN-01 (Quarantine)
-                        </span>
-                      ) : (
+                      <td className="py-2.5 px-3">
                         <select
-                          value={item.targetShelfId}
+                          value={row.targetShelfId}
                           onChange={(e) => {
                             const val = e.target.value
-                            setReturnedItems((prev) =>
-                              prev.map((r) =>
-                                r.orderItemId === item.orderItemId ? { ...r, targetShelfId: val } : r
-                              )
+                            setQuarantineRows((prev) =>
+                              prev.map((r) => (r.id === row.id ? { ...r, targetShelfId: val } : r))
                             )
                           }}
-                          className="bg-chrome-950 border border-chrome-750 px-2 py-1 text-2xs text-cyan-300 font-mono focus:outline-none"
+                          className="bg-chrome-950 border border-chrome-750 px-2 py-1 text-2xs text-cyan-300 font-mono"
                         >
-                          {shelves.map((sh) => (
+                          {hubShelves.map((sh) => (
                             <option key={sh.id} value={sh.id}>
-                              {sh.coordinate} ({sh.zone_id ? 'Zone' : 'Shelf'})
+                              {sh.coordinate}
                             </option>
                           ))}
                         </select>
-                      )}
-                    </td>
+                      </td>
 
-                    <td className="py-2.5 px-3">
-                      {item.isRestocked ? (
-                        <span className="text-3xs uppercase text-zinc-400 font-semibold">
-                          {item.refundMode}
-                        </span>
-                      ) : (
-                        <select
-                          value={item.refundMode}
+                      <td className="py-2.5 px-3">
+                        <input
+                          type="text"
+                          value={row.actionNotes}
+                          placeholder="Steamed / QC passed / tear..."
                           onChange={(e) => {
-                            const val = e.target.value as any
-                            setReturnedItems((prev) =>
-                              prev.map((r) =>
-                                r.orderItemId === item.orderItemId ? { ...r, refundMode: val } : r
-                              )
+                            const val = e.target.value
+                            setQuarantineRows((prev) =>
+                              prev.map((r) => (r.id === row.id ? { ...r, actionNotes: val } : r))
                             )
                           }}
-                          className="bg-chrome-950 border border-chrome-750 px-2 py-1 text-2xs text-zinc-300 focus:outline-none"
-                        >
-                          <option value="original_payment">Original Payment</option>
-                          <option value="store_credit">Store Credit</option>
-                        </select>
-                      )}
-                    </td>
+                          className="w-40 bg-chrome-950 border border-chrome-750 px-2 py-1 text-2xs text-zinc-200"
+                        />
+                      </td>
 
-                    <td className="py-2.5 px-3 text-right">
-                      {item.isRestocked ? (
-                        <span className="inline-flex items-center gap-1 text-emerald-400 text-3xs font-bold uppercase">
-                          <CheckCircle2 className="w-3.5 h-3.5" /> Inwarded
-                        </span>
-                      ) : (
-                        <Button
-                          variant="terminal"
-                          size="sm"
-                          onClick={() => handleInwardReturn(item)}
-                          isLoading={processingReturnItemId === item.orderItemId}
-                          className="h-6 px-2.5 text-3xs border-emerald-500/60 text-emerald-300 hover:bg-emerald-950/40"
-                        >
-                          Inward at Dock
-                        </Button>
-                      )}
-                    </td>
-                  </tr>
-                ))}
+                      <td className="py-2.5 px-3 text-right">
+                        <div className="flex items-center justify-end gap-1.5">
+                          <Button
+                            variant="terminal"
+                            size="sm"
+                            onClick={() => handleQuarantineAction(row, 'release')}
+                            isLoading={isBusy}
+                            className="h-6 px-2.5 text-3xs border-emerald-500/70 text-emerald-300 hover:bg-emerald-950/40"
+                          >
+                            Release to Sellable
+                          </Button>
+                          <Button
+                            variant="terminal"
+                            size="sm"
+                            onClick={() => handleQuarantineAction(row, 'write_off')}
+                            disabled={isBusy}
+                            className="h-6 px-2 text-3xs border-rose-700/70 text-rose-300 hover:bg-rose-950/40 inline-flex items-center gap-1"
+                          >
+                            <Trash2 className="w-3 h-3" /> Write Off
+                          </Button>
+                        </div>
+                      </td>
+                    </tr>
+                  )
+                })}
 
-                {returnedItems.length === 0 && (
+                {quarantineRows.length === 0 && (
                   <tr>
                     <td colSpan={7} className="py-12 text-center text-xs text-zinc-500">
-                      No returned try-on items currently awaiting dock inwarding.
+                      Zero units currently held in quarantine bins.
                     </td>
                   </tr>
                 )}
@@ -1036,7 +1555,6 @@ export default function OutboundDispatchPage() {
         </div>
       )}
 
-      {/* Printable 4x6" Thermal Shipping Label Modal */}
       {shippingLabelData && (
         <ShippingLabelModal
           isOpen={isShippingLabelOpen}
@@ -1045,5 +1563,19 @@ export default function OutboundDispatchPage() {
         />
       )}
     </div>
+  )
+}
+
+export default function OutboundDispatchPage() {
+  return (
+    <Suspense
+      fallback={
+        <div className="py-20 text-center text-xs font-mono text-zinc-400">
+          Loading WMS Dispatch Workbench...
+        </div>
+      }
+    >
+      <OutboundDispatchWorkbench />
+    </Suspense>
   )
 }

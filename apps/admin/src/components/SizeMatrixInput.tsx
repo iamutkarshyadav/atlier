@@ -110,9 +110,8 @@ export function SizeMatrixInput({
     )
   }
 
-  // Add custom size
-  const handleAddCustomSize = (e: React.FormEvent) => {
-    e.preventDefault()
+  // Add custom size (avoids nested <form> hydration error inside parent garment form)
+  const handleAddCustomSize = () => {
     if (!customSizeInput.trim()) return
     const sizeName = customSizeInput.trim().toUpperCase()
     if (variants.some((v) => v.size.toUpperCase() === sizeName)) {
@@ -349,21 +348,28 @@ export function SizeMatrixInput({
 
       {/* Add Custom Sizing Run */}
       <div className="pt-4 border-t border-chrome-850 flex flex-col sm:flex-row items-center justify-between gap-3">
-        <form onSubmit={handleAddCustomSize} className="flex items-center gap-2 w-full sm:w-auto">
+        <div className="flex items-center gap-2 w-full sm:w-auto">
           <input
             type="text"
             placeholder="Add custom size (e.g. 3XL, Petite, 38)"
             value={customSizeInput}
             onChange={(e) => setCustomSizeInput(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault()
+                handleAddCustomSize()
+              }
+            }}
             className="h-8 px-3 text-xs bg-chrome-950 border border-chrome-800 text-zinc-100 placeholder-zinc-500 focus:outline-none focus:border-emerald-500"
           />
           <button
-            type="submit"
+            type="button"
+            onClick={handleAddCustomSize}
             className="h-8 px-3 bg-zinc-100 hover:bg-white text-zinc-950 text-xs font-semibold flex items-center gap-1.5 shrink-0"
           >
             <Plus className="w-3.5 h-3.5" /> Add Size
           </button>
-        </form>
+        </div>
 
         <span className="text-3xs text-zinc-500 font-mono">
           Size variants dynamically generate distinct PDP checkout triggers.

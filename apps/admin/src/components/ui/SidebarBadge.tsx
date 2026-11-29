@@ -35,6 +35,10 @@ const COLLAPSED_DOT_STYLES: Record<SidebarBadgeVariant, string> = {
   live: 'bg-emerald-500 animate-pulse',
 }
 
+/**
+ * Renders a sidebar notification pill or collapsed dot exclusively when live value > 0.
+ * Zero hardcoded dots: returns null whenever no active items exist.
+ */
 export function SidebarBadge({
   value,
   variant = 'default',
@@ -44,42 +48,49 @@ export function SidebarBadge({
   className = '',
 }: SidebarBadgeProps) {
   const numericValue = typeof value === 'number' ? value : Number(value)
-  const hasValue = !isNaN(numericValue) && numericValue > 0
+  const hasValue = Number.isFinite(numericValue) && numericValue > 0
 
-  if (!hasValue && !isLive) return null
+  if (!hasValue) return null
 
-  // Collapsed mode: render sleek micro-indicator dot
+  const displayLabel = numericValue > 99 ? '99+' : String(numericValue)
+
+  // Collapsed mode: micro-indicator dot synced strictly to real count > 0
   if (collapsed) {
-    const dotColor = COLLAPSED_DOT_STYLES[variant] || 'bg-slate-500 dark:bg-zinc-400'
+    const dotColor = isLive
+      ? 'bg-emerald-500 animate-pulse'
+      : COLLAPSED_DOT_STYLES[variant] || 'bg-slate-500 dark:bg-zinc-400'
     return (
       <span
         className={`absolute -top-1 -right-1 w-2 h-2 rounded-full ${dotColor} ring-2 ring-white dark:ring-chrome-950`}
-        title={title || (hasValue ? `${value}` : 'Active')}
+        title={title || `${displayLabel}`}
       />
     )
   }
 
-  // Live Pulse Indicator
-  if (isLive && !hasValue) {
+  const style = VARIANT_STYLES[variant] || VARIANT_STYLES.default
+
+  // Expanded mode: live pulsing dot + dynamic count pill
+  if (isLive) {
     return (
-      <span className="flex items-center gap-1.5" title={title || 'Live Active'}>
-        <span className="relative flex h-2 w-2">
+      <span
+        className={`inline-flex items-center gap-1.5 min-w-[18px] h-[18px] px-1.5 text-2xs font-mono font-bold rounded-full tabular-nums leading-none tracking-tight transition-colors shadow-2xs ${style} ${className}`}
+        title={title || `${displayLabel} active`}
+      >
+        <span className="relative flex h-1.5 w-1.5 shrink-0">
           <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
-          <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500" />
+          <span className="relative inline-flex rounded-full h-1.5 w-1.5 bg-emerald-500" />
         </span>
+        <span>{displayLabel}</span>
       </span>
     )
   }
 
-  // Expanded mode: render styled count pill
-  const style = VARIANT_STYLES[variant] || VARIANT_STYLES.default
-
   return (
     <span
       className={`inline-flex items-center justify-center min-w-[18px] h-[18px] px-1.5 text-2xs font-mono font-bold rounded-full tabular-nums leading-none tracking-tight transition-colors shadow-2xs ${style} ${className}`}
-      title={title || `${value}`}
+      title={title || `${displayLabel}`}
     >
-      {value}
+      {displayLabel}
     </span>
   )
 }

@@ -20,11 +20,13 @@ import {
   MoreVertical,
   ChevronsDown,
   ChevronsUp,
+  Tags,
 } from 'lucide-react'
 import { Button } from '@repo/ui'
 import { triggerStorefrontRevalidation } from '@/lib/revalidate'
 import { createBrowserClient } from '@repo/supabase/browser'
-import type { Category } from '@repo/supabase/utils'
+import { formatINR, resolveProductTaxonomyIds, type Category } from '@repo/supabase/utils'
+import { SlideOverDrawer } from '@/components/ui/SlideOverDrawer'
 
 const CURATED_PRESETS = [
   {
@@ -96,6 +98,31 @@ export default function AdminCategoriesPage() {
   const [collapsedParents, setCollapsedParents] = useState<Set<string>>(new Set())
   const fileInputRef = useRef<HTMLInputElement>(null)
 
+  // Live product counts & Assign Garments drawer state
+  const [productCountsByCategoryId, setProductCountsByCategoryId] = useState<
+    Record<string, { direct: number; total: number }>
+  >({})
+  const [assignTarget, setAssignTarget] = useState<{
+    targetCategory: Category
+    parentCategory: Category
+  } | null>(null)
+  const [assignProducts, setAssignProducts] = useState<
+    Array<{
+      id: string
+      title: string
+      category_id: string | null
+      category: string | null
+      image_url: string | null
+      price: number
+      stock: number
+    }>
+  >([])
+  const [loadingAssignProducts, setLoadingAssignProducts] = useState(false)
+  const [assignSearch, setAssignSearch] = useState('')
+  const [assignOnlyOther, setAssignOnlyOther] = useState(false)
+  const [selectedAssignIds, setSelectedAssignIds] = useState<Set<string>>(new Set())
+  const [isSavingAssign, setIsSavingAssign] = useState(false)
+
   const loadData = async () => {
     setIsLoading(true)
     try {
@@ -103,6 +130,9 @@ export default function AdminCategoriesPage() {
       const json = await res.json()
       if (json.success && json.categories) {
         setCategories(json.categories)
+      }
+      if (json.success && json.productCountsByCategoryId) {
+        setProductCountsByCategoryId(json.productCountsByCategoryId)
       }
     } catch {
       // Fallback
@@ -238,6 +268,86 @@ export default function AdminCategoriesPage() {
     setDescription('')
     setImageUrl('')
     setDisplayOrder('1')
+  }
+
+  const openAssignDrawer = async (targetCategory: Category, parentCategory?: Category) => {
+    const resolvedParent = parentCategory || targetCategory
+    setAssignTarget({ targetCategory, parentCategory: resolvedParent })
+    setAssignSearch('')
+    setAssignOnlyOther(false)
+    setSelectedAssignIds(new Set())
+    setLoadingAssignProducts(true)
+    try {
+      const res = await fetch('/api/admin/inventory/assign-category', { cache: 'no-store' })
+      const json = await res.json()
+      if (json.success && Array.isArray(json.products)) {
+        setAssignProducts(json.products)
+      }
+    } catch {
+      setFeedback({ type: 'error', message: 'Failed to load garments for assignment.' })
+    } finally {
+      setLoadingAssignProducts(false)
+    }
+  }
+
+  const toggleAssignProductId = (productId: string) => {
+    setSelectedAssignIds((prev) => {
+      const next = new Set(prev)
+      if (next.has(productId)) next.delete(productId)
+      else next.add(productId)
+      return next
+    })
+  }
+
+  const filteredAssignProducts = useMemo(() => {
+    if (!assignTarget) return []
+    const q = assignSearch.trim().toLowerCase()
+    return assignProducts.filter((p) => {
+      const isAlreadyAssignedHere = p.category_id === assignTarget.targetCategory.id
+      if (assignOnlyOther && isAlreadyAssignedHere) return false
+      if (!q) return true
+      return (
+        p.title.toLowerCase().includes(q) ||
+        (p.category && p.category.toLowerCase().includes(q))
+      )
+    })
+  }, [assignProducts, assignSearch, assignOnlyOther, assignTarget])
+
+  const handleConfirmAssignGarments = async () => {
+    if (!assignTarget || selectedAssignIds.size === 0) return
+    setIsSavingAssign(true)
+    try {
+      const res = await fetch('/api/admin/inventory/assign-category', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          productIds: Array.from(selectedAssignIds),
+          parentCategoryId: assignTarget.parentCategory.id,
+          subcategoryId: assignTarget.targetCategory.parent_id
+            ? assignTarget.targetCategory.id
+            : null,
+        }),
+      })
+      const json = await res.json()
+      if (!res.ok || !json.success) {
+        throw new Error(json.error || 'Assignment failed')
+      }
+
+      const targetLabel = assignTarget.targetCategory.parent_id
+        ? `${assignTarget.parentCategory.name} / ${assignTarget.targetCategory.name}`
+        : assignTarget.parentCategory.name
+
+      setFeedback({
+        type: 'success',
+        message: `Assigned ${json.updatedCount} garment${json.updatedCount === 1 ? '' : 's'} to ${targetLabel}.`,
+      })
+      setAssignTarget(null)
+      await loadData()
+    } catch (err: any) {
+      setFeedback({ type: 'error', message: err?.message || 'Error assigning garments' })
+    } finally {
+      setIsSavingAssign(false)
+    }
   }
 
   // Handle direct file upload to product-media storage
@@ -579,6 +689,10 @@ export default function AdminCategoriesPage() {
                       <span className="text-2xs font-mono text-zinc-400 font-normal">
                         &middot; {children.length} {children.length === 1 ? 'subcategory' : 'subcategories'}
                       </span>
+                      <span className="text-2xs font-mono px-1.5 py-0.5 bg-chrome-950 text-emerald-400 border border-chrome-800">
+                        {productCountsByCategoryId[parent.id]?.total ?? 0}{' '}
+                        {(productCountsByCategoryId[parent.id]?.total ?? 0) === 1 ? 'garment' : 'garments'}
+                      </span>
                       {parent.display_order !== undefined && (
                         <span className="text-2xs text-zinc-500 font-mono">
                           Seq #{parent.display_order}
@@ -595,6 +709,17 @@ export default function AdminCategoriesPage() {
 
                 {/* Parent Action Buttons */}
                 <div className="flex items-center gap-1 shrink-0">
+                  <Button
+                    variant="terminal"
+                    size="sm"
+                    onClick={() => openAssignDrawer(parent)}
+                    className="h-6.5 px-2 text-2xs bg-chrome-950 border-chrome-800 text-emerald-400 hover:bg-chrome-850 hover:text-emerald-300 flex items-center gap-1 rounded-none font-mono"
+                    title={`Assign garments directly to ${parent.name}`}
+                  >
+                    <Tags className="w-3 h-3" />
+                    <span className="hidden md:inline">Assign Garments</span>
+                  </Button>
+
                   <Button
                     variant="terminal"
                     size="sm"
@@ -672,15 +797,24 @@ export default function AdminCategoriesPage() {
                               </div>
 
                               {/* Prominent Action Strip */}
-                              <div className="pt-2 border-t border-chrome-800 flex items-center justify-between">
-                                <span className="text-2xs text-zinc-500 font-mono">
-                                  Seq #{child.display_order || 1}
+                              <div className="pt-2 border-t border-chrome-800 flex items-center justify-between gap-1">
+                                <span className="text-2xs text-zinc-400 font-mono">
+                                  {productCountsByCategoryId[child.id]?.direct ?? 0} items
                                 </span>
                                 <div className="flex items-center gap-1">
                                   <button
                                     type="button"
+                                    onClick={() => openAssignDrawer(child, parent)}
+                                    className="px-1.5 py-0.5 text-2xs font-mono bg-chrome-950 hover:bg-chrome-850 text-emerald-400 border border-chrome-800 hover:border-emerald-700 flex items-center gap-1 transition-colors"
+                                    title={`Assign garments to ${child.name}`}
+                                  >
+                                    <Tags className="w-2.5 h-2.5" />
+                                    <span>Assign</span>
+                                  </button>
+                                  <button
+                                    type="button"
                                     onClick={() => startEditCategory(child)}
-                                    className="px-2 py-0.5 text-2xs font-mono bg-chrome-950 hover:bg-chrome-850 text-zinc-200 border border-chrome-800 hover:border-chrome-750 flex items-center gap-1 transition-colors"
+                                    className="px-1.5 py-0.5 text-2xs font-mono bg-chrome-950 hover:bg-chrome-850 text-zinc-200 border border-chrome-800 hover:border-chrome-750 flex items-center gap-1 transition-colors"
                                     title="Edit Subcategory details"
                                   >
                                     <Edit3 className="w-3 h-3 text-zinc-400" />
@@ -1060,6 +1194,152 @@ export default function AdminCategoriesPage() {
           </div>
         </div>
       )}
+
+      {/* Assign Garments Slide-Over Drawer */}
+      <SlideOverDrawer
+        isOpen={!!assignTarget}
+        onClose={() => setAssignTarget(null)}
+        title={
+          assignTarget
+            ? `Assign Garments -> ${
+                assignTarget.targetCategory.parent_id
+                  ? `${assignTarget.parentCategory.name} / ${assignTarget.targetCategory.name}`
+                  : assignTarget.parentCategory.name
+              }`
+            : 'Assign Garments'
+        }
+        description="Select existing catalog garments to move into this taxonomy node and sync live to Storefront."
+        width="lg"
+      >
+        {assignTarget && (
+          <div className="space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+              <div className="relative flex-1">
+                <Search className="w-3.5 h-3.5 text-zinc-500 absolute left-2.5 top-2.5" />
+                <input
+                  type="text"
+                  value={assignSearch}
+                  onChange={(e) => setAssignSearch(e.target.value)}
+                  placeholder="Search garments by title or current category..."
+                  className="w-full h-8 bg-chrome-950 border border-chrome-800 pl-8 pr-3 text-xs text-zinc-100 placeholder-zinc-500 focus:outline-none focus:border-emerald-600"
+                />
+              </div>
+              <label className="flex items-center gap-1.5 text-2xs font-mono text-zinc-300 cursor-pointer shrink-0">
+                <input
+                  type="checkbox"
+                  checked={assignOnlyOther}
+                  onChange={(e) => setAssignOnlyOther(e.target.checked)}
+                  className="w-3.5 h-3.5 accent-emerald-600"
+                />
+                <span>Hide already here</span>
+              </label>
+            </div>
+
+            {loadingAssignProducts ? (
+              <div className="py-12 text-center text-xs font-mono text-zinc-400">
+                Loading active garments...
+              </div>
+            ) : filteredAssignProducts.length === 0 ? (
+              <div className="py-12 text-center text-xs font-mono text-zinc-500 border border-dashed border-chrome-800">
+                No matching garments found.
+              </div>
+            ) : (
+              <div className="max-h-[420px] overflow-y-auto border border-chrome-800 divide-y divide-chrome-800 bg-chrome-950">
+                {filteredAssignProducts.map((prod) => {
+                  const isChecked = selectedAssignIds.has(prod.id)
+                  const isAlreadyHere = prod.category_id === assignTarget.targetCategory.id
+                  const resolved = resolveProductTaxonomyIds(
+                    categories,
+                    prod.category_id,
+                    prod.category
+                  )
+                  const currentPath = resolved.subcategory
+                    ? `${resolved.parentCategory?.name} / ${resolved.subcategory.name}`
+                    : resolved.parentCategory?.name || prod.category || 'Unassigned'
+
+                  return (
+                    <label
+                      key={prod.id}
+                      className={`flex items-center justify-between gap-3 p-2.5 cursor-pointer transition-colors ${
+                        isChecked ? 'bg-emerald-950/30' : 'hover:bg-chrome-900'
+                      }`}
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <input
+                          type="checkbox"
+                          checked={isChecked}
+                          onChange={() => toggleAssignProductId(prod.id)}
+                          className="w-3.5 h-3.5 accent-emerald-600 shrink-0"
+                        />
+                        <div className="w-8 h-8 bg-chrome-900 border border-chrome-800 relative shrink-0 overflow-hidden">
+                          {prod.image_url && (
+                            <Image
+                              src={prod.image_url}
+                              alt={prod.title}
+                              fill
+                              unoptimized
+                              className="object-cover"
+                            />
+                          )}
+                        </div>
+                        <div className="min-w-0">
+                          <div className="text-xs font-medium text-zinc-100 truncate">
+                            {prod.title}
+                          </div>
+                          <div className="text-2xs font-mono text-zinc-400 flex items-center gap-2">
+                            <span>{formatINR(Number(prod.price) || 0)}</span>
+                            <span>&middot;</span>
+                            <span>{prod.stock} units</span>
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="shrink-0 text-right">
+                        {isAlreadyHere ? (
+                          <span className="px-1.5 py-0.5 text-3xs font-mono bg-emerald-950 text-emerald-300 border border-emerald-700">
+                            Already Here
+                          </span>
+                        ) : (
+                          <span className="px-1.5 py-0.5 text-3xs font-mono bg-chrome-900 text-zinc-400 border border-chrome-800">
+                            {currentPath}
+                          </span>
+                        )}
+                      </div>
+                    </label>
+                  )
+                })}
+              </div>
+            )}
+
+            <div className="pt-3 border-t border-chrome-800 flex items-center justify-between gap-2">
+              <span className="text-2xs font-mono text-zinc-400">
+                {selectedAssignIds.size} selected
+              </span>
+              <div className="flex items-center gap-2">
+                <Button
+                  type="button"
+                  variant="terminal"
+                  size="sm"
+                  onClick={() => setAssignTarget(null)}
+                  className="h-8 px-3 text-2xs font-mono rounded-none"
+                >
+                  Cancel
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  disabled={selectedAssignIds.size === 0 || isSavingAssign}
+                  isLoading={isSavingAssign}
+                  onClick={handleConfirmAssignGarments}
+                  className="h-8 px-4 bg-emerald-700 hover:bg-emerald-600 text-white font-mono text-2xs uppercase tracking-wider rounded-none"
+                >
+                  Assign {selectedAssignIds.size || ''} Garment{selectedAssignIds.size === 1 ? '' : 's'}
+                </Button>
+              </div>
+            </div>
+          </div>
+        )}
+      </SlideOverDrawer>
     </div>
   )
 }

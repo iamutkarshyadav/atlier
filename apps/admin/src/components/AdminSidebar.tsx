@@ -1,6 +1,6 @@
 'use client'
 
-import React, { useState, useEffect } from 'react'
+import React, { useState } from 'react'
 import Link from 'next/link'
 import { usePathname, useRouter } from 'next/navigation'
 import {
@@ -31,11 +31,13 @@ import {
   Star,
 } from 'lucide-react'
 import { createBrowserClient } from '@repo/supabase/browser'
+import { type AdminMetricsSummary } from '@repo/supabase/utils'
 import { useTheme } from '@/context/ThemeContext'
+import { useAdminMetrics } from '@/context/AdminMetricsContext'
 import { SidebarBadge, type SidebarBadgeVariant } from '@/components/ui/SidebarBadge'
 
 export interface NavItemBadgeConfig {
-  key?: 'openOrdersCount' | 'lowStockCount' | 'pendingTransfersCount' | 'openPoCount' | 'pendingReviewsCount'
+  key: keyof AdminMetricsSummary
   variant?: SidebarBadgeVariant
   isLive?: boolean
   title?: string
@@ -63,7 +65,12 @@ const NAV_GROUPS: NavGroup[] = [
         href: '/pos',
         label: 'POS Terminal',
         icon: Store,
-        badge: { isLive: true, variant: 'emerald', title: 'POS Terminal Live & Online' },
+        badge: {
+          key: 'activePosSessionsCount',
+          isLive: true,
+          variant: 'emerald',
+          title: 'Active open POS register shifts',
+        },
       },
       {
         href: '/orders',
@@ -71,8 +78,27 @@ const NAV_GROUPS: NavGroup[] = [
         icon: ShoppingBag,
         badge: { key: 'openOrdersCount', variant: 'rose', title: 'Open orders requiring fulfillment' },
       },
-      { href: '/dispatch', label: 'Outbound Dispatch', icon: Truck },
-      { href: '/bolt', label: 'Bolt Try-On', icon: Zap },
+      {
+        href: '/dispatch',
+        label: 'Outbound Dispatch',
+        icon: Truck,
+        badge: {
+          key: 'outboundQueueCount',
+          variant: 'amber',
+          title: 'Orders to pick/dispatch, return requests & quarantine holds',
+        },
+      },
+      {
+        href: '/bolt',
+        label: 'Bolt Try-On',
+        icon: Zap,
+        badge: {
+          key: 'activeBoltCount',
+          isLive: true,
+          variant: 'emerald',
+          title: 'Active Bolt Concierge doorstep try-on sessions',
+        },
+      },
     ],
   },
   {
@@ -140,38 +166,7 @@ export function AdminSidebar() {
   const [collapsed, setCollapsed] = useState(false)
 
   const { toggleTheme, isLight } = useTheme()
-
-  // Server-backed live sidebar metrics
-  const [metrics, setMetrics] = useState<{
-    openOrdersCount: number
-    lowStockCount: number
-    pendingTransfersCount: number
-    openPoCount: number
-    pendingReviewsCount: number
-  }>({ openOrdersCount: 0, lowStockCount: 0, pendingTransfersCount: 0, openPoCount: 0, pendingReviewsCount: 0 })
-
-  useEffect(() => {
-    let isMounted = true
-    const fetchMetrics = async () => {
-      try {
-        const res = await fetch('/api/admin/metrics')
-        if (res.ok) {
-          const json = await res.json()
-          if (json.success && json.metrics && isMounted) {
-            setMetrics(json.metrics)
-          }
-        }
-      } catch {
-        // Fallback gracefully
-      }
-    }
-    fetchMetrics()
-    const interval = setInterval(fetchMetrics, 30000)
-    return () => {
-      isMounted = false
-      clearInterval(interval)
-    }
-  }, [])
+  const { metrics } = useAdminMetrics()
 
   const handleLogout = async () => {
     try {
@@ -232,8 +227,12 @@ export function AdminSidebar() {
                   : pathname === item.href || (item.href !== '/dashboard' && pathname.startsWith(item.href))
 
                 const badgeValue = item.badge?.key ? metrics[item.badge.key] : 0
-                const isLive = item.badge?.isLive || false
-                const hasActiveBadge = isLive || (typeof badgeValue === 'number' && badgeValue > 0)
+                const isLive = Boolean(item.badge?.isLive && badgeValue > 0)
+                const hasActiveBadge = typeof badgeValue === 'number' && badgeValue > 0
+                const badgeTitle =
+                  item.badge?.key === 'outboundQueueCount' && hasActiveBadge
+                    ? `Pick/Dispatch: ${metrics.pendingPickOrdersCount} · Returns: ${metrics.pendingReturnsCount} · Quarantine: ${metrics.quarantineItemsCount}`
+                    : item.badge?.title || item.label
 
                 return (
                   <Link
@@ -261,7 +260,7 @@ export function AdminSidebar() {
                             variant={item.badge?.variant}
                             isLive={isLive}
                             collapsed={true}
-                            title={item.badge?.title || item.label}
+                            title={badgeTitle}
                           />
                         )}
                       </div>
@@ -276,7 +275,7 @@ export function AdminSidebar() {
                           value={badgeValue}
                           variant={item.badge?.variant}
                           isLive={isLive}
-                          title={item.badge?.title}
+                          title={badgeTitle}
                         />
                       </div>
                     )}

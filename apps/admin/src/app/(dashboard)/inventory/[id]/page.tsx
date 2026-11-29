@@ -26,6 +26,7 @@ import { createBrowserClient } from '@repo/supabase/browser'
 import {
   getProductWithVariantsAndMedia,
   getCategories,
+  partitionCategoryTree,
   updateProductWithVariantsAndMedia,
   updateVariantStock,
   uploadProductImage,
@@ -36,6 +37,7 @@ import {
   type ProductVariant,
   type ProductMedia,
 } from '@repo/supabase/utils'
+import { CategorySubcategorySelector } from '@/components/CategorySubcategorySelector'
 import { triggerStorefrontRevalidation } from '@/lib/revalidate'
 
 export default function GarmentEditStudioPage() {
@@ -71,15 +73,20 @@ export default function GarmentEditStudioPage() {
       setIsLoading(true)
       try {
         const supabase = createBrowserClient()
-        const [cats, dossier] = await Promise.all([
-          getCategories(supabase),
+        const [catRes, dossier] = await Promise.all([
+          fetch('/api/admin/categories', { cache: 'no-store' }).then((r) => (r.ok ? r.json() : null)).catch(() => null),
           getProductWithVariantsAndMedia(supabase, productId),
         ])
+        const cats: Category[] =
+          catRes?.success && Array.isArray(catRes.categories) && catRes.categories.length > 0
+            ? catRes.categories
+            : await getCategories(supabase)
         setCategories(cats)
 
         if (dossier.product) {
+          const { parents } = partitionCategoryTree(cats)
           setTitle(dossier.product.title)
-          setCategoryId(dossier.product.category_id || (cats[0]?.id ?? ''))
+          setCategoryId(dossier.product.category_id || (parents[0]?.id ?? cats[0]?.id ?? ''))
           setDescription(dossier.product.description || '')
           setPrice(Number(dossier.product.price) || 0)
           setCompareAtPrice(
@@ -370,22 +377,20 @@ export default function GarmentEditStudioPage() {
                 />
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                <div>
-                  <label className="block text-[10px] uppercase text-neutral-400 mb-1">Parent Category</label>
-                  <select
-                    value={categoryId}
-                    onChange={(e) => setCategoryId(e.target.value)}
-                    className="w-full bg-chrome-950 border border-chrome-750 px-3 py-2 text-xs text-white focus:border-amber-400 focus:outline-none"
-                  >
-                    {categories.map((c) => (
-                      <option key={c.id} value={c.id}>
-                        {c.name}
-                      </option>
-                    ))}
-                  </select>
-                </div>
+              <div>
+                <CategorySubcategorySelector
+                  categories={categories}
+                  value={categoryId}
+                  onChange={(effectiveId) => setCategoryId(effectiveId)}
+                  onCategoryCreated={(created) =>
+                    setCategories((prev) =>
+                      prev.some((c) => c.id === created.id) ? prev : [...prev, created]
+                    )
+                  }
+                />
+              </div>
 
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
                   <label className="block text-[10px] uppercase text-neutral-400 mb-1">Selling Price (INR)</label>
                   <input

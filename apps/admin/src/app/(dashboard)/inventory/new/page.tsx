@@ -9,6 +9,10 @@ import { zodResolver } from '@hookform/resolvers/zod'
 import * as z from 'zod'
 import {
   ArrowLeft,
+  ArrowRight,
+  Plus,
+  Trash2,
+  UploadCloud,
   Sparkles,
   CheckCircle2,
   AlertCircle,
@@ -23,10 +27,11 @@ import { createBrowserClient } from '@repo/supabase/browser'
 import {
   getCategories,
   createProductWithVariantsAndMedia,
-  uploadProductImage,
+  partitionCategoryTree,
   type Category,
 } from '@repo/supabase/utils'
 import { SizeMatrixInput, type SizeVariantItem } from '@/components/SizeMatrixInput'
+import { CategorySubcategorySelector } from '@/components/CategorySubcategorySelector'
 import { triggerStorefrontRevalidation } from '@/lib/revalidate'
 
 // Apparel-Specific Zod Validation Schema
@@ -68,11 +73,23 @@ export default function CreatorApparelProductStudio() {
     { size: 'XL', sku: 'HD-BOX-BLK-XL', stock: 10, price_override: null },
   ])
 
-  // Media preview state
-  const [primaryImageUrl, setPrimaryImageUrl] = useState<string>(
-    'https://images.unsplash.com/photo-1556905055-8f358a7a47b2?auto=format&fit=crop&w=1200&q=85'
-  )
-  const [secondaryImageUrl, setSecondaryImageUrl] = useState<string>('/images/prod3-front.jpg')
+  // Multi-Image Gallery State (up to 10 lookbook shots)
+  const MAX_GALLERY_IMAGES = 10
+  const [mediaGallery, setMediaGallery] = useState<
+    Array<{ id: string; url: string; alt_text?: string; is_primary: boolean }>
+  >([
+    {
+      id: 'media-init-1',
+      url: 'https://images.unsplash.com/photo-1556905055-8f358a7a47b2?auto=format&fit=crop&w=1200&q=85',
+      is_primary: true,
+    },
+    {
+      id: 'media-init-2',
+      url: '/images/prod3-front.jpg',
+      is_primary: false,
+    },
+  ])
+  const [manualImageUrlInput, setManualImageUrlInput] = useState('')
   const [isUploadingImage, setIsUploadingImage] = useState(false)
 
   const {
@@ -99,16 +116,29 @@ export default function CreatorApparelProductStudio() {
 
   const watchedTitle = watch('title')
   const watchedPrice = watch('price')
+  const watchedCategoryId = watch('category_id')
 
-  // Load Parent Clothing Categories
+  // Load Normalized Category & Subcategory Tree
   useEffect(() => {
     async function loadTaxonomy() {
       try {
-        const supabase = createBrowserClient()
-        const cats = await getCategories(supabase)
+        let cats: Category[] = []
+        const res = await fetch('/api/admin/categories', { cache: 'no-store' })
+        if (res.ok) {
+          const json = await res.json()
+          if (json.success && Array.isArray(json.categories)) {
+            cats = json.categories
+          }
+        }
+        if (cats.length === 0) {
+          const supabase = createBrowserClient()
+          cats = await getCategories(supabase)
+        }
         setCategories(cats)
-        if (cats.length > 0) {
-          setValue('category_id', cats[0]!.id)
+        const { parents } = partitionCategoryTree(cats)
+        const defaultId = parents[0]?.id || cats[0]?.id || ''
+        if (defaultId) {
+          setValue('category_id', defaultId)
         }
       } finally {
         setIsInitializing(false)
@@ -117,36 +147,131 @@ export default function CreatorApparelProductStudio() {
     loadTaxonomy()
   }, [setValue])
 
-  // File Upload Handler via unified server endpoint
+  // Batch Multi-Image Upload Handler via unified server endpoint (supports 5-10+ images)
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0]
-    if (!file) return
+    const files = e.target.files
+    if (!files || files.length === 0) return
+
+    const remainingSlots = MAX_GALLERY_IMAGES - mediaGallery.length
+    if (remainingSlots <= 0) {
+      setFeedback({
+        type: 'error',
+        message: `Maximum ${MAX_GALLERY_IMAGES} gallery images allowed per garment.`,
+      })
+      e.target.value = ''
+      return
+    }
+
+    const filesToUpload = Array.from(files).slice(0, remainingSlots)
 
     try {
       setIsUploadingImage(true)
       setFeedback(null)
-      const formData = new FormData()
-      formData.append('file', file)
-      formData.append('folder', 'products')
 
-      const res = await fetch('/api/admin/upload', {
-        method: 'POST',
-        body: formData,
-      })
-      const data = await res.json()
+      const uploadedUrls: string[] = []
+      const errors: string[] = []
 
-      if (!res.ok || !data.success || !data.publicUrl) {
-        setFeedback({ type: 'error', message: `Image upload failed: ${data.error || 'Unknown error'}` })
-        return
+      for (const file of filesToUpload) {
+        const formData = new FormData()
+        formData.append('file', file)
+        formData.append('folder', 'products')
+
+        const res = await fetch('/api/admin/upload', {
+          method: 'POST',
+          body: formData,
+        })
+        const data = await res.json().catch(() => ({}))
+
+        if (res.ok && data.success && data.publicUrl) {
+          uploadedUrls.push(data.publicUrl)
+        } else {
+          errors.push(`${file.name}: ${data.error || 'Upload failed'}`)
+        }
       }
 
-      setPrimaryImageUrl(data.publicUrl)
-      setFeedback({ type: 'success', message: 'Product image successfully uploaded to Supabase Storage.' })
+      if (uploadedUrls.length > 0) {
+        setMediaGallery((prev) => {
+          const next = [
+            ...prev,
+            ...uploadedUrls.map((url, idx) => ({
+              id: `media-${Date.now()}-${idx}`,
+              url,
+              is_primary: prev.length === 0 && idx === 0,
+            })),
+          ]
+          return next.slice(0, MAX_GALLERY_IMAGES)
+        })
+      }
+
+      if (errors.length > 0) {
+        setFeedback({
+          type: 'error',
+          message: `Some uploads failed: ${errors.join(' | ')}`,
+        })
+      } else if (uploadedUrls.length > 0) {
+        setFeedback({
+          type: 'success',
+          message: `Uploaded ${uploadedUrls.length} image(s) to gallery.`,
+        })
+      }
     } catch (err: any) {
       setFeedback({ type: 'error', message: `Image upload failed: ${err?.message || 'Network error'}` })
     } finally {
       setIsUploadingImage(false)
+      e.target.value = ''
     }
+  }
+
+  const handleAddImageUrl = () => {
+    const clean = manualImageUrlInput.trim()
+    if (!clean) return
+    if (mediaGallery.length >= MAX_GALLERY_IMAGES) {
+      setFeedback({
+        type: 'error',
+        message: `Maximum ${MAX_GALLERY_IMAGES} images allowed per garment.`,
+      })
+      return
+    }
+    setMediaGallery((prev) => [
+      ...prev,
+      {
+        id: `media-url-${Date.now()}`,
+        url: clean,
+        is_primary: prev.length === 0,
+      },
+    ])
+    setManualImageUrlInput('')
+  }
+
+  const handleSetPrimaryMedia = (id: string) => {
+    setMediaGallery((prev) => {
+      const target = prev.find((m) => m.id === id)
+      if (!target) return prev
+      const rest = prev.filter((m) => m.id !== id).map((m) => ({ ...m, is_primary: false }))
+      return [{ ...target, is_primary: true }, ...rest]
+    })
+  }
+
+  const handleMoveMedia = (index: number, direction: -1 | 1) => {
+    setMediaGallery((prev) => {
+      const nextIdx = index + direction
+      if (nextIdx < 0 || nextIdx >= prev.length) return prev
+      const copy = [...prev]
+      const temp = copy[index]!
+      copy[index] = copy[nextIdx]!
+      copy[nextIdx] = temp
+      return copy.map((m, i) => ({ ...m, is_primary: i === 0 }))
+    })
+  }
+
+  const handleRemoveMedia = (id: string) => {
+    setMediaGallery((prev) => {
+      const filtered = prev.filter((m) => m.id !== id)
+      return filtered.map((m, i) => ({
+        ...m,
+        is_primary: i === 0 ? true : m.is_primary && i === 0,
+      }))
+    })
   }
 
   // Submit Handler
@@ -155,11 +280,16 @@ export default function CreatorApparelProductStudio() {
       setFeedback({ type: 'error', message: 'You must allocate stock to at least one size variant.' })
       return
     }
+    if (mediaGallery.length === 0) {
+      setFeedback({ type: 'error', message: 'Please add at least one product image.' })
+      return
+    }
 
     try {
       setIsSubmitting(true)
       setFeedback(null)
       const supabase = createBrowserClient()
+      const primaryItem = mediaGallery.find((m) => m.is_primary) || mediaGallery[0]!
 
       const payload = {
         title: data.title,
@@ -170,12 +300,14 @@ export default function CreatorApparelProductStudio() {
         is_try_on_eligible: data.is_try_on_eligible,
         material: data.material,
         edition: data.edition,
-        image_url: primaryImageUrl,
+        image_url: primaryItem.url,
         variants: variants,
-        media: [
-          { url: primaryImageUrl, is_primary: true, display_order: 0 },
-          ...(secondaryImageUrl ? [{ url: secondaryImageUrl, is_primary: false, display_order: 1 }] : []),
-        ],
+        media: mediaGallery.map((m, idx) => ({
+          url: m.url,
+          alt_text: m.alt_text || data.title,
+          is_primary: idx === 0 || m.id === primaryItem.id,
+          display_order: idx,
+        })),
       }
 
       const res = await createProductWithVariantsAndMedia(supabase, payload)
@@ -280,37 +412,34 @@ export default function CreatorApparelProductStudio() {
             </h2>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-6">
-            <div className="space-y-2">
-              <label className="text-xs uppercase text-neutral-300 font-medium block">
-                Garment Title <span className="text-[#166534]">*</span>
-              </label>
-              <Input
-                {...register('title')}
-                placeholder="e.g. Heavyweight Boxy Hoodie"
-                className="bg-chrome-950 border-chrome-750 text-white text-xs h-10"
-              />
-              {errors.title && <p className="text-[11px] text-rose-400">{errors.title.message}</p>}
-            </div>
+          <div className="space-y-2">
+            <label className="text-xs uppercase text-neutral-300 font-medium block">
+              Garment Title <span className="text-[#166534]">*</span>
+            </label>
+            <Input
+              {...register('title')}
+              placeholder="e.g. Heavyweight Boxy Hoodie"
+              className="bg-chrome-950 border-chrome-750 text-white text-xs h-10"
+            />
+            {errors.title && <p className="text-[11px] text-rose-400">{errors.title.message}</p>}
+          </div>
 
-            <div className="space-y-2">
-              <label className="text-xs uppercase text-neutral-300 font-medium block">
-                Apparel Category <span className="text-[#166534]">*</span>
-              </label>
-              <select
-                {...register('category_id')}
-                className="w-full h-10 px-3 bg-chrome-950 border border-chrome-750 text-white text-xs focus:outline-none focus:border-[#166534]"
-              >
-                {categories.map((c) => (
-                  <option key={c.id} value={c.id} className="bg-chrome-950 text-white">
-                    {c.name}
-                  </option>
-                ))}
-              </select>
-              {errors.category_id && (
-                <p className="text-[11px] text-rose-400">{errors.category_id.message}</p>
-              )}
-            </div>
+          <div className="space-y-2">
+            <CategorySubcategorySelector
+              categories={categories}
+              value={watchedCategoryId}
+              onChange={(effectiveId) =>
+                setValue('category_id', effectiveId, { shouldValidate: true, shouldDirty: true })
+              }
+              onCategoryCreated={(created) =>
+                setCategories((prev) =>
+                  prev.some((c) => c.id === created.id) ? prev : [...prev, created]
+                )
+              }
+            />
+            {errors.category_id && (
+              <p className="text-[11px] text-rose-400">{errors.category_id.message}</p>
+            )}
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-6">
@@ -467,87 +596,155 @@ export default function CreatorApparelProductStudio() {
           />
         </section>
 
-        {/* SECTION 4: Lookbook & Media Assets */}
+        {/* SECTION 4: Multi-Image Lookbook & Media Gallery (Up to 10 Images) */}
         <section className="bg-chrome-900 border border-chrome-800 p-6 sm:p-8 space-y-6">
-          <div className="flex items-center gap-2 pb-4 border-b border-chrome-800">
-            <ImageIcon className="w-4 h-4 text-[#166534]" />
-            <h2 className="text-xs uppercase tracking-wider font-semibold text-white">
-              Lookbook Imagery & Media Gallery
-            </h2>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-6">
-            <div className="space-y-3">
-              <label className="text-xs uppercase text-neutral-300 font-medium block">
-                Primary Editorial Image URL (Front View)
-              </label>
-              <Input
-                type="text"
-                value={primaryImageUrl}
-                onChange={(e) => setPrimaryImageUrl(e.target.value)}
-                placeholder="https://..."
-                className="bg-chrome-950 border-chrome-750 text-foreground text-xs h-10"
-              />
-
-              <div className="pt-2">
-                <label className="inline-block px-3 py-1.5 bg-chrome-850 hover:bg-chrome-800 text-xs text-foreground border border-chrome-750 cursor-pointer">
-                  {isUploadingImage ? 'Uploading Image...' : 'Choose File to Upload'}
-                  <input
-                    type="file"
-                    accept="image/*"
-                    onChange={handleFileUpload}
-                    className="hidden"
-                    disabled={isUploadingImage}
-                  />
-                </label>
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-chrome-800">
+            <div className="flex items-center gap-2">
+              <ImageIcon className="w-4 h-4 text-[#166534]" />
+              <div>
+                <h2 className="text-xs uppercase tracking-wider font-semibold text-white">
+                  Lookbook Imagery &amp; Multi-Image Gallery ({mediaGallery.length}/{MAX_GALLERY_IMAGES})
+                </h2>
+                <p className="text-[11px] text-neutral-400 mt-0.5">
+                  Image #1 is the Primary Front card cover; Image #2 is the hover cross-fade shot. Upload up to {MAX_GALLERY_IMAGES} PDP gallery angles.
+                </p>
               </div>
-
-              {primaryImageUrl && (
-                <div className="relative aspect-[3/4] max-w-[220px] bg-chrome-950 border border-chrome-800 overflow-hidden mt-3">
-                  <Image
-                    src={primaryImageUrl}
-                    alt="Primary Preview"
-                    fill
-                    unoptimized
-                    className="object-cover"
-                    sizes="220px"
-                  />
-                  <span className="absolute bottom-2 left-2 text-[9px] uppercase font-bold bg-black/80 px-2 py-0.5 text-[#166534] border border-[#166534]/40">
-                    Primary Front
-                  </span>
-                </div>
-              )}
             </div>
 
-            <div className="space-y-3">
-              <label className="text-xs uppercase text-neutral-300 font-medium block">
-                Secondary Image URL (Back / Detail Shot)
-              </label>
-              <Input
-                type="text"
-                value={secondaryImageUrl}
-                onChange={(e) => setSecondaryImageUrl(e.target.value)}
-                placeholder="https://..."
-                className="bg-chrome-950 border-chrome-750 text-foreground text-xs h-10"
+            <label
+              className={`inline-flex items-center gap-1.5 px-3 py-2 bg-[#166534] hover:bg-[#14532d] text-white text-xs font-semibold cursor-pointer transition-colors ${
+                mediaGallery.length >= MAX_GALLERY_IMAGES || isUploadingImage
+                  ? 'opacity-50 pointer-events-none'
+                  : ''
+              }`}
+            >
+              <UploadCloud className="w-3.5 h-3.5" />
+              <span>{isUploadingImage ? 'Uploading Batch...' : 'Upload Multiple Images'}</span>
+              <input
+                type="file"
+                multiple
+                accept="image/*"
+                onChange={handleFileUpload}
+                className="hidden"
+                disabled={isUploadingImage || mediaGallery.length >= MAX_GALLERY_IMAGES}
               />
-
-              {secondaryImageUrl && (
-                <div className="relative aspect-[3/4] max-w-[220px] bg-chrome-950 border border-chrome-800 overflow-hidden mt-3">
-                  <Image
-                    src={secondaryImageUrl}
-                    alt="Secondary Preview"
-                    fill
-                    unoptimized
-                    className="object-cover"
-                    sizes="220px"
-                  />
-                  <span className="absolute bottom-2 left-2 text-[9px] uppercase font-bold bg-black/80 px-2 py-0.5 text-neutral-300 border border-neutral-700">
-                    Detail / Back
-                  </span>
-                </div>
-              )}
-            </div>
+            </label>
           </div>
+
+          {/* Add Image URL Control */}
+          <div className="flex flex-col sm:flex-row gap-2">
+            <Input
+              type="text"
+              value={manualImageUrlInput}
+              onChange={(e) => setManualImageUrlInput(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault()
+                  handleAddImageUrl()
+                }
+              }}
+              placeholder="Paste image URL (https://... or /images/...) and click Add to Gallery"
+              className="flex-1 bg-chrome-950 border-chrome-750 text-foreground text-xs h-10"
+            />
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={handleAddImageUrl}
+              disabled={mediaGallery.length >= MAX_GALLERY_IMAGES || !manualImageUrlInput.trim()}
+              className="h-10 px-4 bg-chrome-850 hover:bg-chrome-800 border-chrome-750 text-xs text-white flex items-center gap-1.5 shrink-0"
+            >
+              <Plus className="w-3.5 h-3.5" /> Add URL
+            </Button>
+          </div>
+
+          {/* Multi-Image Grid */}
+          {mediaGallery.length > 0 ? (
+            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-3">
+              {mediaGallery.map((item, idx) => {
+                const isPrimary = idx === 0 || item.is_primary
+                const isSecondary = idx === 1
+                return (
+                  <div
+                    key={item.id}
+                    className={`relative aspect-[3/4] bg-chrome-950 border overflow-hidden group ${
+                      isPrimary ? 'border-emerald-500' : 'border-chrome-800'
+                    }`}
+                  >
+                    <Image
+                      src={item.url}
+                      alt={`Lookbook view ${idx + 1}`}
+                      fill
+                      unoptimized
+                      className="object-cover"
+                      sizes="220px"
+                    />
+
+                    <span
+                      className={`absolute top-1.5 left-1.5 text-[9px] uppercase font-bold px-1.5 py-0.5 ${
+                        isPrimary
+                          ? 'bg-emerald-600 text-white'
+                          : isSecondary
+                            ? 'bg-zinc-900/90 text-amber-300 border border-amber-500/40'
+                            : 'bg-black/80 text-neutral-300 border border-neutral-700'
+                      }`}
+                    >
+                      {isPrimary ? '01 · Primary' : isSecondary ? '02 · Hover' : `0${idx + 1}`}
+                    </span>
+
+                    <div className="absolute inset-0 bg-black/75 opacity-0 group-hover:opacity-100 transition-opacity flex flex-col justify-between p-2">
+                      <div className="flex justify-end">
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveMedia(item.id)}
+                          className="p-1 bg-rose-950/90 border border-rose-700 text-rose-300 hover:text-white"
+                          title="Remove image"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+
+                      <div className="space-y-1.5">
+                        {!isPrimary && (
+                          <button
+                            type="button"
+                            onClick={() => handleSetPrimaryMedia(item.id)}
+                            className="w-full py-1 bg-white text-black text-[10px] font-bold uppercase hover:bg-neutral-200"
+                          >
+                            Set Primary
+                          </button>
+                        )}
+                        <div className="grid grid-cols-2 gap-1">
+                          <button
+                            type="button"
+                            disabled={idx === 0}
+                            onClick={() => handleMoveMedia(idx, -1)}
+                            className="py-1 bg-chrome-900 border border-chrome-700 text-neutral-200 disabled:opacity-30 flex items-center justify-center"
+                            title="Move earlier"
+                          >
+                            <ArrowLeft className="w-3 h-3" />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={idx === mediaGallery.length - 1}
+                            onClick={() => handleMoveMedia(idx, 1)}
+                            className="py-1 bg-chrome-900 border border-chrome-700 text-neutral-200 disabled:opacity-30 flex items-center justify-center"
+                            title="Move later"
+                          >
+                            <ArrowRight className="w-3 h-3" />
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                )
+              })}
+            </div>
+          ) : (
+            <div className="py-10 border border-dashed border-chrome-750 text-center text-xs text-neutral-400">
+              No images added yet. Upload files or paste image URLs above.
+            </div>
+          )}
         </section>
 
         {/* Bottom Actions Bar */}

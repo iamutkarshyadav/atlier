@@ -103,7 +103,7 @@ export async function POST(req: NextRequest) {
                   upsert: true,
                 })
               if (!retry.error) {
-                const { data: { publicUrl } } = supabase.storage.getPublicUrl ? supabase.storage.from(bucketName).getPublicUrl(filePath) : { data: { publicUrl: null } }
+                const { data: { publicUrl } } = supabase.storage.from(bucketName).getPublicUrl(filePath)
                 if (publicUrl) {
                   uploadedUrl = publicUrl
                   chosenBucket = bucketName

@@ -893,6 +893,139 @@ export function normalizeCategoryRow(row: any): Category {
   }
 }
 
+export interface PartitionedCategoryTree {
+  parents: Category[]
+  subcategoriesByParentId: Record<string, Category[]>
+  categoryById: Record<string, Category>
+}
+
+/**
+ * Partition a flat categories list into sorted parent collections and their nested subcategories.
+ * Normalizes fallback `<!--parent_id:...-->` tags so parent/child links stay consistent across clients.
+ */
+export function partitionCategoryTree(categories: Category[]): PartitionedCategoryTree {
+  const normalized = categories.map(normalizeCategoryRow).sort((a, b) => {
+    const orderDiff = (Number(a.display_order) || 0) - (Number(b.display_order) || 0)
+    return orderDiff !== 0 ? orderDiff : a.name.localeCompare(b.name)
+  })
+
+  const categoryById: Record<string, Category> = {}
+  for (const cat of normalized) {
+    categoryById[cat.id] = cat
+  }
+
+  const parents: Category[] = []
+  const subcategoriesByParentId: Record<string, Category[]> = {}
+
+  for (const cat of normalized) {
+    if (cat.parent_id && categoryById[cat.parent_id]) {
+      if (!subcategoriesByParentId[cat.parent_id]) {
+        subcategoriesByParentId[cat.parent_id] = []
+      }
+      subcategoriesByParentId[cat.parent_id]!.push(cat)
+    } else {
+      parents.push(cat)
+    }
+  }
+
+  return { parents, subcategoriesByParentId, categoryById }
+}
+
+export interface ResolvedProductTaxonomyIds {
+  parentCategoryId: string
+  subcategoryId: string
+  parentCategory: Category | null
+  subcategory: Category | null
+}
+
+/**
+ * Resolve a garment's saved `category_id` (or legacy `category` name) into `{ parentCategoryId, subcategoryId }`.
+ * When `category_id` points to a subcategory, both its parent ID and subcategory ID are returned.
+ */
+export function resolveProductTaxonomyIds(
+  categories: Category[],
+  productCategoryId?: string | null,
+  legacyCategoryName?: string | null
+): ResolvedProductTaxonomyIds {
+  const { categoryById } = partitionCategoryTree(categories)
+
+  let matched: Category | undefined
+  if (productCategoryId && categoryById[productCategoryId]) {
+    matched = categoryById[productCategoryId]
+  } else if (legacyCategoryName) {
+    const needle = legacyCategoryName.trim().toLowerCase()
+    matched = Object.values(categoryById).find(
+      (c) => c.name.trim().toLowerCase() === needle || c.slug.trim().toLowerCase() === needle
+    )
+  }
+
+  if (!matched) {
+    return {
+      parentCategoryId: '',
+      subcategoryId: '',
+      parentCategory: null,
+      subcategory: null,
+    }
+  }
+
+  if (matched.parent_id && categoryById[matched.parent_id]) {
+    const parent = categoryById[matched.parent_id]!
+    return {
+      parentCategoryId: parent.id,
+      subcategoryId: matched.id,
+      parentCategory: parent,
+      subcategory: matched,
+    }
+  }
+
+  return {
+    parentCategoryId: matched.id,
+    subcategoryId: '',
+    parentCategory: matched,
+    subcategory: null,
+  }
+}
+
+export interface EffectiveCategoryAssignment {
+  effectiveCategoryId: string
+  effectiveCategoryName: string
+  parentCategory: Category
+  subcategory: Category | null
+}
+
+/**
+ * Compute the canonical leaf `category_id` and denormalized `category` label to store on `products`.
+ * Validates that an optional `subcategoryId` actually belongs to `parentCategoryId`.
+ */
+export function resolveEffectiveCategoryAssignment(
+  categories: Category[],
+  parentCategoryId: string,
+  subcategoryId?: string | null
+): EffectiveCategoryAssignment | null {
+  const { categoryById } = partitionCategoryTree(categories)
+  const parent = categoryById[parentCategoryId]
+  if (!parent) return null
+
+  const trimmedSubId = subcategoryId ? String(subcategoryId).trim() : ''
+  const sub = trimmedSubId ? categoryById[trimmedSubId] : undefined
+
+  if (sub && sub.parent_id === parent.id) {
+    return {
+      effectiveCategoryId: sub.id,
+      effectiveCategoryName: sub.name,
+      parentCategory: parent,
+      subcategory: sub,
+    }
+  }
+
+  return {
+    effectiveCategoryId: parent.id,
+    effectiveCategoryName: parent.name,
+    parentCategory: parent,
+    subcategory: null,
+  }
+}
+
 /**
  * Fetch all dynamic parent categories ordered by display_order.
  */
@@ -2162,6 +2295,12 @@ export interface CreateApparelPayload {
   }>
 }
 
+function isMissingColumnError(err: { code?: string; message?: string } | null | undefined): boolean {
+  if (!err) return false
+  if (err.code === '42703' || err.code === 'PGRST204') return true
+  return /schema cache|does not exist|could not find the '.*' column/i.test(err.message || '')
+}
+
 /**
  * Creates an apparel product along with all its size variants and media gallery.
  */
@@ -2198,8 +2337,8 @@ export async function createProductWithVariantsAndMedia(
       .select()
       .single()
 
-    // Graceful fallback if compare_at_price or is_try_on_eligible column does not exist in Supabase DB schema
-    if (prodErr && prodErr.code === '42703') {
+    // Graceful fallback if compare_at_price or is_try_on_eligible is missing from DB or PostgREST schema cache (42703 / PGRST204)
+    if (isMissingColumnError(prodErr)) {
       const fallbackInsert = { ...productInsert }
       delete (fallbackInsert as any).compare_at_price
       delete (fallbackInsert as any).is_try_on_eligible
@@ -2253,12 +2392,14 @@ export async function createProductWithVariantsAndMedia(
         .insert(variantRows)
         .select('id, stock')
 
-      // Auto-populate inventory_levels for each new variant at default Bengaluru warehouse (BLR-WH01)
+      // Auto-populate inventory_levels & sellable shelf_inventory at default warehouse (BLR-WH01)
       try {
         const { data: defaultLoc } = await supabase
           .from('locations')
           .select('id')
-          .eq('code', 'BLR-WH01')
+          .eq('is_active', true)
+          .order('online_fulfillment_priority', { ascending: true })
+          .limit(1)
           .maybeSingle()
 
         const locId = defaultLoc?.id || 'd1000000-0000-0000-0000-000000000001'
@@ -2276,6 +2417,50 @@ export async function createProductWithVariantsAndMedia(
             onConflict: 'location_id,variant_id',
             ignoreDuplicates: true,
           })
+
+          // Dynamically locate an active sellable shelf so newly launched items can be picked/transferred cleanly
+          const { data: zones } = await supabase
+            .from('location_zones')
+            .select('*')
+            .eq('location_id', locId)
+          const sellableZoneIds = new Set(
+            ((zones || []) as Array<Record<string, any>>)
+              .filter((z) => {
+                const zt = String(z.type || z.zone_type || 'bulk_storage')
+                return (
+                  zt !== 'quarantine' &&
+                  zt !== 'damaged_quarantine' &&
+                  zt !== 'courier_transit' &&
+                  zt !== 'fitting_room_quarantine'
+                )
+              })
+              .map((z) => z.id)
+          )
+
+          const { data: locShelves } = await supabase
+            .from('shelves')
+            .select('id, zone_id, coordinate')
+            .eq('location_id', locId)
+            .eq('is_active', true)
+            .order('coordinate', { ascending: true })
+
+          const targetShelf =
+            (locShelves || []).find((s) => sellableZoneIds.size === 0 || sellableZoneIds.has(s.zone_id)) ||
+            null
+
+          if (targetShelf) {
+            const positiveVars = varsToSync.filter((v: any) => Number(v.stock) > 0)
+            if (positiveVars.length > 0) {
+              await (supabase.from('shelf_inventory') as any).upsert(
+                positiveVars.map((v: any) => ({
+                  shelf_id: targetShelf.id,
+                  variant_id: v.id,
+                  quantity: Number(v.stock),
+                })),
+                { onConflict: 'shelf_id,variant_id', ignoreDuplicates: true }
+              )
+            }
+          }
         }
       } catch (invErr) {
         console.warn('[createProductWithVariantsAndMedia] Auto-inventory sync warning:', invErr)
@@ -2364,8 +2549,11 @@ export async function updateProductWithVariantsAndMedia(
 
     let { error: updateErr } = await supabase.from('products').update(updatePayload).eq('id', productId)
 
-    // Graceful fallback if compare_at_price or is_try_on_eligible column does not exist
-    if (updateErr && updateErr.code === '42703' && ('compare_at_price' in updatePayload || 'is_try_on_eligible' in updatePayload)) {
+    // Graceful fallback if compare_at_price or is_try_on_eligible column does not exist (42703 / PGRST204)
+    if (
+      isMissingColumnError(updateErr) &&
+      ('compare_at_price' in updatePayload || 'is_try_on_eligible' in updatePayload)
+    ) {
       const fallbackPayload = { ...updatePayload }
       delete (fallbackPayload as any).compare_at_price
       delete (fallbackPayload as any).is_try_on_eligible
@@ -3174,16 +3362,86 @@ export async function moveShelfStock(
   }
 }
 
+export interface TransferDispatchLineInput {
+  transfer_item_id: string
+  source_shelf_id?: string | null
+  quantity_shipped?: number
+}
+
+export interface TransferReceiveLineInput {
+  transfer_item_id: string
+  destination_shelf_id?: string | null
+  quantity_shipped: number
+  quantity_received: number
+  quantity_damaged?: number
+  discrepancy_notes?: string | null
+}
+
+/**
+ * Pure validator enforcing Safeguard #1:
+ * quantity_received + quantity_damaged <= quantity_shipped, non-negative bounds,
+ * and explicit transit_loss computation when received + damaged < shipped.
+ */
+export function validateTransferReceiveQuantities(items: TransferReceiveLineInput[]): {
+  valid: boolean
+  error?: string
+  summary: Array<{
+    transfer_item_id: string
+    quantity_received: number
+    quantity_damaged: number
+    transit_loss: number
+  }>
+} {
+  const summary: Array<{
+    transfer_item_id: string
+    quantity_received: number
+    quantity_damaged: number
+    transit_loss: number
+  }> = []
+
+  for (const item of items) {
+    const shipped = Number(item.quantity_shipped ?? 0)
+    const received = Number(item.quantity_received ?? 0)
+    const damaged = Number(item.quantity_damaged ?? 0)
+
+    if (!Number.isInteger(received) || !Number.isInteger(damaged) || received < 0 || damaged < 0) {
+      return {
+        valid: false,
+        error: `Invalid quantities for transfer item ${item.transfer_item_id}: received and damaged counts must be non-negative integers.`,
+        summary: [],
+      }
+    }
+
+    if (received + damaged > shipped) {
+      return {
+        valid: false,
+        error: `Received (${received}) + Damaged (${damaged}) exceeds shipped quantity (${shipped}) for transfer item ${item.transfer_item_id}.`,
+        summary: [],
+      }
+    }
+
+    summary.push({
+      transfer_item_id: item.transfer_item_id,
+      quantity_received: received,
+      quantity_damaged: damaged,
+      transit_loss: shipped - (received + damaged),
+    })
+  }
+
+  return { valid: true, summary }
+}
+
 export async function executeStockTransfer(
   supabase: SupabaseClient<Database>,
   params: {
     transferId: string
-    action: 'dispatch' | 'receive'
+    action: 'dispatch' | 'receive' | 'cancel'
     targetShelfId?: string | null
     operatorId?: string | null
     notes?: string | null
+    itemsPayload?: Array<TransferDispatchLineInput | Omit<TransferReceiveLineInput, 'quantity_shipped'>> | null
   }
-): Promise<{ success: boolean; status?: string; error?: string }> {
+): Promise<{ success: boolean; status?: string; data?: any; error?: string }> {
   try {
     const { data, error } = await (supabase.rpc as any)('execute_stock_transfer', {
       p_transfer_id: params.transferId,
@@ -3191,13 +3449,14 @@ export async function executeStockTransfer(
       p_target_shelf_id: params.targetShelfId ?? null,
       p_operator_id: params.operatorId ?? null,
       p_notes: params.notes ?? null,
+      p_items_payload: (params.itemsPayload as any) ?? null,
     })
 
     if (error) {
       return { success: false, error: error.message }
     }
 
-    return { success: true, status: data?.status }
+    return { success: true, status: data?.status, data }
   } catch (err: any) {
     return { success: false, error: err?.message || 'Error executing stock transfer' }
   }
@@ -3400,6 +3659,7 @@ export async function confirmShelfPick(
     scannedShelfBarcode: string
     scannedVariantBarcode?: string | null
     operatorId?: string | null
+    toteId?: string | null
   }
 ): Promise<{ success: boolean; data?: any; error?: string }> {
   try {
@@ -3408,6 +3668,7 @@ export async function confirmShelfPick(
       p_scanned_shelf_barcode: params.scannedShelfBarcode,
       p_scanned_variant_barcode: params.scannedVariantBarcode ?? null,
       p_operator_id: params.operatorId ?? null,
+      p_tote_id: params.toteId ?? null,
     })
 
     if (error) {
@@ -3460,8 +3721,9 @@ export async function inwardBoltReturnsAtDock(
     returnItems: Array<{
       order_item_id: string
       variant_id: string
-      qc_condition: 'pass' | 'damaged'
+      qc_condition: 'pass' | 'damaged' | 'pending_qc' | 'accepted' | 'rejected_damaged'
       target_shelf_id?: string | null
+      refund_mode?: 'original_payment' | 'store_credit' | string | null
     }>
     operatorId?: string | null
   }
@@ -3483,20 +3745,29 @@ export async function inwardBoltReturnsAtDock(
   }
 }
 
-export async function executeStockTransferLifecycle(
+export async function approveAndInwardReturnRequest(
   supabase: SupabaseClient<Database>,
   params: {
-    transferId: string
-    action: 'dispatch' | 'receive'
+    returnRequestId: string
+    action: 'approve_pickup' | 'reject' | 'inward_complete'
+    qcCondition?: 'accepted' | 'rejected_damaged' | 'pending_qc' | 'pass' | 'damaged'
     targetShelfId?: string | null
     operatorId?: string | null
     notes?: string | null
   }
-): Promise<{ success: boolean; status?: string; error?: string }> {
+): Promise<{
+  success: boolean
+  status?: string
+  exchangeOutOfStock?: boolean
+  fallbackAction?: string | null
+  data?: any
+  error?: string
+}> {
   try {
-    const { data, error } = await supabase.rpc('execute_stock_transfer_lifecycle', {
-      p_transfer_id: params.transferId,
+    const { data, error } = await (supabase.rpc as any)('approve_and_inward_return_request', {
+      p_return_request_id: params.returnRequestId,
       p_action: params.action,
+      p_qc_condition: params.qcCondition ?? 'accepted',
       p_target_shelf_id: params.targetShelfId ?? null,
       p_operator_id: params.operatorId ?? null,
       p_notes: params.notes ?? null,
@@ -3506,7 +3777,169 @@ export async function executeStockTransferLifecycle(
       return { success: false, error: error.message }
     }
 
-    return { success: true, status: (data as any)?.status }
+    return {
+      success: true,
+      status: (data as any)?.status,
+      exchangeOutOfStock: Boolean((data as any)?.exchange_out_of_stock),
+      fallbackAction: (data as any)?.fallback_action ?? null,
+      data,
+    }
+  } catch (err: any) {
+    return { success: false, error: err?.message || 'Error processing return request' }
+  }
+}
+
+export async function adjustVariantStockOnShelf(
+  supabase: SupabaseClient<Database>,
+  params: {
+    variantId: string
+    delta: number
+    locationId?: string | null
+    shelfId?: string | null
+    operatorId?: string | null
+    notes?: string | null
+  }
+): Promise<{
+  success: boolean
+  newStock?: number
+  productId?: string
+  newProductStock?: number
+  shelfId?: string
+  error?: string
+}> {
+  try {
+    const { data, error } = await (supabase.rpc as any)('adjust_variant_stock_on_shelf', {
+      p_variant_id: params.variantId,
+      p_delta: params.delta,
+      p_location_id: params.locationId ?? null,
+      p_shelf_id: params.shelfId ?? null,
+      p_operator_id: params.operatorId ?? null,
+      p_notes: params.notes ?? null,
+    })
+
+    if (error) {
+      return { success: false, error: error.message }
+    }
+
+    const row = data as any
+    return {
+      success: true,
+      newStock: row?.new_stock,
+      productId: row?.product_id,
+      newProductStock: row?.new_product_stock,
+      shelfId: row?.shelf_id,
+    }
+  } catch (err: any) {
+    return { success: false, error: err?.message || 'Error adjusting shelf stock' }
+  }
+}
+
+export async function releaseQuarantineStock(
+  supabase: SupabaseClient<Database>,
+  params: {
+    locationId: string
+    quarantineShelfId: string
+    targetShelfId: string
+    variantId: string
+    quantity: number
+    operatorId?: string | null
+    notes?: string | null
+  }
+): Promise<{
+  success: boolean
+  productId?: string | null
+  newVariantStock?: number
+  quantityReleased?: number
+  error?: string
+}> {
+  try {
+    const { data, error } = await (supabase.rpc as any)('release_quarantine_stock', {
+      p_location_id: params.locationId,
+      p_quarantine_shelf_id: params.quarantineShelfId,
+      p_target_shelf_id: params.targetShelfId,
+      p_variant_id: params.variantId,
+      p_quantity: params.quantity,
+      p_operator_id: params.operatorId ?? null,
+      p_notes: params.notes ?? null,
+    })
+
+    if (error) {
+      return { success: false, error: error.message }
+    }
+
+    const row = data as any
+    return {
+      success: true,
+      productId: row?.product_id ?? null,
+      newVariantStock: row?.new_variant_stock,
+      quantityReleased: row?.quantity_released,
+    }
+  } catch (err: any) {
+    return { success: false, error: err?.message || 'Error releasing quarantine stock' }
+  }
+}
+
+export async function writeOffQuarantineStock(
+  supabase: SupabaseClient<Database>,
+  params: {
+    locationId: string
+    quarantineShelfId: string
+    variantId: string
+    quantity: number
+    operatorId?: string | null
+    notes?: string | null
+  }
+): Promise<{ success: boolean; quantityWrittenOff?: number; error?: string }> {
+  try {
+    const { data, error } = await (supabase.rpc as any)('write_off_quarantine_stock', {
+      p_location_id: params.locationId,
+      p_quarantine_shelf_id: params.quarantineShelfId,
+      p_variant_id: params.variantId,
+      p_quantity: params.quantity,
+      p_operator_id: params.operatorId ?? null,
+      p_notes: params.notes ?? null,
+    })
+
+    if (error) {
+      return { success: false, error: error.message }
+    }
+
+    const row = data as any
+    return {
+      success: true,
+      quantityWrittenOff: row?.quantity_written_off,
+    }
+  } catch (err: any) {
+    return { success: false, error: err?.message || 'Error writing off quarantine stock' }
+  }
+}
+
+export async function executeStockTransferLifecycle(
+  supabase: SupabaseClient<Database>,
+  params: {
+    transferId: string
+    action: 'dispatch' | 'receive' | 'cancel'
+    targetShelfId?: string | null
+    operatorId?: string | null
+    notes?: string | null
+    itemsPayload?: Array<TransferDispatchLineInput | Omit<TransferReceiveLineInput, 'quantity_shipped'>> | null
+  }
+): Promise<{ success: boolean; status?: string; data?: any; error?: string }> {
+  try {
+    const { data, error } = await supabase.rpc('execute_stock_transfer_lifecycle', {
+      p_transfer_id: params.transferId,
+      p_action: params.action,
+      p_target_shelf_id: params.targetShelfId ?? null,
+      p_operator_id: params.operatorId ?? null,
+      p_notes: params.notes ?? null,
+      p_items_payload: (params.itemsPayload as any) ?? null,
+    })
+
+    if (error) {
+      return { success: false, error: error.message }
+    }
+
+    return { success: true, status: (data as any)?.status, data }
   } catch (err: any) {
     return { success: false, error: err?.message || 'Error executing stock transfer lifecycle' }
   }
@@ -4985,6 +5418,8 @@ export async function toggleReviewHelpfulVote(
     }
   }
 }
+
+export * from './adminMetrics'
 
 
 

@@ -1,23 +1,76 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createServiceRoleClient } from '@repo/supabase/server'
-import { normalizeCategoryRow } from '@repo/supabase/utils'
+import { normalizeCategoryRow, partitionCategoryTree } from '@repo/supabase/utils'
 
 export const dynamic = 'force-dynamic'
 
 export async function GET() {
   try {
     const supabase = createServiceRoleClient()
-    const { data, error } = await supabase
-      .from('categories')
-      .select('*')
-      .order('display_order', { ascending: true })
+    const [categoriesRes, productsRes] = await Promise.all([
+      supabase
+        .from('categories')
+        .select('*')
+        .order('display_order', { ascending: true }),
+      supabase
+        .from('products')
+        .select('id, category_id, category')
+        .eq('is_archived', false),
+    ])
 
-    if (error) {
-      return NextResponse.json({ success: false, error: error.message }, { status: 500 })
+    if (categoriesRes.error) {
+      return NextResponse.json({ success: false, error: categoriesRes.error.message }, { status: 500 })
     }
 
-    const normalized = (data || []).map(normalizeCategoryRow)
-    return NextResponse.json({ success: true, categories: normalized })
+    const normalized = (categoriesRes.data || []).map(normalizeCategoryRow)
+    const { parents, subcategoriesByParentId, categoryById } = partitionCategoryTree(normalized)
+
+    const categoryIdByLabel = new Map<string, string>()
+    for (const cat of normalized) {
+      categoryIdByLabel.set(cat.name.trim().toLowerCase(), cat.id)
+      categoryIdByLabel.set(cat.slug.trim().toLowerCase(), cat.id)
+    }
+
+    const directCounts: Record<string, number> = {}
+    for (const cat of normalized) {
+      directCounts[cat.id] = 0
+    }
+
+    for (const prod of productsRes.data || []) {
+      const targetId =
+        prod.category_id && categoryById[prod.category_id]
+          ? prod.category_id
+          : prod.category
+            ? categoryIdByLabel.get(String(prod.category).trim().toLowerCase())
+            : undefined
+
+      if (targetId && directCounts[targetId] !== undefined) {
+        directCounts[targetId] += 1
+      }
+    }
+
+    const productCountsByCategoryId: Record<string, { direct: number; total: number }> = {}
+    for (const cat of normalized) {
+      const direct = directCounts[cat.id] ?? 0
+      productCountsByCategoryId[cat.id] = { direct, total: direct }
+    }
+
+    for (const parent of parents) {
+      const childSum = (subcategoriesByParentId[parent.id] || []).reduce(
+        (sum, child) => sum + (directCounts[child.id] ?? 0),
+        0
+      )
+      productCountsByCategoryId[parent.id] = {
+        direct: directCounts[parent.id] ?? 0,
+        total: (directCounts[parent.id] ?? 0) + childSum,
+      }
+    }
+
+    return NextResponse.json({
+      success: true,
+      categories: normalized,
+      productCountsByCategoryId,
+    })
   } catch (err: any) {
     return NextResponse.json({ success: false, error: err?.message || 'Failed to list categories' }, { status: 500 })
   }
