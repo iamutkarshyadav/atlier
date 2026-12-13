@@ -119,12 +119,18 @@ export default function PosTerminalPage() {
   const floorShelfCoordinate = floorShelf?.coordinate || 'FLR-A-01-A1'
   const floorShelfId = floorShelf?.id || 'f1000000-0000-0000-0000-000000000002'
 
-  // Load Catalog & Shelves
+  // Load Catalog (any priced active garment, regardless of online Storefront publish status) & Shelves
   const loadPosData = useCallback(async () => {
     try {
       const supabase = createBrowserClient()
-      const prods = await getAllProductsAdmin(supabase)
-      setProducts(prods)
+      const invRes = await fetch('/api/admin/storefront-inventory', { cache: 'no-store' })
+        .then((r) => (r.ok ? r.json() : null))
+        .catch(() => null)
+      const allProds: Product[] = Array.isArray(invRes?.products)
+        ? invRes.products
+        : await getAllProductsAdmin(supabase)
+      // Boutique POS sells any active garment with retail selling price > 0, even before online photos
+      setProducts(allProds.filter((p) => !p.is_archived && Number(p.price) > 0))
 
       const targetLocId =
         activeLocation === 'ALL' ? (locations[0]?.id || '') : activeLocation.id

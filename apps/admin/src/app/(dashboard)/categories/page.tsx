@@ -278,7 +278,7 @@ export default function AdminCategoriesPage() {
     setSelectedAssignIds(new Set())
     setLoadingAssignProducts(true)
     try {
-      const res = await fetch('/api/admin/inventory/assign-category', { cache: 'no-store' })
+      const res = await fetch('/api/admin/storefront-inventory/assign-category', { cache: 'no-store' })
       const json = await res.json()
       if (json.success && Array.isArray(json.products)) {
         setAssignProducts(json.products)
@@ -317,7 +317,7 @@ export default function AdminCategoriesPage() {
     if (!assignTarget || selectedAssignIds.size === 0) return
     setIsSavingAssign(true)
     try {
-      const res = await fetch('/api/admin/inventory/assign-category', {
+      const res = await fetch('/api/admin/storefront-inventory/assign-category', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({

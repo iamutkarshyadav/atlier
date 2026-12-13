@@ -218,9 +218,9 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'No valid product IDs in items' }, { status: 400 })
     }
 
-    const { data: dbProducts, error: prodErr } = await supabase
+    const { data: dbProducts, error: prodErr } = await adminClient
       .from('products')
-      .select('id, price, title')
+      .select('id, price, title, is_published, is_archived')
       .in('id', productIds)
 
     if (prodErr || !dbProducts || dbProducts.length === 0) {
@@ -228,6 +228,19 @@ export async function POST(req: NextRequest) {
         { error: 'Failed to retrieve authoritative product prices from database' },
         { status: 400 }
       )
+    }
+
+    const dbProductMap = new Map(dbProducts.map((p) => [p.id, p]))
+    for (const pid of productIds) {
+      const p = dbProductMap.get(pid)
+      if (!p || p.is_published === false || p.is_archived || Number(p.price) <= 0) {
+        return NextResponse.json(
+          {
+            error: `Garment "${p?.title || pid}" is currently unpublished or unavailable for online checkout.`,
+          },
+          { status: 400 }
+        )
+      }
     }
 
     const productPriceMap = new Map<string, number>()

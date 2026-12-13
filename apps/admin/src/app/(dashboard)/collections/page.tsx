@@ -129,11 +129,14 @@ export default function AdminCollectionsPage() {
         setCategories(catJson.categories)
       }
 
-      // Fetch products for picker
+      // Fetch full catalog (including staged inbound items) via service_role API
       try {
-        const supabase = createBrowserClient()
-        const prods = await getAllProductsAdmin(supabase)
-        if (prods && Array.isArray(prods)) setProducts(prods)
+        const invRes = await fetch('/api/admin/storefront-inventory', { cache: 'no-store' })
+          .then((r) => (r.ok ? r.json() : null))
+          .catch(() => null)
+        if (Array.isArray(invRes?.products)) {
+          setProducts(invRes.products)
+        }
       } catch {}
     } catch {
       // Fallback

@@ -297,6 +297,8 @@ export default function CreatorApparelProductStudio() {
         description: data.description,
         price: data.price,
         compare_at_price: data.compare_at_price,
+        is_published: true,
+        inbound_status: 'published',
         is_try_on_eligible: data.is_try_on_eligible,
         material: data.material,
         edition: data.edition,
@@ -330,7 +332,7 @@ export default function CreatorApparelProductStudio() {
       }
 
       setTimeout(() => {
-        router.push('/inventory')
+        router.push('/storefront-inventory')
       }, 1500)
     } catch (err: any) {
       setFeedback({ type: 'error', message: err?.message || 'Submission error.' })
@@ -347,10 +349,10 @@ export default function CreatorApparelProductStudio() {
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-6 border-b border-chrome-800">
         <div>
           <Link
-            href="/inventory"
+            href="/storefront-inventory"
             className="inline-flex items-center gap-1.5 text-xs text-neutral-400 hover:text-white transition-colors mb-2"
           >
-            <ArrowLeft className="w-3.5 h-3.5" /> Back to Inventory
+            <ArrowLeft className="w-3.5 h-3.5" /> Back to Storefront Inventory
           </Link>
           <h1 className="text-2xl sm:text-3xl font-light text-white tracking-tight uppercase">
             New Garment Specification
@@ -361,7 +363,7 @@ export default function CreatorApparelProductStudio() {
         </div>
 
         <div className="flex items-center gap-3">
-          <Link href="/inventory">
+          <Link href="/storefront-inventory">
             <Button variant="outline" size="sm" className="bg-chrome-850 hover:bg-chrome-800 text-foreground border-chrome-750 text-xs">
               Cancel
             </Button>
@@ -757,7 +759,7 @@ export default function CreatorApparelProductStudio() {
           </div>
 
           <div className="flex items-center gap-3">
-            <Link href="/inventory">
+            <Link href="/storefront-inventory">
               <Button variant="outline" size="sm" className="bg-white dark:bg-chrome-850 border-slate-200 dark:border-chrome-750 text-xs text-foreground">
                 Cancel
               </Button>

@@ -234,6 +234,7 @@ function BoltContent() {
           supabase
             .from('products')
             .select('*, categories(id, name, slug)')
+            .eq('is_published', true)
             .eq('is_archived', false)
             .order('created_at', { ascending: false }),
           supabase

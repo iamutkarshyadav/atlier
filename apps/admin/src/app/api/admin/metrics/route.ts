@@ -79,6 +79,13 @@ export async function GET(req: NextRequest) {
           .lte('stock', 15)
           .eq('is_archived', false)
 
+    // 5b. Inbound garments staged privately waiting for Storefront photos / price / publish
+    const inboundPendingPromise = supabase
+      .from('products')
+      .select('id', { count: 'exact', head: true })
+      .eq('is_published', false)
+      .eq('is_archived', false)
+
     // 6. Pending stock transfers
     let transfersQuery = supabase
       .from('stock_transfers')
@@ -123,6 +130,7 @@ export async function GET(req: NextRequest) {
       pickOrdersRes,
       boltOrdersRes,
       lowStockRes,
+      inboundPendingRes,
       transfersRes,
       poRes,
       returnsRes,
@@ -136,6 +144,7 @@ export async function GET(req: NextRequest) {
       pickOrdersQuery,
       boltOrdersQuery,
       lowStockPromise,
+      inboundPendingPromise,
       transfersQuery,
       poQuery,
       returnsPromise,
@@ -168,6 +177,10 @@ export async function GET(req: NextRequest) {
 
     const pendingPickOrdersCount = pickOrdersRes.error ? 0 : pickOrdersRes.count ?? 0
     const pendingReturnsCount = returnsRes.error ? 0 : returnsRes.count ?? 0
+    const inboundPendingPublishCount = inboundPendingRes.error
+      ? 0
+      : inboundPendingRes.count ?? 0
+    const lowStockCount = lowStockRes.error ? 0 : lowStockRes.count ?? 0
 
     const metrics: AdminMetricsSummary = {
       activePosSessionsCount: posRes.error ? 0 : posRes.count ?? 0,
@@ -177,7 +190,9 @@ export async function GET(req: NextRequest) {
       pendingReturnsCount,
       quarantineItemsCount,
       outboundQueueCount: pendingPickOrdersCount + pendingReturnsCount + quarantineItemsCount,
-      lowStockCount: lowStockRes.error ? 0 : lowStockRes.count ?? 0,
+      inboundPendingPublishCount,
+      lowStockCount,
+      storefrontAttentionCount: inboundPendingPublishCount + lowStockCount,
       pendingTransfersCount: transfersRes.error ? 0 : transfersRes.count ?? 0,
       openPoCount: poRes.error ? 0 : poRes.count ?? 0,
       pendingReviewsCount: reviewsRes.error ? 0 : reviewsRes.count ?? 0,

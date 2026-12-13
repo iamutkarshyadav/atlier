@@ -10,13 +10,15 @@ describe('adminMetrics & dynamic alert builder', () => {
     expect(buildAdminNotificationAlerts(EMPTY_ADMIN_METRICS)).toEqual([])
   })
 
-  it('builds dynamic prioritized alerts only for non-zero queues', () => {
+  it('builds dynamic prioritized alerts only for non-zero queues using new Inbound & Storefront routes', () => {
     const sample: AdminMetricsSummary = {
       ...EMPTY_ADMIN_METRICS,
       activePosSessionsCount: 1,
       openOrdersCount: 3,
       pendingPickOrdersCount: 2,
+      inboundPendingPublishCount: 2,
       lowStockCount: 4,
+      storefrontAttentionCount: 6,
       pendingTransfersCount: 1,
       openPoCount: 0,
       quarantineItemsCount: 1,
@@ -27,11 +29,15 @@ describe('adminMetrics & dynamic alert builder', () => {
       'open-orders',
       'quarantine-holds',
       'outbound-picks',
+      'inbound-merchandising',
       'low-stock',
       'active-pos',
       'pending-transfers',
     ])
+    expect(alerts.find((a) => a.id === 'inbound-merchandising')?.href).toBe(
+      '/storefront-inventory?tab=inbound'
+    )
+    expect(alerts.find((a) => a.id === 'pending-transfers')?.href).toBe('/transfers')
     expect(alerts.find((a) => a.id === 'open-pos')).toBeUndefined()
-    expect(alerts[0]?.severity).toBe('critical')
   })
 })

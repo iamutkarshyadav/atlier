@@ -44,6 +44,7 @@ export async function GET(req: NextRequest) {
       let prodQuery = supabase
         .from('products')
         .select('*')
+        .eq('is_published', true)
         .eq('is_archived', false)
         .order('created_at', { ascending: false })
 

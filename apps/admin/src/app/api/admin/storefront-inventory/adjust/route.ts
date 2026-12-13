@@ -36,7 +36,7 @@ export async function POST(req: NextRequest) {
       locationId: locationId || null,
       shelfId: shelfId || null,
       operatorId: auth.userId || null,
-      notes: notes || 'Inventory Matrix inline cycle count adjustment',
+      notes: notes || 'Storefront Inventory cycle count adjustment',
     })
 
     if (!res.success) {

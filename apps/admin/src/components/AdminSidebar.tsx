@@ -12,7 +12,7 @@ import {
   Warehouse,
   ArrowLeftRight,
   FileText,
-  ClipboardList,
+  PackageCheck,
   Building2,
   FolderTree,
   Barcode as BarcodeIcon,
@@ -102,35 +102,58 @@ const NAV_GROUPS: NavGroup[] = [
     ],
   },
   {
-    label: 'Inventory & WMS',
+    label: 'Inbound & Sourcing',
     items: [
       {
-        href: '/inventory',
-        label: 'Inventory Matrix',
-        icon: Boxes,
-        exact: true,
-        badge: { key: 'lowStockCount', variant: 'amber', title: 'SKUs with low on-hand stock' },
+        href: '/inbound',
+        label: 'Inbound Desk',
+        icon: PackageCheck,
+        exact: false,
+        badge: {
+          key: 'openPoCount',
+          variant: 'neutral',
+          title: 'Open POs & vendor deliveries awaiting receipt',
+        },
       },
+      { href: '/suppliers', label: 'Suppliers', icon: Building2 },
+    ],
+  },
+  {
+    label: 'Storefront & Catalog',
+    items: [
+      {
+        href: '/storefront-inventory',
+        label: 'Storefront Inventory',
+        icon: Boxes,
+        exact: false,
+        badge: {
+          key: 'storefrontAttentionCount',
+          variant: 'amber',
+          title: 'Inbound items needing media/pricing + low-stock SKUs',
+        },
+      },
+      { href: '/categories', label: 'Categories', icon: FolderTree },
+      { href: '/collections', label: 'Collections & Occasions', icon: Sparkles },
+      {
+        href: '/reviews',
+        label: 'Customer Reviews',
+        icon: Star,
+        badge: { key: 'pendingReviewsCount', variant: 'amber', title: 'Reviews awaiting moderation' },
+      },
+      { href: '/barcodes', label: 'Barcode Studio', icon: BarcodeIcon },
+    ],
+  },
+  {
+    label: 'Warehouse & WMS',
+    items: [
       { href: '/locations', label: 'Locations & Shelves', icon: Warehouse },
       {
-        href: '/inventory/transfers',
+        href: '/transfers',
         label: 'Stock Transfers',
         icon: ArrowLeftRight,
         badge: { key: 'pendingTransfersCount', variant: 'neutral', title: 'Pending transfers in-transit' },
       },
-      { href: '/inventory/ledger', label: 'Audit Ledger', icon: FileText },
-    ],
-  },
-  {
-    label: 'Supply Chain',
-    items: [
-      {
-        href: '/procurement',
-        label: 'Purchase Orders & GRN',
-        icon: ClipboardList,
-        badge: { key: 'openPoCount', variant: 'neutral', title: 'Open POs awaiting receipt' },
-      },
-      { href: '/suppliers', label: 'Suppliers', icon: Building2 },
+      { href: '/ledger', label: 'Audit Ledger', icon: FileText },
     ],
   },
   {
@@ -143,17 +166,8 @@ const NAV_GROUPS: NavGroup[] = [
     ],
   },
   {
-    label: 'Catalog & CMS',
+    label: 'Administration',
     items: [
-      { href: '/categories', label: 'Categories', icon: FolderTree },
-      { href: '/collections', label: 'Collections & Occasions', icon: Sparkles },
-      {
-        href: '/reviews',
-        label: 'Customer Reviews',
-        icon: Star,
-        badge: { key: 'pendingReviewsCount', variant: 'amber', title: 'Reviews awaiting moderation' },
-      },
-      { href: '/barcodes', label: 'Barcode Studio', icon: BarcodeIcon },
       { href: '/customers', label: 'Customers & Staff', icon: Users },
       { href: '/cms', label: 'Storefront CMS', icon: Layers },
     ],
@@ -232,7 +246,9 @@ export function AdminSidebar() {
                 const badgeTitle =
                   item.badge?.key === 'outboundQueueCount' && hasActiveBadge
                     ? `Pick/Dispatch: ${metrics.pendingPickOrdersCount} · Returns: ${metrics.pendingReturnsCount} · Quarantine: ${metrics.quarantineItemsCount}`
-                    : item.badge?.title || item.label
+                    : item.badge?.key === 'storefrontAttentionCount' && hasActiveBadge
+                      ? `Inbound awaiting media/price: ${metrics.inboundPendingPublishCount} · Low-stock SKUs: ${metrics.lowStockCount}`
+                      : item.badge?.title || item.label
 
                 return (
                   <Link

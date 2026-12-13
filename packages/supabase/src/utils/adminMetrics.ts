@@ -12,7 +12,9 @@ export interface AdminMetricsSummary {
   pendingReturnsCount: number
   quarantineItemsCount: number
   outboundQueueCount: number
+  inboundPendingPublishCount: number
   lowStockCount: number
+  storefrontAttentionCount: number
   pendingTransfersCount: number
   openPoCount: number
   pendingReviewsCount: number
@@ -28,9 +30,9 @@ export interface AdminNotificationAlert {
     | 'bolt'
     | 'returns'
     | 'quarantine'
-    | 'inventory'
+    | 'inbound'
+    | 'storefront_inventory'
     | 'transfers'
-    | 'procurement'
     | 'reviews'
     | 'pos'
   severity: AdminAlertSeverity
@@ -48,7 +50,9 @@ export const EMPTY_ADMIN_METRICS: AdminMetricsSummary = {
   pendingReturnsCount: 0,
   quarantineItemsCount: 0,
   outboundQueueCount: 0,
+  inboundPendingPublishCount: 0,
   lowStockCount: 0,
+  storefrontAttentionCount: 0,
   pendingTransfersCount: 0,
   openPoCount: 0,
   pendingReviewsCount: 0,
@@ -84,6 +88,18 @@ export function buildAdminNotificationAlerts(
       detail: 'Ready for shelf picking, carrier AWB & handoff',
       count: metrics.pendingPickOrdersCount,
       href: '/dispatch',
+    })
+  }
+
+  if (metrics.inboundPendingPublishCount > 0) {
+    alerts.push({
+      id: 'inbound-merchandising',
+      category: 'storefront_inventory',
+      severity: 'warning',
+      title: `${metrics.inboundPendingPublishCount} Inbound Item${metrics.inboundPendingPublishCount === 1 ? '' : 's'} Awaiting Media & Price`,
+      detail: 'Upload studio photography & set retail selling price to publish live',
+      count: metrics.inboundPendingPublishCount,
+      href: '/storefront-inventory?tab=inbound',
     })
   }
 
@@ -126,12 +142,12 @@ export function buildAdminNotificationAlerts(
   if (metrics.lowStockCount > 0) {
     alerts.push({
       id: 'low-stock',
-      category: 'inventory',
+      category: 'storefront_inventory',
       severity: 'warning',
       title: `${metrics.lowStockCount} Low-Stock Garment${metrics.lowStockCount === 1 ? '' : 's'}`,
       detail: 'On-hand / available balance at or below 15 units',
       count: metrics.lowStockCount,
-      href: '/inventory',
+      href: '/storefront-inventory?tab=low_stock',
     })
   }
 
@@ -143,19 +159,19 @@ export function buildAdminNotificationAlerts(
       title: `${metrics.pendingTransfersCount} Pending Stock Transfer${metrics.pendingTransfersCount === 1 ? '' : 's'}`,
       detail: 'Inter-hub transfers awaiting dispatch or destination receive',
       count: metrics.pendingTransfersCount,
-      href: '/inventory/transfers',
+      href: '/transfers',
     })
   }
 
   if (metrics.openPoCount > 0) {
     alerts.push({
       id: 'open-pos',
-      category: 'procurement',
+      category: 'inbound',
       severity: 'info',
       title: `${metrics.openPoCount} Open Purchase Order${metrics.openPoCount === 1 ? '' : 's'}`,
-      detail: 'Awaiting GRN putaway from supplier',
+      detail: 'Awaiting GRN putaway on Inbound Desk',
       count: metrics.openPoCount,
-      href: '/procurement',
+      href: '/inbound?tab=po',
     })
   }
 

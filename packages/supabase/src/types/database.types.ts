@@ -600,6 +600,128 @@ export interface Database {
           }
         ]
       }
+      inbound_shipments: {
+        Row: {
+          id: string
+          inbound_number: string
+          supplier_id: string
+          location_id: string
+          supplier_invoice_no: string | null
+          notes: string | null
+          status: string
+          received_by: string | null
+          received_at: string
+          created_at: string
+          updated_at: string
+        }
+        Insert: {
+          id?: string
+          inbound_number: string
+          supplier_id: string
+          location_id: string
+          supplier_invoice_no?: string | null
+          notes?: string | null
+          status?: string
+          received_by?: string | null
+          received_at?: string
+          created_at?: string
+          updated_at?: string
+        }
+        Update: {
+          id?: string
+          inbound_number?: string
+          supplier_id?: string
+          location_id?: string
+          supplier_invoice_no?: string | null
+          notes?: string | null
+          status?: string
+          received_by?: string | null
+          received_at?: string
+          created_at?: string
+          updated_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "inbound_shipments_supplier_id_fkey"
+            columns: ["supplier_id"]
+            referencedRelation: "suppliers"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "inbound_shipments_location_id_fkey"
+            columns: ["location_id"]
+            referencedRelation: "locations"
+            referencedColumns: ["id"]
+          }
+        ]
+      }
+      inbound_shipment_items: {
+        Row: {
+          id: string
+          shipment_id: string
+          product_id: string
+          variant_id: string
+          sku: string
+          vendor_sku: string | null
+          size: string
+          quantity_received: number
+          unit_cost: number
+          hsn_code: string | null
+          tax_rate_percent: number | null
+          target_shelf_id: string
+          created_at: string
+        }
+        Insert: {
+          id?: string
+          shipment_id: string
+          product_id: string
+          variant_id: string
+          sku: string
+          vendor_sku?: string | null
+          size?: string
+          quantity_received: number
+          unit_cost: number
+          hsn_code?: string | null
+          tax_rate_percent?: number | null
+          target_shelf_id: string
+          created_at?: string
+        }
+        Update: {
+          id?: string
+          shipment_id?: string
+          product_id?: string
+          variant_id?: string
+          sku?: string
+          vendor_sku?: string | null
+          size?: string
+          quantity_received?: number
+          unit_cost?: number
+          hsn_code?: string | null
+          tax_rate_percent?: number | null
+          target_shelf_id?: string
+          created_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "inbound_shipment_items_shipment_id_fkey"
+            columns: ["shipment_id"]
+            referencedRelation: "inbound_shipments"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "inbound_shipment_items_product_id_fkey"
+            columns: ["product_id"]
+            referencedRelation: "products"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "inbound_shipment_items_variant_id_fkey"
+            columns: ["variant_id"]
+            referencedRelation: "product_variants"
+            referencedColumns: ["id"]
+          }
+        ]
+      }
       goods_receipts: {
         Row: {
           id: string
@@ -1157,6 +1279,9 @@ export interface Database {
           edition: string | null
           cost_price?: number
           compare_at_price?: number | null
+          supplier_id?: string | null
+          is_published?: boolean
+          inbound_status?: string
           average_rating?: number
           review_count?: number
           fit_runs_small_count?: number
@@ -1173,6 +1298,9 @@ export interface Database {
           description?: string | null
           price: number
           cost_price?: number
+          supplier_id?: string | null
+          is_published?: boolean
+          inbound_status?: string
           is_try_on_eligible?: boolean
           average_rating?: number
           review_count?: number
@@ -1196,6 +1324,9 @@ export interface Database {
           description?: string | null
           price?: number
           cost_price?: number
+          supplier_id?: string | null
+          is_published?: boolean
+          inbound_status?: string
           is_try_on_eligible?: boolean
           average_rating?: number
           review_count?: number
@@ -1227,6 +1358,7 @@ export interface Database {
           id: string
           product_id: string
           sku: string
+          vendor_sku?: string | null
           size: string
           color: string | null
           stock: number
@@ -1246,6 +1378,7 @@ export interface Database {
           id?: string
           product_id: string
           sku: string
+          vendor_sku?: string | null
           size: string
           color?: string | null
           stock?: number
@@ -1265,6 +1398,7 @@ export interface Database {
           id?: string
           product_id?: string
           sku?: string
+          vendor_sku?: string | null
           size?: string
           color?: string | null
           stock?: number
@@ -2554,6 +2688,18 @@ export interface Database {
         }
         Returns: Json
       }
+      record_vendor_inbound_receipt: {
+        Args: {
+          p_supplier_id: string
+          p_location_id: string
+          p_default_shelf_id?: string | null
+          p_supplier_invoice_no?: string | null
+          p_notes?: string | null
+          p_operator_id?: string | null
+          p_items: Json
+        }
+        Returns: Json
+      }
     }
     Enums: {
       user_role: UserRole
@@ -2621,6 +2767,12 @@ export type PurchaseOrderItemUpdate = Database['public']['Tables']['purchase_ord
 
 export type GoodsReceipt = Database['public']['Tables']['goods_receipts']['Row']
 export type GoodsReceiptInsert = Database['public']['Tables']['goods_receipts']['Insert']
+
+export type InboundShipment = Database['public']['Tables']['inbound_shipments']['Row']
+export type InboundShipmentInsert = Database['public']['Tables']['inbound_shipments']['Insert']
+
+export type InboundShipmentItem = Database['public']['Tables']['inbound_shipment_items']['Row']
+export type InboundShipmentItemInsert = Database['public']['Tables']['inbound_shipment_items']['Insert']
 
 export type GoodsReceiptItem = Database['public']['Tables']['goods_receipt_items']['Row']
 export type GoodsReceiptItemInsert = Database['public']['Tables']['goods_receipt_items']['Insert']

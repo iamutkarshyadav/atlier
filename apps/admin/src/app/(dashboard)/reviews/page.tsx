@@ -485,9 +485,9 @@ export default function AdminReviewsPage() {
                         </span>
                         {rev.product?.id && (
                           <Link
-                            href={`/inventory/${rev.product.id}`}
+                            href={`/storefront-inventory/${rev.product.id}`}
                             className="text-zinc-500 hover:text-zinc-300"
-                            title="View in Admin Inventory"
+                            title="View in Storefront Inventory"
                           >
                             <ExternalLink className="w-3.5 h-3.5" />
                           </Link>

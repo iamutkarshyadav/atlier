@@ -278,6 +278,7 @@ function ShopContent() {
           supabase
             .from('products')
             .select('*, product_variants(*), categories(*)')
+            .eq('is_published', true)
             .eq('is_archived', false)
             .order('created_at', { ascending: false }),
           getCollections(supabase, { onlyActive: true }),

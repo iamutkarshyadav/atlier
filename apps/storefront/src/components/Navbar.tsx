@@ -169,6 +169,7 @@ export function Navbar({ initialCategories = DEFAULT_CATEGORIES, announcement }:
         const { data } = await supabase
           .from('products')
           .select('*')
+          .eq('is_published', true)
           .eq('is_archived', false)
           .order('created_at', { ascending: false })
           .limit(4)

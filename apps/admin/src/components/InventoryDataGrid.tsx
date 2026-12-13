@@ -1,8 +1,9 @@
 'use client'
 
-import React, { useState, useTransition, useMemo, useEffect } from 'react'
+import React, { useState, useTransition, useMemo, useEffect, useRef } from 'react'
 import Link from 'next/link'
 import Image from 'next/image'
+import { useSearchParams, useRouter } from 'next/navigation'
 import {
   ChevronDown,
   ChevronRight,
@@ -20,6 +21,15 @@ import {
   Globe,
   Tags,
   X,
+  Image as ImageIcon,
+  UploadCloud,
+  Trash2,
+  Eye,
+  EyeOff,
+  IndianRupee,
+  ArrowUp,
+  ArrowDown,
+  Sparkles,
 } from 'lucide-react'
 import {
   Button,
@@ -35,6 +45,8 @@ import {
   normalizeCategoryRow,
   partitionCategoryTree,
   resolveProductTaxonomyIds,
+  computeGrossMarginPercent,
+  validateStorefrontPublishReadiness,
   type CompleteInventoryProduct,
   type CompleteInventoryVariant,
   type StoreLocation,
@@ -58,6 +70,8 @@ export function InventoryDataGrid({
   initialCategories = DEFAULT_CATEGORIES,
   initialLocations = [],
 }: InventoryDataGridProps) {
+  const searchParams = useSearchParams()
+  const router = useRouter()
   const { locations: contextLocations, activeLocationId } = useLocation()
   const activeLocationsList = contextLocations && contextLocations.length > 0 ? contextLocations : initialLocations
 
@@ -68,6 +82,25 @@ export function InventoryDataGrid({
   const [expandedProductIds, setExpandedProductIds] = useState<Set<string>>(
     new Set(initialProducts.slice(0, 3).map((p) => p.id))
   )
+
+  // Workflow Queue Tabs ('all' | 'inbound' | 'published' | 'low_stock')
+  const urlTab = searchParams?.get('tab')
+  const urlSearch = searchParams?.get('search') || ''
+  const [activeQueueTab, setActiveQueueTab] = useState<'all' | 'inbound' | 'published' | 'low_stock'>(
+    urlTab === 'inbound'
+      ? 'inbound'
+      : urlTab === 'published'
+        ? 'published'
+        : urlTab === 'low_stock'
+          ? 'low_stock'
+          : 'all'
+  )
+
+  useEffect(() => {
+    if (urlTab === 'inbound' || urlTab === 'published' || urlTab === 'low_stock' || urlTab === 'all') {
+      setActiveQueueTab(urlTab)
+    }
+  }, [urlTab])
 
   // Bulk & Inline Category Classification State
   const [selectedProductIds, setSelectedProductIds] = useState<Set<string>>(new Set())
@@ -91,8 +124,28 @@ export function InventoryDataGrid({
     message: string
   } | null>(null)
 
+  // Quick Merchandising: Media Gallery Drawer (up to 10 images)
+  const [mediaDrawerProduct, setMediaDrawerProduct] =
+    useState<CompleteInventoryProduct | null>(null)
+  const [drawerMediaItems, setDrawerMediaItems] = useState<
+    Array<{ url: string; alt_text?: string; is_primary?: boolean }>
+  >([])
+  const [manualMediaUrl, setManualMediaUrl] = useState('')
+  const [isUploadingDrawerMedia, setIsUploadingDrawerMedia] = useState(false)
+  const [isSavingMerchandising, setIsSavingMerchandising] = useState(false)
+  const drawerFileInputRef = useRef<HTMLInputElement>(null)
+
+  // Quick Merchandising: Inline Price, MRP & Publish Drawer
+  const [pricingDrawerProduct, setPricingDrawerProduct] =
+    useState<CompleteInventoryProduct | null>(null)
+  const [drawerSellingPrice, setDrawerSellingPrice] = useState('0')
+  const [drawerCompareAtMrp, setDrawerCompareAtMrp] = useState('')
+  const [drawerPublishLive, setDrawerPublishLive] = useState(true)
+  const [drawerVariantOverrides, setDrawerVariantOverrides] = useState<Record<string, string>>({})
+  const [togglingPublishId, setTogglingPublishId] = useState<string | null>(null)
+
   // Filters
-  const [searchQuery, setSearchQuery] = useState('')
+  const [searchQuery, setSearchQuery] = useState(urlSearch)
   const [categoryFilter, setCategoryFilter] = useState<string>('all')
   const [subcategoryFilter, setSubcategoryFilter] = useState<string>('all')
   const [channelFilter, setChannelFilter] = useState<string>('all')
@@ -228,7 +281,7 @@ export function InventoryDataGrid({
     setIsAssigningCategory(true)
     setClassificationBanner(null)
     try {
-      const res = await fetch('/api/admin/inventory/assign-category', {
+      const res = await fetch('/api/admin/storefront-inventory/assign-category', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -484,14 +537,14 @@ export function InventoryDataGrid({
     )
 
     try {
-      const apiRes = await fetch('/api/admin/inventory/adjust', {
+      const apiRes = await fetch('/api/admin/storefront-inventory/adjust', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           variantId,
           delta,
           locationId: activeLocationId || activeLocationsList[0]?.id || null,
-          notes: 'Inventory Matrix inline cycle count adjustment',
+          notes: 'Storefront Inventory inline cycle count adjustment',
         }),
       })
       const res = await apiRes.json().catch(() => ({}))
@@ -582,9 +635,294 @@ export function InventoryDataGrid({
     setPrintModalOpen(true)
   }
 
+  // Open 10-image Media Drawer for any inbound or live item
+  const openMediaDrawer = (product: CompleteInventoryProduct) => {
+    setMediaDrawerProduct(product)
+    setManualMediaUrl('')
+    const existing =
+      product.media && product.media.length > 0
+        ? product.media.map((m) => ({
+            url: m.url,
+            alt_text: m.alt_text || product.title,
+            is_primary: m.is_primary,
+          }))
+        : product.image_url
+          ? [{ url: product.image_url, alt_text: product.title, is_primary: true }]
+          : []
+    setDrawerMediaItems(existing)
+  }
+
+  const handleDrawerMediaUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = e.target.files
+    e.target.value = ''
+    if (!files || files.length === 0) return
+
+    const remaining = 10 - drawerMediaItems.length
+    if (remaining <= 0) {
+      setClassificationBanner({
+        type: 'error',
+        message: 'Maximum 10 studio images allowed per garment.',
+      })
+      return
+    }
+
+    setIsUploadingDrawerMedia(true)
+    try {
+      const batch = Array.from(files).slice(0, remaining)
+      const uploadedUrls: string[] = []
+      for (const file of batch) {
+        const fd = new FormData()
+        fd.append('file', file)
+        fd.append('folder', 'products')
+        const res = await fetch('/api/admin/upload', { method: 'POST', body: fd })
+        const json = await res.json()
+        if (res.ok && json.success && json.publicUrl) {
+          uploadedUrls.push(json.publicUrl)
+        }
+      }
+      if (uploadedUrls.length > 0) {
+        setDrawerMediaItems((prev) => [
+          ...prev,
+          ...uploadedUrls.map((url, idx) => ({
+            url,
+            alt_text: mediaDrawerProduct?.title || 'Garment Asset',
+            is_primary: prev.length === 0 && idx === 0,
+          })),
+        ])
+      }
+    } finally {
+      setIsUploadingDrawerMedia(false)
+    }
+  }
+
+  const handleSaveDrawerMedia = async () => {
+    if (!mediaDrawerProduct) return
+    setIsSavingMerchandising(true)
+    try {
+      const normalized = drawerMediaItems.map((m, idx) => ({
+        url: m.url,
+        alt_text: m.alt_text || mediaDrawerProduct.title,
+        is_primary: idx === 0,
+        display_order: idx,
+      }))
+      const res = await fetch(
+        `/api/admin/storefront-inventory/${mediaDrawerProduct.id}/merchandise`,
+        {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            media: normalized,
+            image_url: normalized[0]?.url || null,
+          }),
+        }
+      )
+      const json = await res.json()
+      if (!res.ok || !json.success) {
+        throw new Error(json.error || 'Failed to update media gallery')
+      }
+
+      setProducts((prev) =>
+        prev.map((p) =>
+          p.id === mediaDrawerProduct.id
+            ? {
+                ...p,
+                image_url: normalized[0]?.url || null,
+                media: json.media || p.media,
+                inbound_status: json.product?.inbound_status ?? p.inbound_status,
+              }
+            : p
+        )
+      )
+      setClassificationBanner({
+        type: 'success',
+        message: `Updated studio gallery (${normalized.length} image${normalized.length === 1 ? '' : 's'}) for ${mediaDrawerProduct.title}.`,
+      })
+      setMediaDrawerProduct(null)
+    } catch (err: any) {
+      setClassificationBanner({
+        type: 'error',
+        message: err?.message || 'Error saving media gallery.',
+      })
+    } finally {
+      setIsSavingMerchandising(false)
+    }
+  }
+
+  // Open Inline Pricing, MRP & Publish Drawer
+  const openPricingDrawer = (product: CompleteInventoryProduct) => {
+    setPricingDrawerProduct(product)
+    setDrawerSellingPrice(String(Number(product.price) || 0))
+    setDrawerCompareAtMrp(
+      product.compare_at_price ? String(Number(product.compare_at_price)) : ''
+    )
+    setDrawerPublishLive((product as any).is_published !== false)
+    const overrides: Record<string, string> = {}
+    for (const v of product.variants) {
+      overrides[v.id] =
+        v.price_override !== null && v.price_override !== undefined
+          ? String(v.price_override)
+          : ''
+    }
+    setDrawerVariantOverrides(overrides)
+  }
+
+  const handleSaveDrawerPricing = async () => {
+    if (!pricingDrawerProduct) return
+    const nextPrice = Math.max(0, parseFloat(drawerSellingPrice) || 0)
+    const nextMrp = drawerCompareAtMrp.trim() ? parseFloat(drawerCompareAtMrp) : null
+
+    if (drawerPublishLive) {
+      const check = validateStorefrontPublishReadiness({
+        price: nextPrice,
+        image_url: pricingDrawerProduct.image_url,
+        media: pricingDrawerProduct.media,
+        is_archived: pricingDrawerProduct.is_archived,
+      })
+      if (!check.ready) {
+        setClassificationBanner({
+          type: 'error',
+          message: `Cannot publish "${pricingDrawerProduct.title}": ${check.reasons.join(' ')}`,
+        })
+        return
+      }
+    }
+
+    setIsSavingMerchandising(true)
+    try {
+      const variantsPayload = pricingDrawerProduct.variants.map((v) => ({
+        id: v.id,
+        price_override:
+          drawerVariantOverrides[v.id]?.trim()
+            ? parseFloat(drawerVariantOverrides[v.id]!)
+            : null,
+      }))
+
+      const res = await fetch(
+        `/api/admin/storefront-inventory/${pricingDrawerProduct.id}/merchandise`,
+        {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            price: nextPrice,
+            compare_at_price: nextMrp,
+            is_published: drawerPublishLive,
+            variants: variantsPayload,
+          }),
+        }
+      )
+      const json = await res.json()
+      if (!res.ok || !json.success) {
+        throw new Error(json.error || 'Failed to save pricing & publish status')
+      }
+
+      setProducts((prev) =>
+        prev.map((p) =>
+          p.id === pricingDrawerProduct.id
+            ? {
+                ...p,
+                price: nextPrice,
+                compare_at_price: nextMrp,
+                is_published: drawerPublishLive,
+                inbound_status: json.product?.inbound_status ?? p.inbound_status,
+                variants: json.variants ? json.variants : p.variants,
+              }
+            : p
+        )
+      )
+      setClassificationBanner({
+        type: 'success',
+        message: `${pricingDrawerProduct.title} synced at ${formatINR(nextPrice)}${
+          drawerPublishLive ? ' — Live on Storefront' : ' — Saved as Draft'
+        }.`,
+      })
+      setPricingDrawerProduct(null)
+    } catch (err: any) {
+      setClassificationBanner({
+        type: 'error',
+        message: err?.message || 'Pricing update failed.',
+      })
+    } finally {
+      setIsSavingMerchandising(false)
+    }
+  }
+
+  const handleTogglePublishRow = async (product: CompleteInventoryProduct) => {
+    const currentlyPublished = (product as any).is_published !== false
+    const targetPublish = !currentlyPublished
+
+    if (targetPublish) {
+      const readiness = validateStorefrontPublishReadiness(product)
+      if (!readiness.ready) {
+        setClassificationBanner({
+          type: 'error',
+          message: `Cannot publish "${product.title}": ${readiness.reasons.join(' ')}`,
+        })
+        if (!product.media?.length && !product.image_url) {
+          openMediaDrawer(product)
+        } else {
+          openPricingDrawer(product)
+        }
+        return
+      }
+    }
+
+    setTogglingPublishId(product.id)
+    try {
+      const res = await fetch(`/api/admin/storefront-inventory/${product.id}/merchandise`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ is_published: targetPublish }),
+      })
+      const json = await res.json()
+      if (!res.ok || !json.success) {
+        throw new Error(json.error || 'Publish state update failed')
+      }
+      setProducts((prev) =>
+        prev.map((p) =>
+          p.id === product.id
+            ? {
+                ...p,
+                is_published: targetPublish,
+                inbound_status: json.product?.inbound_status ?? p.inbound_status,
+              }
+            : p
+        )
+      )
+      setClassificationBanner({
+        type: 'success',
+        message: targetPublish
+          ? `"${product.title}" is now LIVE on the Storefront.`
+          : `"${product.title}" moved to unpublished draft.`,
+      })
+    } catch (err: any) {
+      setClassificationBanner({
+        type: 'error',
+        message: err?.message || 'Failed to update Storefront visibility.',
+      })
+    } finally {
+      setTogglingPublishId(null)
+    }
+  }
+
+  const queueCounts = useMemo(() => {
+    const all = products.filter((p) => !p.is_archived)
+    return {
+      all: all.length,
+      inbound: all.filter((p) => (p as any).is_published === false).length,
+      published: all.filter((p) => (p as any).is_published !== false).length,
+      low_stock: all.filter((p) => p.stock <= 15).length,
+    }
+  }, [products])
+
   // Filtered dataset
   const filteredProducts = useMemo(() => {
     return products.filter((p) => {
+      if (p.is_archived) return false
+      const isPublished = (p as any).is_published !== false
+      if (activeQueueTab === 'inbound' && isPublished) return false
+      if (activeQueueTab === 'published' && !isPublished) return false
+      if (activeQueueTab === 'low_stock' && p.stock > 15) return false
+
       const hierarchy = resolveGarmentCategory(p)
 
       // Category filter
@@ -651,6 +989,7 @@ export function InventoryDataGrid({
     })
   }, [
     products,
+    activeQueueTab,
     categoryFilter,
     subcategoryFilter,
     channelFilter,
@@ -667,6 +1006,42 @@ export function InventoryDataGrid({
 
   return (
     <div className="space-y-3 font-mono">
+      {/* Workflow Tabs: Inbound Queue vs Live Storefront */}
+      <div className="flex flex-wrap items-center gap-1 border-b border-chrome-800 pb-0">
+        {[
+          { id: 'all' as const, label: `All Garments (${queueCounts.all})` },
+          {
+            id: 'inbound' as const,
+            label: `Inbound — Needs Media & Price (${queueCounts.inbound})`,
+            highlight: queueCounts.inbound > 0,
+          },
+          { id: 'published' as const, label: `Published Live (${queueCounts.published})` },
+          { id: 'low_stock' as const, label: `Low Stock <=15 (${queueCounts.low_stock})` },
+        ].map((t) => {
+          const isActive = activeQueueTab === t.id
+          return (
+            <button
+              key={t.id}
+              type="button"
+              onClick={() => {
+                setActiveQueueTab(t.id)
+                router.replace(`/storefront-inventory?tab=${t.id}`, { scroll: false })
+              }}
+              className={`px-3 py-2 text-2xs border-b-2 transition-colors flex items-center gap-1.5 ${
+                isActive
+                  ? 'border-emerald-500 text-white bg-chrome-900 font-semibold'
+                  : 'border-transparent text-zinc-400 hover:text-zinc-200'
+              }`}
+            >
+              <span>{t.label}</span>
+              {t.highlight && !isActive && (
+                <span className="w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse" />
+              )}
+            </button>
+          )
+        })}
+      </div>
+
       {/* Dense Controls Ribbon */}
       <div className="flex flex-col lg:flex-row justify-between items-stretch lg:items-center gap-2 p-2 bg-chrome-900 border border-chrome-800 text-xs">
         {/* Search */}
@@ -921,10 +1296,15 @@ export function InventoryDataGrid({
                       </div>
                     </td>
 
-                    {/* Garment Title & Image */}
+                    {/* Garment Title, Thumbnail Drawer Trigger & Supplier Provenance */}
                     <td className="py-2 px-3">
                       <div className="flex items-center gap-2.5">
-                        <div className="w-8 h-8 relative bg-chrome-950 border border-chrome-800 shrink-0 overflow-hidden">
+                        <button
+                          type="button"
+                          onClick={() => openMediaDrawer(product)}
+                          title={`Manage Studio Images (${product.media?.length || (firstImage ? 1 : 0)}/10)`}
+                          className="w-9 h-9 relative bg-chrome-950 border border-chrome-800 hover:border-emerald-500 shrink-0 overflow-hidden group/img"
+                        >
                           {firstImage ? (
                             <Image
                               src={firstImage}
@@ -932,24 +1312,48 @@ export function InventoryDataGrid({
                               fill
                               unoptimized
                               className="object-cover"
-                              sizes="32px"
+                              sizes="36px"
                             />
                           ) : (
-                            <div className="w-full h-full flex items-center justify-center text-zinc-600 text-3xs">
-                              IMG
+                            <div className="w-full h-full flex flex-col items-center justify-center text-amber-400 text-[9px] bg-amber-950/30">
+                              <ImageIcon className="w-3 h-3" />
+                              <span>+IMG</span>
                             </div>
                           )}
-                        </div>
-                        <div className="space-y-0.5">
-                          <Link
-                            href={`/inventory/${product.id}`}
-                            className="font-semibold text-zinc-100 hover:text-white transition-colors block text-xs"
-                          >
-                            {product.title}
-                          </Link>
-                          <span className="text-3xs text-zinc-500 font-mono">
-                            {product.variants.length} Size Variants
-                          </span>
+                        </button>
+                        <div className="space-y-0.5 min-w-0">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <Link
+                              href={`/storefront-inventory/${product.id}`}
+                              className="font-semibold text-zinc-100 hover:text-white transition-colors text-xs truncate max-w-[190px]"
+                            >
+                              {product.title}
+                            </Link>
+                            <span
+                              className={`px-1 py-0.2 text-[9px] font-mono border uppercase ${
+                                (product as any).is_published === false
+                                  ? 'bg-amber-950/60 text-amber-300 border-amber-700/70'
+                                  : 'bg-emerald-950/60 text-emerald-300 border-emerald-800/70'
+                              }`}
+                            >
+                              {(product as any).is_published === false ? 'INBOUND DRAFT' : 'LIVE'}
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-2 text-3xs text-zinc-500 font-mono flex-wrap">
+                            <span>{product.variants.length} Size Variants</span>
+                            <button
+                              type="button"
+                              onClick={() => openMediaDrawer(product)}
+                              className="text-emerald-400 hover:text-emerald-300 underline"
+                            >
+                              {product.media?.length || (firstImage ? 1 : 0)}/10 imgs
+                            </button>
+                            {product.supplier && (
+                              <span className="text-zinc-400">
+                                &bull; Vendor: {product.supplier.vendor_code || product.supplier.name}
+                              </span>
+                            )}
+                          </div>
                         </div>
                       </div>
                     </td>
@@ -980,9 +1384,37 @@ export function InventoryDataGrid({
                       </div>
                     </td>
 
-                    {/* Price / MRP (Standardized Indian Rupee) */}
-                    <td className="py-2 px-3 text-right font-semibold text-zinc-200 tabular-nums">
-                      {formatINR(product.price)}
+                    {/* Price / MRP & Cost / Margin Quick Edit */}
+                    <td className="py-2 px-3 text-right tabular-nums">
+                      <button
+                        type="button"
+                        onClick={() => openPricingDrawer(product)}
+                        className="text-right group/price hover:opacity-90 ml-auto block"
+                        title="Edit Selling Price, MRP & Storefront Publish Status"
+                      >
+                        <div
+                          className={`font-semibold text-xs ${
+                            Number(product.price) <= 0 ? 'text-amber-400' : 'text-zinc-100 group-hover/price:text-emerald-300'
+                          }`}
+                        >
+                          {Number(product.price) > 0 ? formatINR(product.price) : 'Set Price'}
+                        </div>
+                        {product.compare_at_price && Number(product.compare_at_price) > Number(product.price) && (
+                          <div className="text-[10px] text-zinc-500 line-through">
+                            {formatINR(Number(product.compare_at_price))}
+                          </div>
+                        )}
+                        {Number((product as any).cost_price) > 0 && (
+                          <div className="text-[9px] text-zinc-500">
+                            Cost: {formatINR(Number((product as any).cost_price))}
+                            {computeGrossMarginPercent(product.price, (product as any).cost_price) !== null && (
+                              <span className="text-emerald-400 ml-1">
+                                ({computeGrossMarginPercent(product.price, (product as any).cost_price)}%)
+                              </span>
+                            )}
+                          </div>
+                        )}
+                      </button>
                     </td>
 
                     {/* Global ATP (Available To Promise) */}
@@ -1022,11 +1454,48 @@ export function InventoryDataGrid({
 
                     {/* Actions */}
                     <td className="py-2 px-3 text-right">
-                      <div className="flex items-center justify-end gap-1.5">
+                      <div className="flex items-center justify-end gap-1">
+                        <button
+                          type="button"
+                          disabled={togglingPublishId === product.id}
+                          onClick={() => handleTogglePublishRow(product)}
+                          title={
+                            (product as any).is_published === false
+                              ? 'Publish Live to Storefront'
+                              : 'Unpublish from Storefront'
+                          }
+                          className={`p-1 border transition-colors ${
+                            (product as any).is_published === false
+                              ? 'border-amber-700/70 text-amber-300 hover:bg-amber-950/40'
+                              : 'border-emerald-800/70 text-emerald-400 hover:bg-emerald-950/40'
+                          }`}
+                        >
+                          {(product as any).is_published === false ? (
+                            <EyeOff className="w-3.5 h-3.5" />
+                          ) : (
+                            <Eye className="w-3.5 h-3.5" />
+                          )}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => openPricingDrawer(product)}
+                          className="p-1 text-zinc-400 hover:text-emerald-300 hover:bg-chrome-800 transition-colors"
+                          title="Edit Price & MRP"
+                        >
+                          <IndianRupee className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => openMediaDrawer(product)}
+                          className="p-1 text-zinc-400 hover:text-cyan-300 hover:bg-chrome-800 transition-colors"
+                          title="Manage Images (Up to 10)"
+                        >
+                          <ImageIcon className="w-3.5 h-3.5" />
+                        </button>
                         <Link
-                          href={`/inventory/${product.id}`}
+                          href={`/storefront-inventory/${product.id}`}
                           className="p-1 text-zinc-400 hover:text-zinc-200 hover:bg-chrome-800 transition-colors"
-                          title="Edit Garment Details"
+                          title="Open Full Merchandising Studio"
                         >
                           <Edit className="w-3.5 h-3.5" />
                         </Link>
@@ -1410,6 +1879,318 @@ export function InventoryDataGrid({
                 className="h-8 px-4 bg-emerald-700 hover:bg-emerald-600 text-white font-mono text-2xs uppercase tracking-wider rounded-none"
               >
                 Save Classification
+              </Button>
+            </div>
+          </div>
+        )}
+      </SlideOverDrawer>
+
+      {/* Studio 10-Image Gallery Merchandising Drawer */}
+      <SlideOverDrawer
+        isOpen={!!mediaDrawerProduct}
+        onClose={() => setMediaDrawerProduct(null)}
+        title="Studio Image Gallery (Up to 10)"
+        description={
+          mediaDrawerProduct
+            ? `Upload photos & set primary cover for ${mediaDrawerProduct.title}`
+            : undefined
+        }
+        width="lg"
+      >
+        {mediaDrawerProduct && (
+          <div className="space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2 p-3 bg-chrome-950 border border-chrome-800">
+              <div className="text-2xs text-zinc-400">
+                <span className="text-zinc-100 font-semibold">{drawerMediaItems.length}/10</span> images attached
+              </div>
+              <div className="flex items-center gap-2">
+                <input
+                  ref={drawerFileInputRef}
+                  type="file"
+                  multiple
+                  accept="image/*"
+                  onChange={handleDrawerMediaUpload}
+                  className="hidden"
+                />
+                <Button
+                  type="button"
+                  size="sm"
+                  isLoading={isUploadingDrawerMedia}
+                  disabled={drawerMediaItems.length >= 10}
+                  onClick={() => drawerFileInputRef.current?.click()}
+                  className="h-8 px-3 bg-emerald-700 hover:bg-emerald-600 text-white text-2xs rounded-none flex items-center gap-1.5"
+                >
+                  <UploadCloud className="w-3.5 h-3.5" />
+                  <span>Upload Images</span>
+                </Button>
+              </div>
+            </div>
+
+            {/* Paste Image URL */}
+            <div className="flex items-center gap-2">
+              <input
+                type="url"
+                value={manualMediaUrl}
+                onChange={(e) => setManualMediaUrl(e.target.value)}
+                placeholder="Or paste external / CDN image URL..."
+                className="flex-1 h-8 bg-chrome-950 border border-chrome-800 px-2.5 text-xs text-white placeholder-zinc-500"
+              />
+              <Button
+                type="button"
+                variant="terminal"
+                size="sm"
+                disabled={!manualMediaUrl.trim() || drawerMediaItems.length >= 10}
+                onClick={() => {
+                  const trimmed = manualMediaUrl.trim()
+                  if (!trimmed) return
+                  setDrawerMediaItems((prev) => [
+                    ...prev,
+                    {
+                      url: trimmed,
+                      alt_text: mediaDrawerProduct.title,
+                      is_primary: prev.length === 0,
+                    },
+                  ])
+                  setManualMediaUrl('')
+                }}
+                className="h-8 px-3 text-2xs rounded-none"
+              >
+                Add URL
+              </Button>
+            </div>
+
+            {drawerMediaItems.length === 0 ? (
+              <div className="py-12 text-center border border-dashed border-chrome-800 text-xs text-zinc-500">
+                No studio images uploaded yet. Upload files above before publishing live to Storefront.
+              </div>
+            ) : (
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 max-h-[380px] overflow-y-auto pr-1">
+                {drawerMediaItems.map((m, idx) => (
+                  <div
+                    key={`${m.url}-${idx}`}
+                    className={`bg-chrome-950 border p-1.5 space-y-1.5 ${
+                      idx === 0 ? 'border-emerald-500' : 'border-chrome-800'
+                    }`}
+                  >
+                    <div className="aspect-[4/5] relative bg-black overflow-hidden">
+                      <Image
+                        src={m.url}
+                        alt={m.alt_text || 'Preview'}
+                        fill
+                        unoptimized
+                        className="object-cover"
+                      />
+                      {idx === 0 && (
+                        <span className="absolute top-1 left-1 px-1.5 py-0.5 text-[9px] bg-emerald-700 text-white font-bold">
+                          COVER
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex items-center justify-between gap-1">
+                      <div className="flex items-center gap-0.5">
+                        <button
+                          type="button"
+                          disabled={idx === 0}
+                          onClick={() =>
+                            setDrawerMediaItems((prev) => {
+                              const copy = [...prev]
+                              const tmp = copy[idx]!
+                              copy[idx] = copy[idx - 1]!
+                              copy[idx - 1] = tmp
+                              return copy
+                            })
+                          }
+                          className="p-1 text-zinc-400 hover:text-white disabled:opacity-30"
+                          title="Move Left / Promote"
+                        >
+                          <ArrowUp className="w-3 h-3" />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={idx === drawerMediaItems.length - 1}
+                          onClick={() =>
+                            setDrawerMediaItems((prev) => {
+                              const copy = [...prev]
+                              const tmp = copy[idx]!
+                              copy[idx] = copy[idx + 1]!
+                              copy[idx + 1] = tmp
+                              return copy
+                            })
+                          }
+                          className="p-1 text-zinc-400 hover:text-white disabled:opacity-30"
+                          title="Move Right"
+                        >
+                          <ArrowDown className="w-3 h-3" />
+                        </button>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setDrawerMediaItems((prev) => prev.filter((_, i) => i !== idx))
+                        }
+                        className="p-1 text-zinc-500 hover:text-rose-400"
+                        title="Remove image"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            <div className="pt-3 border-t border-chrome-800 flex justify-end gap-2">
+              <Button
+                type="button"
+                variant="terminal"
+                size="sm"
+                onClick={() => setMediaDrawerProduct(null)}
+                className="h-8 px-3 text-2xs rounded-none"
+              >
+                Cancel
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                isLoading={isSavingMerchandising}
+                onClick={handleSaveDrawerMedia}
+                className="h-8 px-4 bg-emerald-700 hover:bg-emerald-600 text-white text-2xs rounded-none"
+              >
+                Save Gallery & Sync Storefront
+              </Button>
+            </div>
+          </div>
+        )}
+      </SlideOverDrawer>
+
+      {/* Inline Retail Pricing, MRP & Publish Control Drawer */}
+      <SlideOverDrawer
+        isOpen={!!pricingDrawerProduct}
+        onClose={() => setPricingDrawerProduct(null)}
+        title="Storefront Price, MRP & Publish Control"
+        description={pricingDrawerProduct?.title}
+        width="md"
+      >
+        {pricingDrawerProduct && (
+          <div className="space-y-4">
+            <div className="p-3 bg-chrome-950 border border-chrome-800 flex items-center justify-between text-xs">
+              <div>
+                <span className="text-zinc-500 block text-3xs uppercase">Vendor Unit Cost (WAC)</span>
+                <span className="font-bold text-zinc-100">
+                  {formatINR(Number((pricingDrawerProduct as any).cost_price) || 0)}
+                </span>
+              </div>
+              <div className="text-right">
+                <span className="text-zinc-500 block text-3xs uppercase">Live Gross Margin</span>
+                <span className="font-bold text-emerald-400">
+                  {(() => {
+                    const m = computeGrossMarginPercent(
+                      parseFloat(drawerSellingPrice) || 0,
+                      (pricingDrawerProduct as any).cost_price
+                    )
+                    return m === null ? '—' : `${m}%`
+                  })()}
+                </span>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="text-3xs uppercase text-zinc-400 block mb-1">
+                  Selling Price (INR) *
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  step="0.01"
+                  value={drawerSellingPrice}
+                  onChange={(e) => setDrawerSellingPrice(e.target.value)}
+                  className="w-full h-9 bg-chrome-950 border border-chrome-800 px-3 text-xs text-white"
+                />
+              </div>
+              <div>
+                <label className="text-3xs uppercase text-zinc-400 block mb-1">
+                  Listing Price / MRP (Optional)
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  step="0.01"
+                  value={drawerCompareAtMrp}
+                  onChange={(e) => setDrawerCompareAtMrp(e.target.value)}
+                  placeholder="Compare-at MRP"
+                  className="w-full h-9 bg-chrome-950 border border-chrome-800 px-3 text-xs text-white"
+                />
+              </div>
+            </div>
+
+            {pricingDrawerProduct.variants.length > 0 && (
+              <div className="space-y-1.5">
+                <span className="text-3xs uppercase text-zinc-400 block">
+                  Per-Size Price Overrides (Leave blank to use base Selling Price)
+                </span>
+                <div className="max-h-40 overflow-y-auto border border-chrome-800 divide-y divide-chrome-800 bg-chrome-950">
+                  {pricingDrawerProduct.variants.map((v) => (
+                    <div key={v.id} className="flex items-center justify-between px-3 py-1.5 text-xs">
+                      <span className="text-zinc-300">
+                        Size <strong>{v.size}</strong> ({v.sku})
+                      </span>
+                      <input
+                        type="number"
+                        min={0}
+                        step="0.01"
+                        placeholder={drawerSellingPrice || 'Base'}
+                        value={drawerVariantOverrides[v.id] ?? ''}
+                        onChange={(e) =>
+                          setDrawerVariantOverrides((prev) => ({
+                            ...prev,
+                            [v.id]: e.target.value,
+                          }))
+                        }
+                        className="w-28 h-7 bg-chrome-900 border border-chrome-800 px-2 text-xs text-right text-white"
+                      />
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            <label className="flex items-center justify-between p-3 bg-chrome-950 border border-chrome-800 cursor-pointer">
+              <div>
+                <div className="text-xs font-semibold text-zinc-100 flex items-center gap-1.5">
+                  <Sparkles className="w-3.5 h-3.5 text-emerald-400" />
+                  <span>Publish Live to Customer Storefront</span>
+                </div>
+                <div className="text-3xs text-zinc-500 mt-0.5">
+                  Requires &ge; 1 studio image and Selling Price &gt; ₹0.
+                </div>
+              </div>
+              <input
+                type="checkbox"
+                checked={drawerPublishLive}
+                onChange={(e) => setDrawerPublishLive(e.target.checked)}
+                className="w-4 h-4 accent-emerald-600"
+              />
+            </label>
+
+            <div className="pt-3 border-t border-chrome-800 flex justify-end gap-2">
+              <Button
+                type="button"
+                variant="terminal"
+                size="sm"
+                onClick={() => setPricingDrawerProduct(null)}
+                className="h-8 px-3 text-2xs rounded-none"
+              >
+                Cancel
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                isLoading={isSavingMerchandising}
+                onClick={handleSaveDrawerPricing}
+                className="h-8 px-4 bg-emerald-700 hover:bg-emerald-600 text-white text-2xs rounded-none"
+              >
+                Save Price & Sync Storefront
               </Button>
             </div>
           </div>

@@ -329,19 +329,19 @@ export function AdminHeader() {
     }
 
     // Purchase order or GRN pattern
-    if (trimmed.startsWith('PO-') || trimmed.startsWith('GRN-')) {
-      router.push(`/procurement?search=${encodeURIComponent(trimmed)}`)
+    if (trimmed.startsWith('PO-') || trimmed.startsWith('GRN-') || trimmed.startsWith('INB-')) {
+      router.push(trimmed.startsWith('INB-') ? '/inbound?tab=receipts' : '/inbound?tab=po')
       return
     }
 
     // Stock transfer pattern
     if (trimmed.startsWith('TRF-')) {
-      router.push(`/inventory/transfers?search=${encodeURIComponent(trimmed)}`)
+      router.push(`/transfers?search=${encodeURIComponent(trimmed)}`)
       return
     }
 
-    // Default: SKU or Barcode lookup in Inventory Matrix
-    router.push(`/inventory?search=${encodeURIComponent(trimmed)}`)
+    // Default: SKU or Barcode lookup in Storefront Inventory
+    router.push(`/storefront-inventory?search=${encodeURIComponent(trimmed)}`)
   }
 
   const handleSignOut = async () => {
@@ -696,12 +696,22 @@ export function AdminHeader() {
                   <button
                     onClick={() => {
                       setPaletteOpen(false)
-                      router.push('/inventory')
+                      router.push('/inbound')
+                    }}
+                    className="w-full text-left px-3 py-1.5 text-zinc-300 hover:bg-chrome-800 flex items-center gap-2"
+                  >
+                    <ClipboardList className="w-3.5 h-3.5 text-emerald-400" />
+                    <span>Vendor Inbound Intake & PO/GRN</span>
+                  </button>
+                  <button
+                    onClick={() => {
+                      setPaletteOpen(false)
+                      router.push('/storefront-inventory')
                     }}
                     className="w-full text-left px-3 py-1.5 text-zinc-300 hover:bg-chrome-800 flex items-center gap-2"
                   >
                     <Boxes className="w-3.5 h-3.5 text-amber-400" />
-                    <span>View Multi-Store Inventory Matrix</span>
+                    <span>Storefront Inventory & Merchandising</span>
                   </button>
                   <button
                     onClick={() => {
@@ -722,16 +732,6 @@ export function AdminHeader() {
                   >
                     <ShoppingBag className="w-3.5 h-3.5 text-zinc-400" />
                     <span>Live Omnichannel Orders</span>
-                  </button>
-                  <button
-                    onClick={() => {
-                      setPaletteOpen(false)
-                      router.push('/procurement')
-                    }}
-                    className="w-full text-left px-3 py-1.5 text-zinc-300 hover:bg-chrome-800 flex items-center gap-2"
-                  >
-                    <ClipboardList className="w-3.5 h-3.5 text-zinc-400" />
-                    <span>Purchase Orders & Goods Receipt (GRN)</span>
                   </button>
                 </div>
               )}

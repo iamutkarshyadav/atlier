@@ -97,16 +97,23 @@ export default function BarcodeStudioPage() {
       setIsLoading(true)
       try {
         const supabase = createBrowserClient()
-        const [allProds, allLocs] = await Promise.all([
-          getAllProductsAdmin(supabase),
+        const [invRes, allLocs] = await Promise.all([
+          fetch('/api/admin/storefront-inventory', { cache: 'no-store' })
+            .then((r) => (r.ok ? r.json() : null))
+            .catch(() => null),
           getLocations(supabase),
         ])
+        const allProds: Array<Product & { variants?: ProductVariant[] }> = Array.isArray(invRes?.products)
+          ? invRes.products
+          : await getAllProductsAdmin(supabase)
 
         setProducts(allProds)
         if (allProds.length > 0) {
           const firstProd = allProds[0]!
           setSelectedProductId(firstProd.id)
-          const prodVariants = await getProductVariants(supabase, firstProd.id)
+          const prodVariants = Array.isArray(firstProd.variants)
+            ? firstProd.variants
+            : await getProductVariants(supabase, firstProd.id)
           setVariants(prodVariants)
           if (prodVariants.length > 0) {
             setSelectedVariantId(prodVariants[0]!.id)
@@ -133,8 +140,12 @@ export default function BarcodeStudioPage() {
   // Handle Product Change
   const handleProductChange = async (productId: string) => {
     setSelectedProductId(productId)
-    const supabase = createBrowserClient()
-    const prodVariants = await getProductVariants(supabase, productId)
+    const found = products.find((p) => p.id === productId) as
+      | (Product & { variants?: ProductVariant[] })
+      | undefined
+    const prodVariants = Array.isArray(found?.variants)
+      ? found.variants
+      : await getProductVariants(createBrowserClient(), productId)
     setVariants(prodVariants)
     if (prodVariants.length > 0) {
       setSelectedVariantId(prodVariants[0]!.id)

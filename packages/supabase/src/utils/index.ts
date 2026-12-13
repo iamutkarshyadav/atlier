@@ -1287,7 +1287,7 @@ export async function getCollectionBySlug(
 // ==========================================
 
 /**
- * Fetch all available (non-archived) products for storefront.
+ * Fetch all available (published & non-archived) products for storefront.
  */
 export async function getStorefrontProducts(
   supabase: SupabaseClient<Database>,
@@ -1297,6 +1297,7 @@ export async function getStorefrontProducts(
     let query = supabase
       .from('products')
       .select('*')
+      .eq('is_published', true)
       .eq('is_archived', false)
       .order('created_at', { ascending: false })
 
@@ -2276,6 +2277,10 @@ export interface CreateApparelPayload {
   description: string
   price: number
   compare_at_price?: number | null
+  cost_price?: number
+  supplier_id?: string | null
+  is_published?: boolean
+  inbound_status?: string
   is_try_on_eligible?: boolean
   material: string
   edition: string
@@ -2284,7 +2289,9 @@ export interface CreateApparelPayload {
     size: string
     color?: string
     sku: string
+    vendor_sku?: string
     stock: number
+    cost_price?: number
     price_override?: number | null
   }>
   media?: Array<{
@@ -2537,6 +2544,10 @@ export async function updateProductWithVariantsAndMedia(
     if (payload.description) updatePayload.description = payload.description
     if (payload.price !== undefined) updatePayload.price = payload.price
     if (payload.compare_at_price !== undefined) updatePayload.compare_at_price = payload.compare_at_price
+    if (payload.cost_price !== undefined) updatePayload.cost_price = payload.cost_price
+    if (payload.supplier_id !== undefined) updatePayload.supplier_id = payload.supplier_id
+    if (payload.is_published !== undefined) updatePayload.is_published = payload.is_published
+    if (payload.inbound_status !== undefined) updatePayload.inbound_status = payload.inbound_status
     if (payload.is_try_on_eligible !== undefined) updatePayload.is_try_on_eligible = payload.is_try_on_eligible
     if (payload.material) updatePayload.material = payload.material
     if (payload.edition) updatePayload.edition = payload.edition
@@ -2975,9 +2986,11 @@ export interface CompleteInventoryVariant {
   id: string
   product_id: string
   sku: string
+  vendor_sku?: string | null
   size: string
   color: string | null
   stock: number
+  cost_price?: number
   price_override: number | null
   barcode: string | null
   barcode_data: string | null
@@ -2990,25 +3003,34 @@ export interface CompleteInventoryVariant {
 export interface CompleteInventoryProduct extends Product {
   variants: CompleteInventoryVariant[]
   media: ProductMedia[]
+  supplier?: Supplier | null
   totalVariantStock: number
 }
 
 /**
- * Advanced nested query: fetches all products alongside their variants (with barcodes)
- * and media assets in a single hierarchical dataset.
+ * Advanced nested query: fetches all products alongside their variants (with barcodes),
+ * media assets, and supplier vendor provenance in a single hierarchical dataset.
  */
 export async function getCompleteInventory(
-  supabase: SupabaseClient<Database>
+  supabase: SupabaseClient<Database>,
+  options?: { publishedOnly?: boolean }
 ): Promise<CompleteInventoryProduct[]> {
   try {
-    const { data, error } = await supabase
+    let query = supabase
       .from('products')
       .select(`
         *,
+        supplier:suppliers(*),
         variants:product_variants(*),
         media:product_media(*)
       `)
       .order('created_at', { ascending: false })
+
+    if (options?.publishedOnly) {
+      query = query.eq('is_published', true).eq('is_archived', false)
+    }
+
+    const { data, error } = await query
 
     if (error || !data || data.length === 0) {
       return DEFAULT_PRODUCTS.map((p) => {
@@ -5420,6 +5442,7 @@ export async function toggleReviewHelpfulVote(
 }
 
 export * from './adminMetrics'
+export * from './inboundAndMerchandising'
 
 
 

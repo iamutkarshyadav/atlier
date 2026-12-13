@@ -43,10 +43,13 @@ export default function DashboardOverviewPage() {
       } catch { }
 
       const supabase = createBrowserClient()
-      const [allOrders, allProds] = await Promise.all([
+      const [allOrders, invJson] = await Promise.all([
         fetchedOrders.length > 0 ? Promise.resolve(fetchedOrders) : getAllOrders(supabase),
-        getAllProductsAdmin(supabase),
+        fetch('/api/admin/storefront-inventory', { cache: 'no-store' })
+          .then((r) => (r.ok ? r.json() : null))
+          .catch(() => null),
       ])
+      const allProds: Product[] = Array.isArray(invJson?.products) ? invJson.products : []
       setOrders(allOrders)
       setProducts(allProds)
     } finally {
@@ -226,10 +229,10 @@ export default function DashboardOverviewPage() {
               Low Stock & Replenishment Alerts
             </span>
             <Link
-              href="/inventory"
+              href="/storefront-inventory"
               className="text-2xs text-zinc-500 hover:text-zinc-200 transition-colors flex items-center gap-1"
             >
-              Inventory Matrix <ArrowRight className="w-3 h-3" />
+              Storefront Inventory <ArrowRight className="w-3 h-3" />
             </Link>
           </div>
 
@@ -258,7 +261,7 @@ export default function DashboardOverviewPage() {
                       {prod.stock} units remaining
                     </span>
                     <Link
-                      href={`/inventory/transfers?product=${prod.id}`}
+                      href={`/transfers?product=${prod.id}`}
                       className="block text-3xs text-zinc-400 hover:text-emerald-400 underline"
                     >
                       Initiate Transfer

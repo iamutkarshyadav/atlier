@@ -22,7 +22,6 @@ export async function middleware(request: NextRequest) {
     pathname === '/favicon.ico' ||
     pathname.startsWith('/api/invoice') ||
     pathname.startsWith('/api/orders') ||
-    pathname.startsWith('/api/inventory/') ||
     pathname.startsWith('/api/try-on/') ||
     pathname.startsWith('/api/users/') ||
     pathname.startsWith('/api/admin/suppliers') ||
@@ -107,7 +106,8 @@ export async function middleware(request: NextRequest) {
       const isAllowedCashierPath =
         pathname.startsWith('/pos') ||
         pathname.startsWith('/orders') ||
-        pathname.startsWith('/inventory') ||
+        pathname.startsWith('/storefront-inventory') ||
+        pathname.startsWith('/api/admin/storefront-inventory') ||
         pathname.startsWith('/invoice') ||
         pathname.startsWith('/api/orders') ||
         pathname.startsWith('/api/invoice')

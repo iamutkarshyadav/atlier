@@ -1,5 +1,6 @@
 import React from 'react'
 import type { Metadata } from 'next'
+import { notFound } from 'next/navigation'
 import { createServerSupabaseClient } from '@repo/supabase/server'
 import {
   getProductWithVariantsAndMedia,
@@ -57,11 +58,18 @@ export default async function ProductDetailPage({ params }: ProductPageProps) {
     getStorefrontProducts(supabase).catch(() => DEFAULT_PRODUCTS),
   ])
 
-  // Graceful fallback for demo prototypes
-  const resolvedProduct: Product =
-    product ||
-    DEFAULT_PRODUCTS.find((p) => p.id === params.id) ||
-    DEFAULT_PRODUCTS[0]!
+  // Return 404 for unpublished or archived garments so draft inbound stock is never accessible
+  if (product && ((product as any).is_published === false || product.is_archived)) {
+    notFound()
+  }
+
+  const demoFallback = DEFAULT_PRODUCTS.find((p) => p.id === params.id)
+  if (!product && !demoFallback) {
+    notFound()
+  }
+
+  // Graceful fallback for demo prototype IDs
+  const resolvedProduct: Product = product || demoFallback!
 
   const priceSchedules = schedulesRes?.data || []
   const pricing = getEffectiveProductPricing(

@@ -24,18 +24,19 @@ import {
 import { Button, Input, Badge, Barcode } from '@repo/ui'
 import { createBrowserClient } from '@repo/supabase/browser'
 import {
-  getProductWithVariantsAndMedia,
   getCategories,
   partitionCategoryTree,
-  updateProductWithVariantsAndMedia,
   updateVariantStock,
-  uploadProductImage,
   generateStandardBarcode,
   generateBarcodeDataUrl,
+  computeGrossMarginPercent,
+  validateStorefrontPublishReadiness,
+  formatINR,
   type Product,
   type Category,
   type ProductVariant,
   type ProductMedia,
+  type Supplier,
 } from '@repo/supabase/utils'
 import { CategorySubcategorySelector } from '@/components/CategorySubcategorySelector'
 import { triggerStorefrontRevalidation } from '@/lib/revalidate'
@@ -60,6 +61,9 @@ export default function GarmentEditStudioPage() {
   const [material, setMaterial] = useState('')
   const [edition, setEdition] = useState('')
   const [primaryImageUrl, setPrimaryImageUrl] = useState('')
+  const [isPublished, setIsPublished] = useState(true)
+  const [costPrice, setCostPrice] = useState(0)
+  const [supplier, setSupplier] = useState<Supplier | null>(null)
 
   // Variants & Media State
   const [variants, setVariants] = useState<ProductVariant[]>([])
@@ -67,48 +71,52 @@ export default function GarmentEditStudioPage() {
   const [isUploadingMedia, setIsUploadingMedia] = useState(false)
   const [updatingVariantId, setUpdatingVariantId] = useState<string | null>(null)
 
-  // Load Garment Dossier
+  // Load Garment Dossier via service_role API (works cleanly for unpublished inbound items too)
   useEffect(() => {
     async function loadGarment() {
       setIsLoading(true)
       try {
-        const supabase = createBrowserClient()
         const [catRes, dossier] = await Promise.all([
           fetch('/api/admin/categories', { cache: 'no-store' }).then((r) => (r.ok ? r.json() : null)).catch(() => null),
-          getProductWithVariantsAndMedia(supabase, productId),
+          fetch(`/api/admin/storefront-inventory/${productId}/merchandise`, { cache: 'no-store' })
+            .then((r) => (r.ok ? r.json() : null))
+            .catch(() => null),
         ])
         const cats: Category[] =
-          catRes?.success && Array.isArray(catRes.categories) && catRes.categories.length > 0
-            ? catRes.categories
-            : await getCategories(supabase)
+          catRes?.success && Array.isArray(catRes.categories) ? catRes.categories : await getCategories(createBrowserClient())
         setCategories(cats)
 
-        if (dossier.product) {
+        if (dossier?.product) {
           const { parents } = partitionCategoryTree(cats)
-          setTitle(dossier.product.title)
-          setCategoryId(dossier.product.category_id || (parents[0]?.id ?? cats[0]?.id ?? ''))
-          setDescription(dossier.product.description || '')
-          setPrice(Number(dossier.product.price) || 0)
+          const p = dossier.product as Product & { supplier?: Supplier | null }
+          setTitle(p.title)
+          setCategoryId(p.category_id || (parents[0]?.id ?? cats[0]?.id ?? ''))
+          setDescription(p.description || '')
+          setPrice(Number(p.price) || 0)
           setCompareAtPrice(
-            (dossier.product as any).compare_at_price
-              ? Number((dossier.product as any).compare_at_price)
-              : ''
+            (p as any).compare_at_price ? Number((p as any).compare_at_price) : ''
           )
-          setMaterial(dossier.product.material || '')
-          setEdition(dossier.product.edition || '')
-          setIsTryOnEligible((dossier.product as any).is_try_on_eligible !== false)
-          setPrimaryImageUrl(dossier.product.image_url || '')
+          setCostPrice(Number((p as any).cost_price) || 0)
+          setSupplier((p as any).supplier || null)
+          setIsPublished((p as any).is_published !== false)
+          setMaterial(p.material || '')
+          setEdition(p.edition || '')
+          setIsTryOnEligible((p as any).is_try_on_eligible !== false)
+          setPrimaryImageUrl(p.image_url || '')
         }
 
-        setVariants(dossier.variants || [])
+        const loadedVars: ProductVariant[] = Array.isArray(dossier?.variants) ? dossier.variants : []
+        const loadedMedia: ProductMedia[] = Array.isArray(dossier?.media) ? dossier.media : []
+
+        setVariants(loadedVars)
         setMediaList(
-          dossier.media && dossier.media.length > 0
-            ? dossier.media.map((m) => ({
+          loadedMedia.length > 0
+            ? loadedMedia.map((m) => ({
                 url: m.url,
                 alt_text: m.alt_text || '',
                 is_primary: m.is_primary,
               }))
-            : dossier.product?.image_url
+            : dossier?.product?.image_url
             ? [{ url: dossier.product.image_url, is_primary: true }]
             : []
         )
@@ -188,25 +196,36 @@ export default function GarmentEditStudioPage() {
     setUpdatingVariantId(null)
   }
 
-  // Save all changes
-  const handleSaveChanges = async (e: React.FormEvent) => {
-    e.preventDefault()
+  // Save all changes via Storefront Inventory Merchandise API (enforces publish guardrails + ISR revalidation)
+  const saveGarmentMerchandising = async (nextPublishState = isPublished) => {
     setIsSaving(true)
     setFeedback(null)
 
     try {
-      const supabase = createBrowserClient()
+      const readiness = validateStorefrontPublishReadiness({
+        price,
+        image_url: primaryImageUrl || mediaList[0]?.url,
+        media: mediaList,
+        is_archived: false,
+      })
+
+      if (nextPublishState && !readiness.ready) {
+        throw new Error(`Cannot publish to Storefront: ${readiness.reasons.join(' ')}`)
+      }
+
       const payload = {
         title,
         category_id: categoryId,
         description,
         price,
         compare_at_price: compareAtPrice === '' ? null : Number(compareAtPrice),
+        is_published: nextPublishState,
         is_try_on_eligible: isTryOnEligible,
         material,
         edition,
-        image_url: primaryImageUrl || mediaList[0]?.url,
+        image_url: primaryImageUrl || mediaList[0]?.url || null,
         variants: variants.map((v) => ({
+          id: v.id,
           size: v.size,
           color: v.color || undefined,
           sku: v.sku,
@@ -221,24 +240,35 @@ export default function GarmentEditStudioPage() {
         })),
       }
 
-      const res = await updateProductWithVariantsAndMedia(supabase, productId, payload)
-      if (!res.success) {
+      const apiRes = await fetch(`/api/admin/storefront-inventory/${productId}/merchandise`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      })
+      const res = await apiRes.json()
+      if (!apiRes.ok || !res.success) {
         throw new Error(res.error || 'Failed to update garment')
       }
 
-      // Automated ISR cache flush to live Storefront
+      setIsPublished(nextPublishState)
       await triggerStorefrontRevalidation({ tag: 'products', path: `/product/${productId}` })
-      await triggerStorefrontRevalidation({ path: '/' })
 
       setFeedback({
         type: 'success',
-        message: '⚡ Garment specifications, barcodes, and variant stock saved and synchronized live!',
+        message: nextPublishState
+          ? 'Garment specifications, images, pricing & publish state synchronized live to Storefront!'
+          : 'Changes saved to staged draft (not yet live on Storefront).',
       })
     } catch (err: any) {
       setFeedback({ type: 'error', message: err?.message || 'Error saving changes.' })
     } finally {
       setIsSaving(false)
     }
+  }
+
+  const handleSaveChanges = async (e: React.FormEvent) => {
+    e.preventDefault()
+    await saveGarmentMerchandising(isPublished)
   }
 
   // Print single variant warehouse label
@@ -279,12 +309,19 @@ export default function GarmentEditStudioPage() {
   }
 
   const totalVariantStock = variants.reduce((sum, v) => sum + (Number(v.stock) || 0), 0)
+  const grossMargin = computeGrossMarginPercent(price, costPrice)
+  const publishReadiness = validateStorefrontPublishReadiness({
+    price,
+    image_url: primaryImageUrl || mediaList[0]?.url,
+    media: mediaList,
+    is_archived: false,
+  })
 
   if (isLoading) {
     return (
       <div className="py-20 flex flex-col items-center justify-center space-y-3 font-mono text-xs text-neutral-400">
         <RefreshCw className="w-6 h-6 animate-spin text-amber-400" />
-        <span>Loading Garment Dossier & Barcode Matrix...</span>
+        <span>Loading Storefront Merchandising Studio...</span>
       </div>
     )
   }
@@ -295,30 +332,79 @@ export default function GarmentEditStudioPage() {
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-6 border-b border-chrome-800">
         <div>
           <Link
-            href="/inventory"
+            href="/storefront-inventory"
             className="inline-flex items-center gap-1.5 text-xs text-neutral-400 hover:text-white transition-colors mb-2"
           >
-            <ArrowLeft className="w-3.5 h-3.5" /> Back to Inventory Manifest
+            <ArrowLeft className="w-3.5 h-3.5" /> Back to Storefront Inventory
           </Link>
-          <div className="flex items-center gap-3">
+          <div className="flex flex-wrap items-center gap-3">
             <h1 className="text-2xl sm:text-3xl font-light text-white tracking-tight uppercase">
               {title || 'Edit Garment'}
             </h1>
             <Badge variant="terminal" className="text-amber-400 border-amber-800">
               {totalVariantStock} Units In Production
             </Badge>
+            <span
+              className={`px-2 py-0.5 text-[10px] font-mono uppercase border ${
+                isPublished
+                  ? 'bg-emerald-950/60 text-emerald-300 border-emerald-700'
+                  : 'bg-amber-950/60 text-amber-300 border-amber-700'
+              }`}
+            >
+              {isPublished ? 'Live on Storefront' : 'Unpublished Inbound Draft'}
+            </span>
           </div>
-          <p className="text-xs text-neutral-400 font-sans mt-1">
-            Product ID: <span className="text-neutral-300 font-mono">{productId}</span> • Code 128 Tagging Synchronized
-          </p>
+          <div className="flex flex-wrap items-center gap-4 text-xs text-neutral-400 font-sans mt-1.5">
+            <span>
+              Product ID: <span className="text-neutral-300 font-mono">{productId}</span>
+            </span>
+            {supplier && (
+              <span>
+                Vendor:{' '}
+                <span className="text-zinc-200 font-mono">
+                  {supplier.name} [{supplier.vendor_code}]
+                </span>
+              </span>
+            )}
+            <span>
+              Vendor Cost (WAC):{' '}
+              <span className="text-zinc-200 font-mono">{formatINR(costPrice)}</span>
+            </span>
+            {grossMargin !== null && (
+              <span>
+                Gross Margin:{' '}
+                <span
+                  className={`font-mono font-semibold ${
+                    grossMargin >= 35 ? 'text-emerald-400' : 'text-amber-400'
+                  }`}
+                >
+                  {grossMargin}%
+                </span>
+              </span>
+            )}
+          </div>
         </div>
 
-        <div className="flex items-center gap-3">
-          <Link href="/inventory">
+        <div className="flex flex-wrap items-center gap-2.5">
+          <Link href="/storefront-inventory">
             <Button variant="terminal" size="sm" className="bg-chrome-850 border-chrome-750 text-xs">
               Cancel
             </Button>
           </Link>
+          <Button
+            type="button"
+            disabled={isSaving}
+            onClick={() => saveGarmentMerchandising(!isPublished)}
+            variant="terminal"
+            size="sm"
+            className={`text-xs border ${
+              isPublished
+                ? 'border-amber-700 text-amber-300 hover:bg-amber-950/40'
+                : 'border-emerald-600 text-emerald-300 hover:bg-emerald-950/40'
+            }`}
+          >
+            {isPublished ? 'Unpublish from Storefront' : 'Publish to Storefront'}
+          </Button>
           <Button
             onClick={handleSaveChanges}
             disabled={isSaving}
@@ -336,6 +422,15 @@ export default function GarmentEditStudioPage() {
           </Button>
         </div>
       </div>
+
+      {!isPublished && !publishReadiness.ready && (
+        <div className="p-3 bg-amber-950/30 border border-amber-800/70 text-xs text-amber-300 flex items-center gap-2">
+          <AlertCircle className="w-4 h-4 shrink-0" />
+          <span>
+            Inbound Readiness Checklist before publishing: {publishReadiness.reasons.join(' ')}
+          </span>
+        </div>
+      )}
 
       {/* Feedback Banner */}
       {feedback && (

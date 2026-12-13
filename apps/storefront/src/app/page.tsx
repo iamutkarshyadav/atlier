@@ -77,6 +77,7 @@ export default async function HomePage() {
         supabase
           .from('products')
           .select('*, product_variants(*), product_media(*)')
+          .eq('is_published', true)
           .eq('is_archived', false)
           .order('created_at', { ascending: false })
       ).catch(() => ({ data: null, error: true })),
