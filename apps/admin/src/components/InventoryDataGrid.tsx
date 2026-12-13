@@ -46,6 +46,7 @@ import {
   partitionCategoryTree,
   resolveProductTaxonomyIds,
   computeGrossMarginPercent,
+  validateStorefrontPricingBounds,
   validateStorefrontPublishReadiness,
   type CompleteInventoryProduct,
   type CompleteInventoryVariant,
@@ -141,6 +142,7 @@ export function InventoryDataGrid({
   const [drawerSellingPrice, setDrawerSellingPrice] = useState('0')
   const [drawerCompareAtMrp, setDrawerCompareAtMrp] = useState('')
   const [drawerPublishLive, setDrawerPublishLive] = useState(true)
+  const [drawerConfirmBelowCost, setDrawerConfirmBelowCost] = useState(false)
   const [drawerVariantOverrides, setDrawerVariantOverrides] = useState<Record<string, string>>({})
   const [togglingPublishId, setTogglingPublishId] = useState<string | null>(null)
 
@@ -756,6 +758,7 @@ export function InventoryDataGrid({
       product.compare_at_price ? String(Number(product.compare_at_price)) : ''
     )
     setDrawerPublishLive((product as any).is_published !== false)
+    setDrawerConfirmBelowCost(false)
     const overrides: Record<string, string> = {}
     for (const v of product.variants) {
       overrides[v.id] =
@@ -770,10 +773,32 @@ export function InventoryDataGrid({
     if (!pricingDrawerProduct) return
     const nextPrice = Math.max(0, parseFloat(drawerSellingPrice) || 0)
     const nextMrp = drawerCompareAtMrp.trim() ? parseFloat(drawerCompareAtMrp) : null
+    const pricingBounds = validateStorefrontPricingBounds({
+      price: nextPrice,
+      compareAtPrice: nextMrp,
+      costPrice: Number((pricingDrawerProduct as any).cost_price) || 0,
+      variants: pricingDrawerProduct.variants.map((v) => ({
+        sku: v.sku,
+        size: v.size,
+        cost_price: Number(v.cost_price ?? (pricingDrawerProduct as any).cost_price ?? 0),
+        price_override: drawerVariantOverrides[v.id]?.trim()
+          ? parseFloat(drawerVariantOverrides[v.id]!)
+          : null,
+      })),
+    })
+
+    if (!pricingBounds.validMrp) {
+      setClassificationBanner({
+        type: 'error',
+        message: pricingBounds.mrpError || 'Listing Price / MRP must be >= Selling Price.',
+      })
+      return
+    }
 
     if (drawerPublishLive) {
       const check = validateStorefrontPublishReadiness({
         price: nextPrice,
+        category_id: pricingDrawerProduct.category_id,
         image_url: pricingDrawerProduct.image_url,
         media: pricingDrawerProduct.media,
         is_archived: pricingDrawerProduct.is_archived,
@@ -782,6 +807,13 @@ export function InventoryDataGrid({
         setClassificationBanner({
           type: 'error',
           message: `Cannot publish "${pricingDrawerProduct.title}": ${check.reasons.join(' ')}`,
+        })
+        return
+      }
+      if (pricingBounds.belowCost && !drawerConfirmBelowCost) {
+        setClassificationBanner({
+          type: 'error',
+          message: `Below-cost pricing on ${pricingBounds.affectedSkus.join(', ')}. Confirm below-cost publish checkbox first.`,
         })
         return
       }
@@ -806,6 +838,7 @@ export function InventoryDataGrid({
             price: nextPrice,
             compare_at_price: nextMrp,
             is_published: drawerPublishLive,
+            confirmBelowCost: drawerConfirmBelowCost,
             variants: variantsPayload,
           }),
         }
@@ -859,6 +892,8 @@ export function InventoryDataGrid({
         })
         if (!product.media?.length && !product.image_url) {
           openMediaDrawer(product)
+        } else if (!product.category_id) {
+          openClassifyDrawer(product)
         } else {
           openPricingDrawer(product)
         }
@@ -2155,6 +2190,45 @@ export function InventoryDataGrid({
               </div>
             )}
 
+            {(() => {
+              const drawerBounds = validateStorefrontPricingBounds({
+                price: parseFloat(drawerSellingPrice) || 0,
+                compareAtPrice: drawerCompareAtMrp.trim() ? parseFloat(drawerCompareAtMrp) : null,
+                costPrice: Number((pricingDrawerProduct as any).cost_price) || 0,
+                variants: pricingDrawerProduct.variants.map((v) => ({
+                  sku: v.sku,
+                  size: v.size,
+                  cost_price: Number(v.cost_price ?? (pricingDrawerProduct as any).cost_price ?? 0),
+                  price_override: drawerVariantOverrides[v.id]?.trim()
+                    ? parseFloat(drawerVariantOverrides[v.id]!)
+                    : null,
+                })),
+              })
+
+              return (
+                <>
+                  {!drawerBounds.validMrp && (
+                    <div className="p-2.5 bg-rose-950/30 border border-rose-700 text-[11px] text-rose-300">
+                      {drawerBounds.mrpError}
+                    </div>
+                  )}
+                  {drawerBounds.belowCost && (
+                    <label className="flex items-start gap-2.5 p-2.5 bg-rose-950/30 border border-rose-700/80 text-xs cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={drawerConfirmBelowCost}
+                        onChange={(e) => setDrawerConfirmBelowCost(e.target.checked)}
+                        className="w-3.5 h-3.5 mt-0.5 accent-rose-600 shrink-0"
+                      />
+                      <span className="text-[11px] text-rose-300">
+                        Below Vendor Cost (WAC) on {drawerBounds.affectedSkus.join(', ')}. Confirm below-cost publish.
+                      </span>
+                    </label>
+                  )}
+                </>
+              )
+            })()}
+
             <label className="flex items-center justify-between p-3 bg-chrome-950 border border-chrome-800 cursor-pointer">
               <div>
                 <div className="text-xs font-semibold text-zinc-100 flex items-center gap-1.5">
@@ -2162,7 +2236,7 @@ export function InventoryDataGrid({
                   <span>Publish Live to Customer Storefront</span>
                 </div>
                 <div className="text-3xs text-zinc-500 mt-0.5">
-                  Requires &ge; 1 studio image and Selling Price &gt; ₹0.
+                  Requires Category, &ge; 1 studio image, and Selling Price &gt; ₹0.
                 </div>
               </div>
               <input

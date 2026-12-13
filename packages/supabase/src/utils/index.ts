@@ -2496,25 +2496,44 @@ export async function createProductWithVariantsAndMedia(
  */
 export async function getProductWithVariantsAndMedia(
   supabase: SupabaseClient<Database>,
-  id: string
+  idOrSlug: string
 ): Promise<{ product: Product | null; variants: ProductVariant[]; media: ProductMedia[] }> {
   try {
-    const [prodRes, varRes, mediaRes] = await Promise.all([
-      supabase.from('products').select('*').eq('id', id).single(),
-      supabase.from('product_variants').select('*').eq('product_id', id).order('size', { ascending: true }),
-      supabase.from('product_media').select('*').eq('product_id', id).order('display_order', { ascending: true }),
-    ])
+    const isUuid =
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(idOrSlug)
+
+    const prodRes = isUuid
+      ? await supabase.from('products').select('*').eq('id', idOrSlug).single()
+      : await supabase.from('products').select('*').eq('slug', idOrSlug).single()
 
     if (prodRes.error || !prodRes.data) {
-      const fallbackProd = DEFAULT_PRODUCTS.find((p) => p.id === id) || null
-      const fallbackVars = sortVariantsBySize(DEFAULT_PRODUCT_VARIANTS.filter((v) => v.product_id === id))
+      const fallbackProd =
+        DEFAULT_PRODUCTS.find((p) => p.id === idOrSlug || (p as any).slug === idOrSlug) || null
+      const resolvedFallbackId = fallbackProd?.id || idOrSlug
+      const fallbackVars = sortVariantsBySize(
+        DEFAULT_PRODUCT_VARIANTS.filter((v) => v.product_id === resolvedFallbackId)
+      )
       return { product: fallbackProd, variants: fallbackVars, media: [] }
     }
+
+    const resolvedProductId = prodRes.data.id
+    const [varRes, mediaRes] = await Promise.all([
+      supabase
+        .from('product_variants')
+        .select('*')
+        .eq('product_id', resolvedProductId)
+        .order('size', { ascending: true }),
+      supabase
+        .from('product_media')
+        .select('*')
+        .eq('product_id', resolvedProductId)
+        .order('display_order', { ascending: true }),
+    ])
 
     const resolvedVars =
       varRes.data && varRes.data.length > 0
         ? varRes.data
-        : DEFAULT_PRODUCT_VARIANTS.filter((v) => v.product_id === id)
+        : DEFAULT_PRODUCT_VARIANTS.filter((v) => v.product_id === resolvedProductId)
 
     return {
       product: prodRes.data,
@@ -2522,8 +2541,10 @@ export async function getProductWithVariantsAndMedia(
       media: mediaRes.data || [],
     }
   } catch (err) {
-    const fallbackProd = DEFAULT_PRODUCTS.find((p) => p.id === id) || null
-    const fallbackVars = sortVariantsBySize(DEFAULT_PRODUCT_VARIANTS.filter((v) => v.product_id === id))
+    const fallbackProd = DEFAULT_PRODUCTS.find((p) => p.id === idOrSlug) || null
+    const fallbackVars = sortVariantsBySize(
+      DEFAULT_PRODUCT_VARIANTS.filter((v) => v.product_id === (fallbackProd?.id || idOrSlug))
+    )
     return { product: fallbackProd, variants: fallbackVars, media: [] }
   }
 }

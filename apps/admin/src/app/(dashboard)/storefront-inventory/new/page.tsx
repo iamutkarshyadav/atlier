@@ -1,398 +1,445 @@
 'use client'
 
-import React, { useState, useEffect } from 'react'
-import { useRouter } from 'next/navigation'
+import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import Link from 'next/link'
 import Image from 'next/image'
-import { useForm } from 'react-hook-form'
-import { zodResolver } from '@hookform/resolvers/zod'
-import * as z from 'zod'
+import { useRouter, useSearchParams } from 'next/navigation'
 import {
   ArrowLeft,
-  ArrowRight,
-  Plus,
+  ArrowUp,
+  ArrowDown,
+  AlertCircle,
+  AlertTriangle,
+  Building2,
+  CheckCircle2,
+  Globe,
+  Image as ImageIcon,
+  IndianRupee,
+  Layers,
+  PackageCheck,
+  RefreshCw,
+  Search,
+  Sparkles,
+  Tag,
   Trash2,
   UploadCloud,
-  Sparkles,
-  CheckCircle2,
-  AlertCircle,
-  RefreshCw,
-  Image as ImageIcon,
-  Scissors,
-  Layers,
-  Tag,
+  Warehouse,
 } from 'lucide-react'
-import { Button, Input } from '@repo/ui'
-import { createBrowserClient } from '@repo/supabase/browser'
+import { Button } from '@repo/ui'
 import {
-  getCategories,
-  createProductWithVariantsAndMedia,
+  computeGrossMarginPercent,
+  formatINR,
+  normalizeProductSlug,
   partitionCategoryTree,
+  validateStorefrontPricingBounds,
+  validateStorefrontPublishReadiness,
   type Category,
+  type CompleteInventoryProduct,
+  type Supplier,
 } from '@repo/supabase/utils'
-import { SizeMatrixInput, type SizeVariantItem } from '@/components/SizeMatrixInput'
 import { CategorySubcategorySelector } from '@/components/CategorySubcategorySelector'
 import { triggerStorefrontRevalidation } from '@/lib/revalidate'
 
-// Apparel-Specific Zod Validation Schema
-const variantSchema = z.object({
-  size: z.string().min(1, 'Size is required'),
-  sku: z.string().min(2, 'SKU is required'),
-  stock: z.number().int().min(0, 'Stock cannot be negative'),
-  price_override: z.number().optional().nullable(),
-})
+interface EnrichedInboundProduct extends CompleteInventoryProduct {
+  supplier?: Supplier | null
+  slug?: string | null
+  latest_inbound?: {
+    inboundNumber: string
+    receivedAt: string
+    supplierInvoiceNo: string | null
+    shelfCoordinates: string[]
+  } | null
+}
 
-const apparelFormSchema = z.object({
-  title: z.string().min(2, 'Garment title is required (e.g. Heavyweight Boxy Hoodie)'),
-  category_id: z.string().min(1, 'Category is mandatory'),
-  description: z.string().min(10, 'A provenance description of the garment is required'),
-  price: z.number().positive('Retail price must be greater than zero'),
-  compare_at_price: z.number().optional().nullable(),
-  is_try_on_eligible: z.boolean(),
-  material: z.string().min(2, 'Fabric & GSM specification required (e.g. 480 GSM French Terry)'),
-  edition: z.string().min(2, 'Drop / Edition tag required (e.g. Drop 01 // Strict 150 Pieces)'),
-  silhouette: z.string().optional(),
-  care_instructions: z.string().optional(),
-})
-
-type ApparelFormData = z.infer<typeof apparelFormSchema>
-
-export default function CreatorApparelProductStudio() {
+function ListInboundToStorefrontContent() {
   const router = useRouter()
+  const searchParams = useSearchParams()
+  const preselectedProductId = searchParams?.get('productId') || ''
+
+  const [candidates, setCandidates] = useState<EnrichedInboundProduct[]>([])
   const [categories, setCategories] = useState<Category[]>([])
-  const [isInitializing, setIsInitializing] = useState(true)
-  const [isSubmitting, setIsSubmitting] = useState(false)
-  const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null)
+  const [isLoading, setIsLoading] = useState(true)
 
-  // Size Matrix State
-  const [variants, setVariants] = useState<Array<{ size: string; sku: string; stock: number; price_override?: number | null }>>([
-    { size: 'XS', sku: 'HD-BOX-BLK-XS', stock: 10, price_override: null },
-    { size: 'S', sku: 'HD-BOX-BLK-S', stock: 25, price_override: null },
-    { size: 'M', sku: 'HD-BOX-BLK-M', stock: 45, price_override: null },
-    { size: 'L', sku: 'HD-BOX-BLK-L', stock: 25, price_override: null },
-    { size: 'XL', sku: 'HD-BOX-BLK-XL', stock: 10, price_override: null },
-  ])
+  // Selector Filters
+  const [queueFilter, setQueueFilter] = useState<'unlisted' | 'all'>('unlisted')
+  const [searchQuery, setSearchQuery] = useState('')
+  const [selectedId, setSelectedId] = useState<string>(preselectedProductId)
 
-  // Multi-Image Gallery State (up to 10 lookbook shots)
-  const MAX_GALLERY_IMAGES = 10
+  // Merchandising & Website Pricing State
+  const [title, setTitle] = useState('')
+  const [slug, setSlug] = useState('')
+  const [slugManuallyEdited, setSlugManuallyEdited] = useState(false)
+  const [categoryId, setCategoryId] = useState('')
+  const [sellingPrice, setSellingPrice] = useState('')
+  const [compareAtMrp, setCompareAtMrp] = useState('')
+  const [variantOverrides, setVariantOverrides] = useState<Record<string, string>>({})
+  const [confirmBelowCost, setConfirmBelowCost] = useState(false)
+  const [material, setMaterial] = useState('')
+  const [edition, setEdition] = useState('')
+  const [description, setDescription] = useState('')
+  const [isTryOnEligible, setIsTryOnEligible] = useState(true)
+
+  // Gallery (0..10 real photos)
   const [mediaGallery, setMediaGallery] = useState<
-    Array<{ id: string; url: string; alt_text?: string; is_primary: boolean }>
-  >([
-    {
-      id: 'media-init-1',
-      url: 'https://images.unsplash.com/photo-1556905055-8f358a7a47b2?auto=format&fit=crop&w=1200&q=85',
-      is_primary: true,
-    },
-    {
-      id: 'media-init-2',
-      url: '/images/prod3-front.jpg',
-      is_primary: false,
-    },
-  ])
-  const [manualImageUrlInput, setManualImageUrlInput] = useState('')
-  const [isUploadingImage, setIsUploadingImage] = useState(false)
+    Array<{ url: string; alt_text?: string; is_primary?: boolean }>
+  >([])
+  const [manualImageUrl, setManualImageUrl] = useState('')
+  const [isUploadingMedia, setIsUploadingMedia] = useState(false)
+  const fileInputRef = useRef<HTMLInputElement>(null)
 
-  const {
-    register,
-    handleSubmit,
-    setValue,
-    watch,
-    formState: { errors },
-  } = useForm<ApparelFormData>({
-    resolver: zodResolver(apparelFormSchema),
-    defaultValues: {
-      title: 'Heavyweight Boxy Hoodie',
-      category_id: '',
-      description:
-        'Custom-milled 480 GSM loopback organic French Terry. Engineered with an exaggerated dropped shoulder, double-layered architectural hood, and concealed side-seam pockets. Mineral washed for a vintage drape.',
-      price: 165,
-      is_try_on_eligible: true,
-      material: '480 GSM 100% Organic Cotton French Terry',
-      edition: 'Drop 01 // Limited 150 Pieces',
-      silhouette: 'Oversized Boxy Cut with Dropped Shoulders',
-      care_instructions: 'Machine wash cold inside out with like colors. Hang dry in shade.',
-    },
-  })
+  const [isSubmitting, setIsSubmitting] = useState(false)
+  const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(
+    null
+  )
 
-  const watchedTitle = watch('title')
-  const watchedPrice = watch('price')
-  const watchedCategoryId = watch('category_id')
+  const loadWorkspace = useCallback(async () => {
+    setIsLoading(true)
+    try {
+      const [invRes, catRes] = await Promise.all([
+        fetch('/api/admin/storefront-inventory?includeInbound=true', { cache: 'no-store' }).then(
+          (r) => r.json()
+        ),
+        fetch('/api/admin/categories', { cache: 'no-store' }).then((r) => r.json()),
+      ])
 
-  // Load Normalized Category & Subcategory Tree
+      const allProds: EnrichedInboundProduct[] = Array.isArray(invRes?.products)
+        ? invRes.products.filter((p: EnrichedInboundProduct) => !p.is_archived)
+        : []
+      const cats: Category[] = Array.isArray(catRes?.categories) ? catRes.categories : []
+
+      setCandidates(allProds)
+      setCategories(cats)
+
+      // Auto-select preselected ?productId=... or first unpublished inbound item
+      const target =
+        (preselectedProductId && allProds.find((p) => p.id === preselectedProductId)) ||
+        allProds.find((p) => (p as any).is_published === false) ||
+        null
+
+      if (target) {
+        if ((target as any).is_published !== false) {
+          setQueueFilter('all')
+        }
+        setSelectedId((prev) => prev || target.id)
+      }
+    } catch {
+      setFeedback({ type: 'error', message: 'Failed to load Inbound Desk candidates.' })
+    } finally {
+      setIsLoading(false)
+    }
+  }, [preselectedProductId])
+
   useEffect(() => {
-    async function loadTaxonomy() {
-      try {
-        let cats: Category[] = []
-        const res = await fetch('/api/admin/categories', { cache: 'no-store' })
-        if (res.ok) {
-          const json = await res.json()
-          if (json.success && Array.isArray(json.categories)) {
-            cats = json.categories
-          }
-        }
-        if (cats.length === 0) {
-          const supabase = createBrowserClient()
-          cats = await getCategories(supabase)
-        }
-        setCategories(cats)
-        const { parents } = partitionCategoryTree(cats)
-        const defaultId = parents[0]?.id || cats[0]?.id || ''
-        if (defaultId) {
-          setValue('category_id', defaultId)
-        }
-      } finally {
-        setIsInitializing(false)
+    loadWorkspace()
+  }, [loadWorkspace])
+
+  const selectedProduct = useMemo(
+    () => candidates.find((p) => p.id === selectedId) || null,
+    [candidates, selectedId]
+  )
+
+  // Hydrate merchandising fields whenever admin selects an Inbound Desk item
+  useEffect(() => {
+    if (!selectedProduct) return
+    const isUnpublished = (selectedProduct as any).is_published === false
+    const { parents } = partitionCategoryTree(categories)
+
+    setTitle(selectedProduct.title || '')
+    setSlug(
+      selectedProduct.slug || normalizeProductSlug(selectedProduct.title || selectedProduct.id)
+    )
+    setSlugManuallyEdited(!isUnpublished && Boolean(selectedProduct.slug))
+    setCategoryId(selectedProduct.category_id || parents[0]?.id || '')
+    setSellingPrice(
+      Number(selectedProduct.price) > 0 ? String(Number(selectedProduct.price)) : ''
+    )
+    setCompareAtMrp(
+      selectedProduct.compare_at_price ? String(Number(selectedProduct.compare_at_price)) : ''
+    )
+    const overrides: Record<string, string> = {}
+    for (const v of selectedProduct.variants) {
+      overrides[v.id] =
+        v.price_override !== null && v.price_override !== undefined
+          ? String(v.price_override)
+          : ''
+    }
+    setVariantOverrides(overrides)
+    setConfirmBelowCost(false)
+    setMaterial(selectedProduct.material || '')
+    setEdition(selectedProduct.edition || '')
+    setDescription(selectedProduct.description || '')
+    setIsTryOnEligible((selectedProduct as any).is_try_on_eligible !== false)
+
+    const existingMedia =
+      selectedProduct.media && selectedProduct.media.length > 0
+        ? selectedProduct.media.map((m) => ({
+            url: m.url,
+            alt_text: m.alt_text || selectedProduct.title,
+            is_primary: m.is_primary,
+          }))
+        : selectedProduct.image_url
+          ? [{ url: selectedProduct.image_url, alt_text: selectedProduct.title, is_primary: true }]
+          : []
+    setMediaGallery(existingMedia)
+    setFeedback(null)
+  }, [selectedProduct, categories])
+
+  // Auto-sync slug while product has never been published and slug was not manually overridden
+  const handleTitleChange = (nextTitle: string) => {
+    setTitle(nextTitle)
+    const isNeverPublished = !selectedProduct || (selectedProduct as any).is_published === false
+    if (isNeverPublished && !slugManuallyEdited) {
+      setSlug(normalizeProductSlug(nextTitle))
+    }
+  }
+
+  const filteredCandidates = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase()
+    return candidates.filter((p) => {
+      const isPublished = (p as any).is_published !== false
+      if (queueFilter === 'unlisted' && isPublished) return false
+      if (!q) return true
+      return (
+        p.title.toLowerCase().includes(q) ||
+        (p.supplier?.name && p.supplier.name.toLowerCase().includes(q)) ||
+        (p.supplier?.vendor_code && p.supplier.vendor_code.toLowerCase().includes(q)) ||
+        (p.latest_inbound?.inboundNumber &&
+          p.latest_inbound.inboundNumber.toLowerCase().includes(q)) ||
+        p.variants.some(
+          (v) =>
+            v.sku.toLowerCase().includes(q) ||
+            (v.vendor_sku && v.vendor_sku.toLowerCase().includes(q))
+        )
+      )
+    })
+  }, [candidates, queueFilter, searchQuery])
+
+  const unlistedCount = useMemo(
+    () => candidates.filter((p) => (p as any).is_published === false).length,
+    [candidates]
+  )
+
+  // Live Pricing, MRP & Below-Cost WAC Guardrails
+  const numericSellingPrice = parseFloat(sellingPrice) || 0
+  const numericCompareAtMrp = compareAtMrp.trim() ? parseFloat(compareAtMrp) : null
+  const vendorWac = Number((selectedProduct as any)?.cost_price) || 0
+
+  const pricingValidation = useMemo(() => {
+    if (!selectedProduct) {
+      return {
+        validMrp: true,
+        mrpError: null,
+        belowCost: false,
+        affectedSkus: [] as string[],
+        lowestMarginPercent: null as number | null,
       }
     }
-    loadTaxonomy()
-  }, [setValue])
+    return validateStorefrontPricingBounds({
+      price: numericSellingPrice,
+      compareAtPrice: numericCompareAtMrp,
+      costPrice: vendorWac,
+      variants: selectedProduct.variants.map((v) => ({
+        sku: v.sku,
+        size: v.size,
+        cost_price: Number(v.cost_price ?? vendorWac),
+        price_override: variantOverrides[v.id]?.trim()
+          ? parseFloat(variantOverrides[v.id]!)
+          : null,
+      })),
+    })
+  }, [selectedProduct, numericSellingPrice, numericCompareAtMrp, vendorWac, variantOverrides])
 
-  // Batch Multi-Image Upload Handler via unified server endpoint (supports 5-10+ images)
+  const baseMarginPercent = computeGrossMarginPercent(numericSellingPrice, vendorWac)
+
+  const publishReadiness = useMemo(
+    () =>
+      validateStorefrontPublishReadiness({
+        price: numericSellingPrice,
+        category_id: categoryId,
+        image_url: mediaGallery[0]?.url || null,
+        media: mediaGallery,
+        is_archived: false,
+      }),
+    [numericSellingPrice, categoryId, mediaGallery]
+  )
+
+  // Upload up to 10 studio photos
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = e.target.files
+    e.target.value = ''
     if (!files || files.length === 0) return
 
-    const remainingSlots = MAX_GALLERY_IMAGES - mediaGallery.length
-    if (remainingSlots <= 0) {
-      setFeedback({
-        type: 'error',
-        message: `Maximum ${MAX_GALLERY_IMAGES} gallery images allowed per garment.`,
-      })
-      e.target.value = ''
+    const remaining = 10 - mediaGallery.length
+    if (remaining <= 0) {
+      setFeedback({ type: 'error', message: 'Maximum 10 studio photos allowed per listing.' })
       return
     }
 
-    const filesToUpload = Array.from(files).slice(0, remainingSlots)
-
+    setIsUploadingMedia(true)
+    setFeedback(null)
     try {
-      setIsUploadingImage(true)
-      setFeedback(null)
-
-      const uploadedUrls: string[] = []
-      const errors: string[] = []
-
-      for (const file of filesToUpload) {
-        const formData = new FormData()
-        formData.append('file', file)
-        formData.append('folder', 'products')
-
-        const res = await fetch('/api/admin/upload', {
-          method: 'POST',
-          body: formData,
-        })
-        const data = await res.json().catch(() => ({}))
-
-        if (res.ok && data.success && data.publicUrl) {
-          uploadedUrls.push(data.publicUrl)
-        } else {
-          errors.push(`${file.name}: ${data.error || 'Upload failed'}`)
+      const batch = Array.from(files).slice(0, remaining)
+      const urls: string[] = []
+      for (const file of batch) {
+        const fd = new FormData()
+        fd.append('file', file)
+        fd.append('folder', 'products')
+        const res = await fetch('/api/admin/upload', { method: 'POST', body: fd })
+        const json = await res.json()
+        if (!res.ok || !json.success || !json.publicUrl) {
+          throw new Error(json.error || `Failed to upload ${file.name}`)
         }
+        urls.push(json.publicUrl)
       }
+      setMediaGallery((prev) => [
+        ...prev,
+        ...urls.map((url, idx) => ({
+          url,
+          alt_text: title || 'Storefront Garment',
+          is_primary: prev.length === 0 && idx === 0,
+        })),
+      ])
+    } catch (err: any) {
+      setFeedback({ type: 'error', message: err?.message || 'Image upload failed.' })
+    } finally {
+      setIsUploadingMedia(false)
+    }
+  }
 
-      if (uploadedUrls.length > 0) {
-        setMediaGallery((prev) => {
-          const next = [
-            ...prev,
-            ...uploadedUrls.map((url, idx) => ({
-              id: `media-${Date.now()}-${idx}`,
-              url,
-              is_primary: prev.length === 0 && idx === 0,
-            })),
-          ]
-          return next.slice(0, MAX_GALLERY_IMAGES)
-        })
-      }
+  const handleSubmitListing = async (publishLive: boolean) => {
+    if (!selectedProduct) {
+      setFeedback({ type: 'error', message: 'Select an Inbound Desk item first.' })
+      return
+    }
 
-      if (errors.length > 0) {
+    if (!pricingValidation.validMrp) {
+      setFeedback({
+        type: 'error',
+        message: pricingValidation.mrpError || 'Listing Price / MRP must be >= Selling Price.',
+      })
+      return
+    }
+
+    if (publishLive) {
+      if (!publishReadiness.ready) {
         setFeedback({
           type: 'error',
-          message: `Some uploads failed: ${errors.join(' | ')}`,
+          message: `Cannot publish live: ${publishReadiness.reasons.join(' ')}`,
         })
-      } else if (uploadedUrls.length > 0) {
-        setFeedback({
-          type: 'success',
-          message: `Uploaded ${uploadedUrls.length} image(s) to gallery.`,
-        })
-      }
-    } catch (err: any) {
-      setFeedback({ type: 'error', message: `Image upload failed: ${err?.message || 'Network error'}` })
-    } finally {
-      setIsUploadingImage(false)
-      e.target.value = ''
-    }
-  }
-
-  const handleAddImageUrl = () => {
-    const clean = manualImageUrlInput.trim()
-    if (!clean) return
-    if (mediaGallery.length >= MAX_GALLERY_IMAGES) {
-      setFeedback({
-        type: 'error',
-        message: `Maximum ${MAX_GALLERY_IMAGES} images allowed per garment.`,
-      })
-      return
-    }
-    setMediaGallery((prev) => [
-      ...prev,
-      {
-        id: `media-url-${Date.now()}`,
-        url: clean,
-        is_primary: prev.length === 0,
-      },
-    ])
-    setManualImageUrlInput('')
-  }
-
-  const handleSetPrimaryMedia = (id: string) => {
-    setMediaGallery((prev) => {
-      const target = prev.find((m) => m.id === id)
-      if (!target) return prev
-      const rest = prev.filter((m) => m.id !== id).map((m) => ({ ...m, is_primary: false }))
-      return [{ ...target, is_primary: true }, ...rest]
-    })
-  }
-
-  const handleMoveMedia = (index: number, direction: -1 | 1) => {
-    setMediaGallery((prev) => {
-      const nextIdx = index + direction
-      if (nextIdx < 0 || nextIdx >= prev.length) return prev
-      const copy = [...prev]
-      const temp = copy[index]!
-      copy[index] = copy[nextIdx]!
-      copy[nextIdx] = temp
-      return copy.map((m, i) => ({ ...m, is_primary: i === 0 }))
-    })
-  }
-
-  const handleRemoveMedia = (id: string) => {
-    setMediaGallery((prev) => {
-      const filtered = prev.filter((m) => m.id !== id)
-      return filtered.map((m, i) => ({
-        ...m,
-        is_primary: i === 0 ? true : m.is_primary && i === 0,
-      }))
-    })
-  }
-
-  // Submit Handler
-  const onSubmit = async (data: ApparelFormData) => {
-    if (variants.length === 0) {
-      setFeedback({ type: 'error', message: 'You must allocate stock to at least one size variant.' })
-      return
-    }
-    if (mediaGallery.length === 0) {
-      setFeedback({ type: 'error', message: 'Please add at least one product image.' })
-      return
-    }
-
-    try {
-      setIsSubmitting(true)
-      setFeedback(null)
-      const supabase = createBrowserClient()
-      const primaryItem = mediaGallery.find((m) => m.is_primary) || mediaGallery[0]!
-
-      const payload = {
-        title: data.title,
-        category_id: data.category_id,
-        description: data.description,
-        price: data.price,
-        compare_at_price: data.compare_at_price,
-        is_published: true,
-        inbound_status: 'published',
-        is_try_on_eligible: data.is_try_on_eligible,
-        material: data.material,
-        edition: data.edition,
-        image_url: primaryItem.url,
-        variants: variants,
-        media: mediaGallery.map((m, idx) => ({
-          url: m.url,
-          alt_text: m.alt_text || data.title,
-          is_primary: idx === 0 || m.id === primaryItem.id,
-          display_order: idx,
-        })),
-      }
-
-      const res = await createProductWithVariantsAndMedia(supabase, payload)
-
-      if (!res.success) {
-        setFeedback({ type: 'error', message: res.error || 'Failed to save product in database.' })
         return
       }
+      if (pricingValidation.belowCost && !confirmBelowCost) {
+        setFeedback({
+          type: 'error',
+          message: `Selling below Vendor Cost (WAC) on ${pricingValidation.affectedSkus.join(', ')}. Check the confirmation box before publishing.`,
+        })
+        return
+      }
+    }
+
+    setIsSubmitting(true)
+    setFeedback(null)
+
+    try {
+      const normalizedMedia = mediaGallery.map((m, idx) => ({
+        url: m.url,
+        alt_text: m.alt_text || title,
+        is_primary: idx === 0,
+        display_order: idx,
+      }))
+
+      const variantsPayload = selectedProduct.variants.map((v) => ({
+        id: v.id,
+        price_override: variantOverrides[v.id]?.trim()
+          ? parseFloat(variantOverrides[v.id]!)
+          : null,
+      }))
+
+      const res = await fetch(
+        `/api/admin/storefront-inventory/${selectedProduct.id}/merchandise`,
+        {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            title: title.trim() || selectedProduct.title,
+            slug: normalizeProductSlug(slug || title || selectedProduct.title),
+            category_id: categoryId || null,
+            price: Math.max(0, numericSellingPrice),
+            compare_at_price: numericCompareAtMrp,
+            confirmBelowCost,
+            is_published: publishLive,
+            is_try_on_eligible: isTryOnEligible,
+            material: material.trim(),
+            edition: edition.trim(),
+            description: description.trim(),
+            image_url: normalizedMedia[0]?.url || null,
+            media: normalizedMedia,
+            variants: variantsPayload,
+          }),
+        }
+      )
+      const json = await res.json()
+      if (!res.ok || !json.success) {
+        throw new Error(json.error || 'Failed to save Storefront listing')
+      }
+
+      await triggerStorefrontRevalidation({ tag: 'products', path: '/shop' })
 
       setFeedback({
         type: 'success',
-        message: 'Garment successfully published to catalog with all size variant units allocated!',
+        message: publishLive
+          ? `"${title || selectedProduct.title}" is now LIVE on Storefront at ${formatINR(numericSellingPrice)}!`
+          : `Saved draft pricing & media for "${title || selectedProduct.title}".`,
       })
-
-      // ISR revalidation to live Storefront
-      try {
-        await triggerStorefrontRevalidation({ tag: 'products', path: '/' })
-      } catch (e) {
-        // revalidation error non-blocking
-      }
 
       setTimeout(() => {
         router.push('/storefront-inventory')
-      }, 1500)
+      }, 1200)
     } catch (err: any) {
-      setFeedback({ type: 'error', message: err?.message || 'Submission error.' })
+      setFeedback({ type: 'error', message: err?.message || 'Submission failed.' })
     } finally {
       setIsSubmitting(false)
     }
   }
 
-  const totalBatchUnits = variants.reduce((sum, v) => sum + (Number(v.stock) || 0), 0)
-
   return (
-    <div className="max-w-5xl mx-auto space-y-10 pb-20">
-      {/* Top Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-6 border-b border-chrome-800">
+    <div className="max-w-6xl mx-auto space-y-6 pb-20 font-mono">
+      {/* Page Header */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-chrome-800 pb-4">
         <div>
           <Link
             href="/storefront-inventory"
-            className="inline-flex items-center gap-1.5 text-xs text-neutral-400 hover:text-white transition-colors mb-2"
+            className="inline-flex items-center gap-1.5 text-2xs text-zinc-400 hover:text-white mb-2"
           >
             <ArrowLeft className="w-3.5 h-3.5" /> Back to Storefront Inventory
           </Link>
-          <h1 className="text-2xl sm:text-3xl font-light text-white tracking-tight uppercase">
-            New Garment Specification
+          <h1 className="text-xl sm:text-2xl font-semibold text-white tracking-tight uppercase">
+            List Inbound Item to Storefront
           </h1>
-          <p className="text-xs text-neutral-400 mt-1">
-            Engineered exclusively for clothing creators. Define fabric, cut, and exact units per size.
+          <p className="text-2xs text-zinc-400 font-sans mt-0.5">
+            Select an existing garment batch received on the Inbound Desk, set the website price & MRP, attach photography, and publish live.
           </p>
         </div>
 
-        <div className="flex items-center gap-3">
-          <Link href="/storefront-inventory">
-            <Button variant="outline" size="sm" className="bg-chrome-850 hover:bg-chrome-800 text-foreground border-chrome-750 text-xs">
-              Cancel
-            </Button>
-          </Link>
+        <Link href="/inbound">
           <Button
-            onClick={handleSubmit(onSubmit)}
-            disabled={isSubmitting || isInitializing}
-            className="bg-[#166534] hover:bg-[#14532d] text-white font-semibold text-xs border-none flex items-center gap-2"
+            type="button"
+            variant="terminal"
+            size="sm"
+            className="h-8 px-3 text-2xs bg-chrome-900 border-chrome-800 text-zinc-300 hover:text-white rounded-none flex items-center gap-1.5"
           >
-            {isSubmitting ? (
-              <>
-                <RefreshCw className="w-3.5 h-3.5 animate-spin" /> Publishing Garment...
-              </>
-            ) : (
-              <>
-                <Sparkles className="w-3.5 h-3.5" /> Publish to Storefront
-              </>
-            )}
+            <PackageCheck className="w-3.5 h-3.5 text-emerald-400" />
+            <span>Need to log new vendor stock? Open Inbound Desk</span>
           </Button>
-        </div>
+        </Link>
       </div>
 
-      {/* Feedback Banner */}
       {feedback && (
         <div
-          className={`p-4 text-xs flex items-center gap-2.5 border ${
+          className={`p-3.5 border text-xs flex items-center gap-2.5 ${
             feedback.type === 'success'
-              ? 'bg-[#166534]/15 border-[#166534]/30 text-[#166534]'
-              : 'bg-rose-950/30 border-rose-800 text-rose-300'
+              ? 'bg-emerald-950/40 border-emerald-700 text-emerald-300'
+              : 'bg-rose-950/40 border-rose-700 text-rose-300'
           }`}
         >
           {feedback.type === 'success' ? (
@@ -404,384 +451,680 @@ export default function CreatorApparelProductStudio() {
         </div>
       )}
 
-      <form onSubmit={handleSubmit(onSubmit)} className="space-y-10">
-        {/* SECTION 1: Garment Fundamentals */}
-        <section className="bg-chrome-900 border border-chrome-800 p-6 sm:p-8 space-y-6">
-          <div className="flex items-center gap-2 pb-4 border-b border-chrome-800">
-            <Scissors className="w-4 h-4 text-[#166534]" />
-            <h2 className="text-xs uppercase tracking-wider font-semibold text-white">
-              Garment Identity & Classification
+      {/* SECTION 1: SELECT EXISTING ITEM FROM INBOUND DESK */}
+      <section className="bg-chrome-900 border border-chrome-800 p-5 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-chrome-800 pb-3">
+          <div>
+            <h2 className="text-xs uppercase tracking-wider font-semibold text-white flex items-center gap-2">
+              <PackageCheck className="w-4 h-4 text-emerald-400" />
+              <span>1. Select Item from Inbound Desk</span>
             </h2>
+            <p className="text-[11px] font-sans text-zinc-400 mt-0.5">
+              Warehouse stock, SKUs, supplier provenance, and cost basis come directly from Inbound Putaway.
+            </p>
           </div>
 
-          <div className="space-y-2">
-            <label className="text-xs uppercase text-neutral-300 font-medium block">
-              Garment Title <span className="text-[#166534]">*</span>
-            </label>
-            <Input
-              {...register('title')}
-              placeholder="e.g. Heavyweight Boxy Hoodie"
-              className="bg-chrome-950 border-chrome-750 text-white text-xs h-10"
-            />
-            {errors.title && <p className="text-[11px] text-rose-400">{errors.title.message}</p>}
+          <div className="flex items-center gap-1 bg-chrome-950 p-1 border border-chrome-800">
+            <button
+              type="button"
+              onClick={() => setQueueFilter('unlisted')}
+              className={`px-2.5 py-1 text-2xs transition-colors ${
+                queueFilter === 'unlisted'
+                  ? 'bg-emerald-800 text-white font-semibold'
+                  : 'text-zinc-400 hover:text-zinc-200'
+              }`}
+            >
+              Awaiting Listing ({unlistedCount})
+            </button>
+            <button
+              type="button"
+              onClick={() => setQueueFilter('all')}
+              className={`px-2.5 py-1 text-2xs transition-colors ${
+                queueFilter === 'all'
+                  ? 'bg-chrome-800 text-white font-semibold'
+                  : 'text-zinc-400 hover:text-zinc-200'
+              }`}
+            >
+              All Inbound Items ({candidates.length})
+            </button>
           </div>
+        </div>
 
-          <div className="space-y-2">
-            <CategorySubcategorySelector
-              categories={categories}
-              value={watchedCategoryId}
-              onChange={(effectiveId) =>
-                setValue('category_id', effectiveId, { shouldValidate: true, shouldDirty: true })
-              }
-              onCategoryCreated={(created) =>
-                setCategories((prev) =>
-                  prev.some((c) => c.id === created.id) ? prev : [...prev, created]
-                )
-              }
-            />
-            {errors.category_id && (
-              <p className="text-[11px] text-rose-400">{errors.category_id.message}</p>
-            )}
+        <div className="relative">
+          <Search className="w-3.5 h-3.5 text-zinc-500 absolute left-3 top-2.5" />
+          <input
+            type="text"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder="Search by Garment Style, SKU, Vendor SKU, Supplier Name/Code, or INB- Batch #..."
+            className="w-full h-9 bg-chrome-950 border border-chrome-800 pl-9 pr-3 text-xs text-white placeholder-zinc-500 focus:outline-none focus:border-emerald-500"
+          />
+        </div>
+
+        {isLoading ? (
+          <div className="py-10 text-center text-xs text-zinc-400 flex items-center justify-center gap-2">
+            <RefreshCw className="w-4 h-4 animate-spin text-emerald-400" />
+            <span>Loading Inbound Desk items...</span>
           </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-6">
-            <div className="space-y-2">
-              <label className="text-xs uppercase text-neutral-300 font-medium block">
-                Selling Price (INR) <span className="text-[#166534]">*</span>
-              </label>
-              <div className="relative">
-                <span className="absolute left-3 top-2.5 text-xs text-neutral-500 font-mono">₹</span>
-                <Input
-                  type="number"
-                  step="0.01"
-                  {...register('price', { valueAsNumber: true })}
-                  placeholder="12345.00"
-                  className="bg-chrome-950 border-chrome-750 text-white text-xs h-10 pl-7"
-                />
-              </div>
-              {errors.price && <p className="text-[11px] text-rose-400">{errors.price.message}</p>}
-              <span className="text-[10px] text-neutral-500 font-sans block">Active price shoppers pay</span>
+        ) : filteredCandidates.length === 0 ? (
+          <div className="py-10 px-4 text-center border border-dashed border-chrome-800 bg-chrome-950 space-y-3">
+            <p className="text-xs text-zinc-300">
+              {queueFilter === 'unlisted'
+                ? 'All received vendor items are already published — or no new vendor deliveries have been recorded yet.'
+                : 'No matching Inbound Desk items found.'}
+            </p>
+            <div className="flex items-center justify-center gap-2">
+              <Link href="/inbound">
+                <Button
+                  type="button"
+                  size="sm"
+                  className="h-8 px-3 bg-emerald-700 hover:bg-emerald-600 text-white text-2xs rounded-none"
+                >
+                  Record Stock in Inbound Desk &rarr;
+                </Button>
+              </Link>
+              {queueFilter === 'unlisted' && candidates.length > 0 && (
+                <Button
+                  type="button"
+                  variant="terminal"
+                  size="sm"
+                  onClick={() => setQueueFilter('all')}
+                  className="h-8 px-3 text-2xs rounded-none"
+                >
+                  View Already Live Items
+                </Button>
+              )}
             </div>
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5 max-h-64 overflow-y-auto pr-1">
+            {filteredCandidates.map((item) => {
+              const isSelected = item.id === selectedId
+              const isPublished = (item as any).is_published !== false
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => setSelectedId(item.id)}
+                  className={`text-left p-3 border transition-colors space-y-1.5 ${
+                    isSelected
+                      ? 'bg-emerald-950/35 border-emerald-500'
+                      : 'bg-chrome-950 border-chrome-800 hover:border-chrome-700'
+                  }`}
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <span className="font-semibold text-xs text-zinc-100 line-clamp-1">
+                      {item.title}
+                    </span>
+                    <span
+                      className={`px-1.5 py-0.5 text-[9px] uppercase border shrink-0 ${
+                        isPublished
+                          ? 'bg-emerald-950/60 text-emerald-300 border-emerald-800'
+                          : 'bg-amber-950/60 text-amber-300 border-amber-700'
+                      }`}
+                    >
+                      {isPublished ? 'Live' : 'Awaiting Listing'}
+                    </span>
+                  </div>
 
-            <div className="space-y-2">
-              <label className="text-xs uppercase text-neutral-300 font-medium block">
-                Listing Price / MRP (Compare-At)
-              </label>
-              <div className="relative">
-                <span className="absolute left-3 top-2.5 text-xs text-neutral-500 font-mono">₹</span>
-                <Input
-                  type="number"
-                  step="0.01"
-                  {...register('compare_at_price', { valueAsNumber: true })}
-                  placeholder="e.g. 15000"
-                  className="bg-chrome-950 border-chrome-750 text-white text-xs h-10 pl-7"
-                />
+                  <div className="text-[11px] text-zinc-400 flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                    {item.supplier && (
+                      <span className="text-zinc-300">
+                        {item.supplier.name} [{item.supplier.vendor_code}]
+                      </span>
+                    )}
+                    {item.latest_inbound && (
+                      <span className="text-emerald-400">{item.latest_inbound.inboundNumber}</span>
+                    )}
+                  </div>
+
+                  <div className="flex items-center justify-between text-[11px] pt-1 border-t border-chrome-850">
+                    <span className="text-zinc-400">
+                      {item.variants.length} SKUs &bull;{' '}
+                      <strong className="text-zinc-200">{item.stock} units</strong>
+                    </span>
+                    <span className="text-zinc-300">
+                      WAC: {formatINR(Number((item as any).cost_price) || 0)}
+                    </span>
+                  </div>
+                </button>
+              )
+            })}
+          </div>
+        )}
+
+        {/* Selected Inbound Item Read-Only Provenance Summary */}
+        {selectedProduct && (
+          <div className="p-3.5 bg-chrome-950 border border-emerald-800/60 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="flex flex-wrap items-center gap-3">
+                <span className="px-2 py-0.5 bg-emerald-950 border border-emerald-700 text-emerald-300 text-2xs font-bold">
+                  SELECTED INBOUND ITEM
+                </span>
+                {selectedProduct.supplier && (
+                  <span className="text-zinc-300 flex items-center gap-1 text-2xs">
+                    <Building2 className="w-3 h-3 text-zinc-400" />
+                    {selectedProduct.supplier.name} [{selectedProduct.supplier.vendor_code}]
+                  </span>
+                )}
+                {selectedProduct.latest_inbound && (
+                  <span className="text-zinc-400 text-2xs flex items-center gap-1">
+                    <Warehouse className="w-3 h-3 text-cyan-400" />
+                    {selectedProduct.latest_inbound.inboundNumber}
+                    {selectedProduct.latest_inbound.shelfCoordinates.length > 0 &&
+                      ` -> Bins: ${selectedProduct.latest_inbound.shelfCoordinates.join(', ')}`}
+                  </span>
+                )}
               </div>
-              <span className="text-[10px] text-neutral-500 font-sans block">
-                Crossed-out MRP shown with strikethrough when &gt; Selling Price
+              <span className="text-2xs text-zinc-400">
+                Warehouse Stock Locked:{' '}
+                <strong className="text-zinc-100">{selectedProduct.stock} units</strong>
               </span>
             </div>
 
-            <div className="space-y-2">
-              <label className="text-xs uppercase text-neutral-300 font-medium block">
-                Drop / Edition Tag <span className="text-[#166534]">*</span>
-              </label>
-              <Input
-                {...register('edition')}
-                placeholder="e.g. Drop 01 // Limited 150 Pieces"
-                className="bg-chrome-950 border-chrome-750 text-white text-xs h-10"
-              />
-              {errors.edition && (
-                <p className="text-[11px] text-rose-400">{errors.edition.message}</p>
-              )}
+            <div className="flex flex-wrap gap-1.5">
+              {selectedProduct.variants.map((v) => (
+                <span
+                  key={v.id}
+                  className="px-2 py-1 bg-chrome-900 border border-chrome-800 text-2xs text-zinc-300"
+                >
+                  <strong>{v.size}</strong> &middot; {v.sku} &middot;{' '}
+                  <span className="text-emerald-400">{v.stock} in bin</span> &middot; WAC{' '}
+                  {formatINR(Number(v.cost_price ?? vendorWac))}
+                </span>
+              ))}
             </div>
           </div>
+        )}
+      </section>
 
-          {/* Bolt 45-Min Doorstep Try-On Service Eligibility */}
-          <div className="flex items-center justify-between p-4 bg-chrome-950/80 border border-chrome-750 rounded">
-            <div className="flex items-center gap-3">
-              <div className="w-8 h-8 rounded-full bg-amber-500/10 border border-amber-500/30 flex items-center justify-center text-amber-500 font-bold text-sm">
-                ⚡
+      {selectedProduct && (
+        <>
+          {/* SECTION 2: WEBSITE PRICING, MRP & MARGIN GUARDRAILS */}
+          <section className="bg-chrome-900 border border-chrome-800 p-5 space-y-5">
+            <div className="flex items-center justify-between border-b border-chrome-800 pb-3">
+              <h2 className="text-xs uppercase tracking-wider font-semibold text-white flex items-center gap-2">
+                <IndianRupee className="w-4 h-4 text-emerald-400" />
+                <span>2. Website Pricing, Compare-At MRP & Margin Floor</span>
+              </h2>
+              <div className="text-2xs text-zinc-400">
+                Vendor Unit Cost (WAC):{' '}
+                <strong className="text-zinc-100">{formatINR(vendorWac)}</strong>
               </div>
-              <div>
-                <div className="flex items-center gap-2">
-                  <label htmlFor="is_try_on_eligible" className="text-xs font-semibold text-white uppercase cursor-pointer">
-                    Enable Bolt 45-Min Doorstep Try-On
-                  </label>
-                  <span className="text-[10px] uppercase font-mono px-1.5 py-0.5 bg-amber-500/20 text-amber-300 border border-amber-500/30 rounded">
-                    Bolt Concierge
-                  </span>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+              <div className="space-y-1.5">
+                <label className="text-2xs uppercase text-zinc-300 font-medium block">
+                  Website Selling Price (INR) <span className="text-emerald-400">*</span>
+                </label>
+                <div className="relative">
+                  <span className="absolute left-3 top-2.5 text-xs text-zinc-500">₹</span>
+                  <input
+                    type="number"
+                    min={0}
+                    step="0.01"
+                    value={sellingPrice}
+                    onChange={(e) => setSellingPrice(e.target.value)}
+                    placeholder="e.g. 4999"
+                    className="w-full h-10 bg-chrome-950 border border-chrome-750 pl-7 pr-3 text-xs text-white focus:outline-none focus:border-emerald-500"
+                  />
                 </div>
-                <p className="text-[11px] text-neutral-400 mt-0.5 font-sans">
-                  Allow shoppers in serviceable PIN codes to order up to 3 pieces for 45-minute at-home fitting before purchase settlement.
-                </p>
+                <span className="text-[11px] font-sans text-zinc-500 block">
+                  Exact live checkout price shown on customer Storefront.
+                </span>
               </div>
-            </div>
-            <input
-              id="is_try_on_eligible"
-              type="checkbox"
-              {...register('is_try_on_eligible')}
-              className="w-4 h-4 rounded border-chrome-700 bg-chrome-900 text-[#166534] focus:ring-[#166534] cursor-pointer"
-            />
-          </div>
 
-          <div className="space-y-2">
-            <label className="text-xs uppercase text-neutral-300 font-medium block">
-              Provenance & Design Narrative <span className="text-[#166534]">*</span>
-            </label>
-            <textarea
-              {...register('description')}
-              rows={3}
-              placeholder="Describe the silhouette drape, wash technique, and inspiration..."
-              className="w-full p-3 bg-chrome-950 border border-chrome-750 text-white text-xs focus:outline-none focus:border-[#166534]"
-            />
-            {errors.description && (
-              <p className="text-[11px] text-rose-400">{errors.description.message}</p>
-            )}
-          </div>
-        </section>
-
-        {/* SECTION 2: Fabric Lab & Technical Specifications */}
-        <section className="bg-chrome-900 border border-chrome-800 p-6 sm:p-8 space-y-6">
-          <div className="flex items-center gap-2 pb-4 border-b border-chrome-800">
-            <Tag className="w-4 h-4 text-[#166534]" />
-            <h2 className="text-xs uppercase tracking-wider font-semibold text-white">
-              Fabric Lab & Materiality
-            </h2>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-6">
-            <div className="space-y-2">
-              <label className="text-xs uppercase text-neutral-300 font-medium block">
-                Fabric Composition & GSM Weight <span className="text-[#166534]">*</span>
-              </label>
-              <Input
-                {...register('material')}
-                placeholder="e.g. 480 GSM 100% Organic Cotton French Terry"
-                className="bg-chrome-950 border-chrome-750 text-white text-xs h-10"
-              />
-              {errors.material && (
-                <p className="text-[11px] text-rose-400">{errors.material.message}</p>
-              )}
-            </div>
-
-            <div className="space-y-2">
-              <label className="text-xs uppercase text-neutral-300 font-medium block">
-                Cut & Silhouette Architecture
-              </label>
-              <Input
-                {...register('silhouette')}
-                placeholder="e.g. Oversized Boxy Cut with Dropped Shoulders"
-                className="bg-chrome-950 border-chrome-750 text-white text-xs h-10"
-              />
-            </div>
-          </div>
-
-          <div className="space-y-2">
-            <label className="text-xs uppercase text-neutral-300 font-medium block">
-              Care & Laundering Instructions
-            </label>
-            <Input
-              {...register('care_instructions')}
-              placeholder="e.g. Machine wash cold inside out, hang dry in shade"
-              className="bg-chrome-950 border-chrome-750 text-white text-xs h-10"
-            />
-          </div>
-        </section>
-
-        {/* SECTION 3: Industry-Standard Size Matrix & Unit Allocation */}
-        <section className="space-y-3">
-          <SizeMatrixInput
-            productTitle={watchedTitle || 'GARMENT'}
-            basePrice={watchedPrice || 100}
-            onChange={(updatedVariants) => setVariants(updatedVariants)}
-          />
-        </section>
-
-        {/* SECTION 4: Multi-Image Lookbook & Media Gallery (Up to 10 Images) */}
-        <section className="bg-chrome-900 border border-chrome-800 p-6 sm:p-8 space-y-6">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-chrome-800">
-            <div className="flex items-center gap-2">
-              <ImageIcon className="w-4 h-4 text-[#166534]" />
-              <div>
-                <h2 className="text-xs uppercase tracking-wider font-semibold text-white">
-                  Lookbook Imagery &amp; Multi-Image Gallery ({mediaGallery.length}/{MAX_GALLERY_IMAGES})
-                </h2>
-                <p className="text-[11px] text-neutral-400 mt-0.5">
-                  Image #1 is the Primary Front card cover; Image #2 is the hover cross-fade shot. Upload up to {MAX_GALLERY_IMAGES} PDP gallery angles.
-                </p>
+              <div className="space-y-1.5">
+                <label className="text-2xs uppercase text-zinc-300 font-medium block">
+                  Listing Price / MRP (Optional)
+                </label>
+                <div className="relative">
+                  <span className="absolute left-3 top-2.5 text-xs text-zinc-500">₹</span>
+                  <input
+                    type="number"
+                    min={0}
+                    step="0.01"
+                    value={compareAtMrp}
+                    onChange={(e) => setCompareAtMrp(e.target.value)}
+                    placeholder="Must be >= Selling Price"
+                    className={`w-full h-10 bg-chrome-950 border pl-7 pr-3 text-xs text-white focus:outline-none ${
+                      !pricingValidation.validMrp
+                        ? 'border-rose-500'
+                        : 'border-chrome-750 focus:border-emerald-500'
+                    }`}
+                  />
+                </div>
+                {!pricingValidation.validMrp ? (
+                  <span className="text-[11px] text-rose-400 block">
+                    {pricingValidation.mrpError}
+                  </span>
+                ) : (
+                  <span className="text-[11px] font-sans text-zinc-500 block">
+                    {numericCompareAtMrp && numericCompareAtMrp > numericSellingPrice && numericSellingPrice > 0
+                      ? `Struck through live (Save ${Math.round(
+                          ((numericCompareAtMrp - numericSellingPrice) / numericCompareAtMrp) * 100
+                        )}% OFF)`
+                      : 'Optional crossed-out MRP (>= Selling Price).'}
+                  </span>
+                )}
               </div>
-            </div>
 
-            <label
-              className={`inline-flex items-center gap-1.5 px-3 py-2 bg-[#166534] hover:bg-[#14532d] text-white text-xs font-semibold cursor-pointer transition-colors ${
-                mediaGallery.length >= MAX_GALLERY_IMAGES || isUploadingImage
-                  ? 'opacity-50 pointer-events-none'
-                  : ''
-              }`}
-            >
-              <UploadCloud className="w-3.5 h-3.5" />
-              <span>{isUploadingImage ? 'Uploading Batch...' : 'Upload Multiple Images'}</span>
-              <input
-                type="file"
-                multiple
-                accept="image/*"
-                onChange={handleFileUpload}
-                className="hidden"
-                disabled={isUploadingImage || mediaGallery.length >= MAX_GALLERY_IMAGES}
-              />
-            </label>
-          </div>
-
-          {/* Add Image URL Control */}
-          <div className="flex flex-col sm:flex-row gap-2">
-            <Input
-              type="text"
-              value={manualImageUrlInput}
-              onChange={(e) => setManualImageUrlInput(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') {
-                  e.preventDefault()
-                  handleAddImageUrl()
-                }
-              }}
-              placeholder="Paste image URL (https://... or /images/...) and click Add to Gallery"
-              className="flex-1 bg-chrome-950 border-chrome-750 text-foreground text-xs h-10"
-            />
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={handleAddImageUrl}
-              disabled={mediaGallery.length >= MAX_GALLERY_IMAGES || !manualImageUrlInput.trim()}
-              className="h-10 px-4 bg-chrome-850 hover:bg-chrome-800 border-chrome-750 text-xs text-white flex items-center gap-1.5 shrink-0"
-            >
-              <Plus className="w-3.5 h-3.5" /> Add URL
-            </Button>
-          </div>
-
-          {/* Multi-Image Grid */}
-          {mediaGallery.length > 0 ? (
-            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-3">
-              {mediaGallery.map((item, idx) => {
-                const isPrimary = idx === 0 || item.is_primary
-                const isSecondary = idx === 1
-                return (
-                  <div
-                    key={item.id}
-                    className={`relative aspect-[3/4] bg-chrome-950 border overflow-hidden group ${
-                      isPrimary ? 'border-emerald-500' : 'border-chrome-800'
+              <div className="p-3 bg-chrome-950 border border-chrome-800 flex flex-col justify-center space-y-1">
+                <span className="text-3xs uppercase text-zinc-500">Live Unit Margin Preview</span>
+                <div className="flex items-baseline justify-between">
+                  <span
+                    className={`text-sm font-bold ${
+                      pricingValidation.belowCost
+                        ? 'text-rose-400'
+                        : baseMarginPercent !== null && baseMarginPercent >= 35
+                          ? 'text-emerald-400'
+                          : 'text-amber-300'
                     }`}
                   >
-                    <Image
-                      src={item.url}
-                      alt={`Lookbook view ${idx + 1}`}
-                      fill
-                      unoptimized
-                      className="object-cover"
-                      sizes="220px"
-                    />
+                    {numericSellingPrice > 0
+                      ? `${formatINR(numericSellingPrice - vendorWac)} / unit`
+                      : 'Enter Selling Price'}
+                  </span>
+                  <span className="text-xs font-semibold text-zinc-300">
+                    {baseMarginPercent !== null ? `${baseMarginPercent}%` : '—'}
+                  </span>
+                </div>
+              </div>
+            </div>
 
-                    <span
-                      className={`absolute top-1.5 left-1.5 text-[9px] uppercase font-bold px-1.5 py-0.5 ${
-                        isPrimary
-                          ? 'bg-emerald-600 text-white'
-                          : isSecondary
-                            ? 'bg-zinc-900/90 text-amber-300 border border-amber-500/40'
-                            : 'bg-black/80 text-neutral-300 border border-neutral-700'
+            {/* Per-Size Website Price Overrides */}
+            {selectedProduct.variants.length > 0 && (
+              <div className="space-y-2">
+                <span className="text-3xs uppercase text-zinc-400 block">
+                  Optional Per-Size Website Price Overrides (Leave blank to inherit {formatINR(numericSellingPrice)})
+                </span>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                  {selectedProduct.variants.map((v) => {
+                    const vCost = Number(v.cost_price ?? vendorWac)
+                    const effPrice = variantOverrides[v.id]?.trim()
+                      ? parseFloat(variantOverrides[v.id]!)
+                      : numericSellingPrice
+                    const isVariantBelowCost = vCost > 0 && effPrice > 0 && effPrice < vCost
+
+                    return (
+                      <div
+                        key={v.id}
+                        className={`p-2 bg-chrome-950 border flex items-center justify-between gap-2 ${
+                          isVariantBelowCost ? 'border-rose-600/80' : 'border-chrome-800'
+                        }`}
+                      >
+                        <div className="min-w-0">
+                          <div className="text-xs text-zinc-100 font-semibold">
+                            Size {v.size}{' '}
+                            <span className="text-3xs text-zinc-500 font-normal">({v.sku})</span>
+                          </div>
+                          <div className="text-[10px] text-zinc-500">
+                            WAC: {formatINR(vCost)} &bull; Stock: {v.stock}
+                          </div>
+                        </div>
+                        <input
+                          type="number"
+                          min={0}
+                          step="0.01"
+                          placeholder={sellingPrice || 'Base'}
+                          value={variantOverrides[v.id] ?? ''}
+                          onChange={(e) =>
+                            setVariantOverrides((prev) => ({
+                              ...prev,
+                              [v.id]: e.target.value,
+                            }))
+                          }
+                          className="w-24 h-8 bg-chrome-900 border border-chrome-800 px-2 text-xs text-right text-white"
+                        />
+                      </div>
+                    )
+                  })}
+                </div>
+              </div>
+            )}
+
+            {/* Explicit Below-Cost Confirmation Checkbox */}
+            {pricingValidation.belowCost && (
+              <label className="flex items-start gap-3 p-3.5 bg-rose-950/30 border border-rose-700/80 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={confirmBelowCost}
+                  onChange={(e) => setConfirmBelowCost(e.target.checked)}
+                  className="w-4 h-4 mt-0.5 accent-rose-600 shrink-0"
+                />
+                <div className="space-y-1 text-xs">
+                  <div className="font-semibold text-rose-300 flex items-center gap-1.5">
+                    <AlertTriangle className="w-3.5 h-3.5" />
+                    <span>
+                      Pricing Below Vendor Cost (WAC) on: {pricingValidation.affectedSkus.join(', ')}
+                    </span>
+                  </div>
+                  <p className="text-[11px] font-sans text-rose-200/80">
+                    Lowest gross margin is {pricingValidation.lowestMarginPercent ?? 0}%. Check this box to explicitly confirm selling below cost before publishing live.
+                  </p>
+                </div>
+              </label>
+            )}
+          </section>
+
+          {/* SECTION 3: STOREFRONT TAXONOMY, SLUG, EDITORIAL COPY & STUDIO PHOTOGRAPHY */}
+          <section className="bg-chrome-900 border border-chrome-800 p-5 space-y-5">
+            <div className="flex items-center justify-between border-b border-chrome-800 pb-3">
+              <h2 className="text-xs uppercase tracking-wider font-semibold text-white flex items-center gap-2">
+                <Tag className="w-4 h-4 text-emerald-400" />
+                <span>3. Category, Clean PDP Slug, Editorial Copy & Studio Photos</span>
+              </h2>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div className="space-y-1.5">
+                <label className="text-2xs uppercase text-zinc-300 font-medium block">
+                  Website Display Title <span className="text-emerald-400">*</span>
+                </label>
+                <input
+                  type="text"
+                  value={title}
+                  onChange={(e) => handleTitleChange(e.target.value)}
+                  className="w-full h-10 bg-chrome-950 border border-chrome-750 px-3 text-xs text-white focus:outline-none focus:border-emerald-500"
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="text-2xs uppercase text-zinc-300 font-medium flex items-center gap-1.5">
+                  <Globe className="w-3 h-3 text-emerald-400" />
+                  <span>Clean PDP URL Slug</span>
+                </label>
+                <div className="flex items-center bg-chrome-950 border border-chrome-750 h-10 px-3">
+                  <span className="text-2xs text-zinc-500 shrink-0 mr-1">/product/</span>
+                  <input
+                    type="text"
+                    value={slug}
+                    onChange={(e) => {
+                      setSlugManuallyEdited(true)
+                      setSlug(normalizeProductSlug(e.target.value))
+                    }}
+                    placeholder="ivory-silk-structured-kurta"
+                    className="w-full bg-transparent text-xs text-emerald-300 focus:outline-none"
+                  />
+                </div>
+              </div>
+            </div>
+
+            <div>
+              <CategorySubcategorySelector
+                categories={categories}
+                value={categoryId}
+                onChange={(effectiveId) => setCategoryId(effectiveId)}
+                onCategoryCreated={(created) =>
+                  setCategories((prev) =>
+                    prev.some((c) => c.id === created.id) ? prev : [...prev, created]
+                  )
+                }
+              />
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div className="space-y-1.5">
+                <label className="text-2xs uppercase text-zinc-300 font-medium block">
+                  Fabric & Material Specification
+                </label>
+                <input
+                  type="text"
+                  value={material}
+                  onChange={(e) => setMaterial(e.target.value)}
+                  placeholder="e.g. 100% Mulberry Silk / 480 GSM Terry"
+                  className="w-full h-10 bg-chrome-950 border border-chrome-750 px-3 text-xs text-white focus:outline-none focus:border-emerald-500"
+                />
+              </div>
+              <div className="space-y-1.5">
+                <label className="text-2xs uppercase text-zinc-300 font-medium block">
+                  Drop / Edition Tag
+                </label>
+                <input
+                  type="text"
+                  value={edition}
+                  onChange={(e) => setEdition(e.target.value)}
+                  placeholder="e.g. Festive Atelier Drop 02"
+                  className="w-full h-10 bg-chrome-950 border border-chrome-750 px-3 text-xs text-white focus:outline-none focus:border-emerald-500"
+                />
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="text-2xs uppercase text-zinc-300 font-medium block">
+                Customer-Facing Description
+              </label>
+              <textarea
+                rows={3}
+                value={description}
+                onChange={(e) => setDescription(e.target.value)}
+                placeholder="Describe cut, drape, artisan craft, and care instructions for customers..."
+                className="w-full bg-chrome-950 border border-chrome-750 p-3 text-xs text-white focus:outline-none focus:border-emerald-500"
+              />
+            </div>
+
+            <label className="flex items-center justify-between p-3 bg-chrome-950 border border-chrome-800 cursor-pointer">
+              <div>
+                <div className="text-xs font-semibold text-zinc-100">
+                  Enable Bolt 45-Min Doorstep Try-On Eligibility
+                </div>
+                <div className="text-[11px] font-sans text-zinc-400">
+                  Allow customers in serviceable Bolt zones to try before buying.
+                </div>
+              </div>
+              <input
+                type="checkbox"
+                checked={isTryOnEligible}
+                onChange={(e) => setIsTryOnEligible(e.target.checked)}
+                className="w-4 h-4 accent-emerald-600"
+              />
+            </label>
+
+            {/* Multi-Image Studio Uploader */}
+            <div className="space-y-3 pt-2 border-t border-chrome-800">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <span className="text-2xs uppercase text-zinc-200 font-semibold flex items-center gap-1.5">
+                    <ImageIcon className="w-3.5 h-3.5 text-emerald-400" />
+                    <span>Studio Image Gallery ({mediaGallery.length}/10) *</span>
+                  </span>
+                  <span className="text-[11px] font-sans text-zinc-500">
+                    Image #1 is used as the primary Storefront catalog cover.
+                  </span>
+                </div>
+
+                <div>
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    multiple
+                    accept="image/*"
+                    onChange={handleFileUpload}
+                    className="hidden"
+                  />
+                  <Button
+                    type="button"
+                    size="sm"
+                    isLoading={isUploadingMedia}
+                    disabled={mediaGallery.length >= 10}
+                    onClick={() => fileInputRef.current?.click()}
+                    className="h-8 px-3 bg-emerald-700 hover:bg-emerald-600 text-white text-2xs rounded-none flex items-center gap-1.5"
+                  >
+                    <UploadCloud className="w-3.5 h-3.5" />
+                    <span>Upload Photos (Up to 10)</span>
+                  </Button>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2">
+                <input
+                  type="url"
+                  value={manualImageUrl}
+                  onChange={(e) => setManualImageUrl(e.target.value)}
+                  placeholder="Or paste CDN / image URL..."
+                  className="flex-1 h-9 bg-chrome-950 border border-chrome-800 px-3 text-xs text-white placeholder-zinc-500"
+                />
+                <Button
+                  type="button"
+                  variant="terminal"
+                  size="sm"
+                  disabled={!manualImageUrl.trim() || mediaGallery.length >= 10}
+                  onClick={() => {
+                    const url = manualImageUrl.trim()
+                    if (!url) return
+                    setMediaGallery((prev) => [
+                      ...prev,
+                      { url, alt_text: title, is_primary: prev.length === 0 },
+                    ])
+                    setManualImageUrl('')
+                  }}
+                  className="h-9 px-3 text-2xs rounded-none"
+                >
+                  Add Image URL
+                </Button>
+              </div>
+
+              {mediaGallery.length === 0 ? (
+                <div className="py-8 text-center border border-dashed border-chrome-800 text-xs text-zinc-500">
+                  No studio images attached yet. Upload at least 1 photo to enable Storefront publishing.
+                </div>
+              ) : (
+                <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-5 gap-3">
+                  {mediaGallery.map((m, idx) => (
+                    <div
+                      key={`${m.url}-${idx}`}
+                      className={`bg-chrome-950 border p-1.5 space-y-1.5 ${
+                        idx === 0 ? 'border-emerald-500' : 'border-chrome-800'
                       }`}
                     >
-                      {isPrimary ? '01 · Primary' : isSecondary ? '02 · Hover' : `0${idx + 1}`}
-                    </span>
-
-                    <div className="absolute inset-0 bg-black/75 opacity-0 group-hover:opacity-100 transition-opacity flex flex-col justify-between p-2">
-                      <div className="flex justify-end">
-                        <button
-                          type="button"
-                          onClick={() => handleRemoveMedia(item.id)}
-                          className="p-1 bg-rose-950/90 border border-rose-700 text-rose-300 hover:text-white"
-                          title="Remove image"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-
-                      <div className="space-y-1.5">
-                        {!isPrimary && (
-                          <button
-                            type="button"
-                            onClick={() => handleSetPrimaryMedia(item.id)}
-                            className="w-full py-1 bg-white text-black text-[10px] font-bold uppercase hover:bg-neutral-200"
-                          >
-                            Set Primary
-                          </button>
+                      <div className="aspect-[4/5] relative bg-black overflow-hidden">
+                        <Image
+                          src={m.url}
+                          alt={m.alt_text || 'Studio asset'}
+                          fill
+                          unoptimized
+                          className="object-cover"
+                        />
+                        {idx === 0 && (
+                          <span className="absolute top-1 left-1 px-1.5 py-0.5 text-[9px] bg-emerald-700 text-white font-bold">
+                            COVER
+                          </span>
                         )}
-                        <div className="grid grid-cols-2 gap-1">
+                      </div>
+                      <div className="flex items-center justify-between">
+                        <div className="flex items-center gap-0.5">
                           <button
                             type="button"
                             disabled={idx === 0}
-                            onClick={() => handleMoveMedia(idx, -1)}
-                            className="py-1 bg-chrome-900 border border-chrome-700 text-neutral-200 disabled:opacity-30 flex items-center justify-center"
-                            title="Move earlier"
+                            onClick={() =>
+                              setMediaGallery((prev) => {
+                                const copy = [...prev]
+                                const tmp = copy[idx]!
+                                copy[idx] = copy[idx - 1]!
+                                copy[idx - 1] = tmp
+                                return copy
+                              })
+                            }
+                            className="p-1 text-zinc-400 hover:text-white disabled:opacity-30"
                           >
-                            <ArrowLeft className="w-3 h-3" />
+                            <ArrowUp className="w-3 h-3" />
                           </button>
                           <button
                             type="button"
                             disabled={idx === mediaGallery.length - 1}
-                            onClick={() => handleMoveMedia(idx, 1)}
-                            className="py-1 bg-chrome-900 border border-chrome-700 text-neutral-200 disabled:opacity-30 flex items-center justify-center"
-                            title="Move later"
+                            onClick={() =>
+                              setMediaGallery((prev) => {
+                                const copy = [...prev]
+                                const tmp = copy[idx]!
+                                copy[idx] = copy[idx + 1]!
+                                copy[idx + 1] = tmp
+                                return copy
+                              })
+                            }
+                            className="p-1 text-zinc-400 hover:text-white disabled:opacity-30"
                           >
-                            <ArrowRight className="w-3 h-3" />
+                            <ArrowDown className="w-3 h-3" />
                           </button>
                         </div>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setMediaGallery((prev) => prev.filter((_, i) => i !== idx))
+                          }
+                          className="p-1 text-zinc-500 hover:text-rose-400"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                        </button>
                       </div>
                     </div>
-                  </div>
-                )
-              })}
-            </div>
-          ) : (
-            <div className="py-10 border border-dashed border-chrome-750 text-center text-xs text-neutral-400">
-              No images added yet. Upload files or paste image URLs above.
-            </div>
-          )}
-        </section>
-
-        {/* Bottom Actions Bar */}
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-5 bg-slate-50 dark:bg-chrome-850 border border-slate-200 dark:border-chrome-750 rounded-sm">
-          <div className="text-xs text-muted-foreground">
-            Total Batch Allocation:{' '}
-            <span className="font-bold text-foreground text-sm">
-              {totalBatchUnits} Units Across {variants.length} Sizes
-            </span>
-          </div>
-
-          <div className="flex items-center gap-3">
-            <Link href="/storefront-inventory">
-              <Button variant="outline" size="sm" className="bg-white dark:bg-chrome-850 border-slate-200 dark:border-chrome-750 text-xs text-foreground">
-                Cancel
-              </Button>
-            </Link>
-            <Button
-              type="submit"
-              disabled={isSubmitting || isInitializing}
-              className="bg-[#166534] hover:bg-[#14532d] text-white font-semibold text-xs border-none flex items-center gap-2"
-            >
-              {isSubmitting ? (
-                <>
-                  <RefreshCw className="w-3.5 h-3.5 animate-spin" /> Publishing...
-                </>
-              ) : (
-                <>
-                  <Sparkles className="w-3.5 h-3.5" /> Publish Garment
-                </>
+                  ))}
+                </div>
               )}
-            </Button>
+            </div>
+          </section>
+
+          {/* BOTTOM ACTION STRIP */}
+          <div className="bg-chrome-900 border border-chrome-800 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div className="text-xs text-zinc-400">
+              {publishReadiness.ready ? (
+                <span className="text-emerald-400 flex items-center gap-1.5">
+                  <CheckCircle2 className="w-4 h-4" />
+                  Ready to publish live to Storefront ({formatINR(numericSellingPrice)})
+                </span>
+              ) : (
+                <span className="text-amber-300 flex items-center gap-1.5">
+                  <Layers className="w-4 h-4" />
+                  Checklist before publish: {publishReadiness.reasons.join(' ')}
+                </span>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2.5">
+              <Button
+                type="button"
+                variant="terminal"
+                size="sm"
+                isLoading={isSubmitting}
+                disabled={!pricingValidation.validMrp}
+                onClick={() => handleSubmitListing(false)}
+                className="h-9 px-4 text-2xs rounded-none"
+              >
+                Save Draft Price & Media
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                isLoading={isSubmitting}
+                disabled={
+                  !publishReadiness.ready ||
+                  !pricingValidation.validMrp ||
+                  (pricingValidation.belowCost && !confirmBelowCost)
+                }
+                onClick={() => handleSubmitListing(true)}
+                className="h-9 px-5 bg-emerald-700 hover:bg-emerald-600 text-white font-semibold text-2xs uppercase tracking-wider rounded-none flex items-center gap-1.5 disabled:opacity-40"
+              >
+                <Sparkles className="w-3.5 h-3.5" />
+                <span>Publish Live to Storefront</span>
+              </Button>
+            </div>
           </div>
-        </div>
-      </form>
+        </>
+      )}
     </div>
+  )
+}
+
+export default function ListInboundToStorefrontPage() {
+  return (
+    <Suspense
+      fallback={
+        <div className="py-16 text-center text-xs font-mono text-zinc-400">
+          Loading Inbound Storefront Listing Builder...
+        </div>
+      }
+    >
+      <ListInboundToStorefrontContent />
+    </Suspense>
   )
 }

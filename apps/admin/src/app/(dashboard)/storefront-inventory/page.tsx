@@ -70,7 +70,7 @@ export default async function StorefrontInventoryPage() {
               size="sm"
               className="h-7 px-3 text-2xs bg-zinc-100 hover:bg-white text-zinc-950 font-semibold rounded-none flex items-center gap-1.5"
             >
-              <Plus className="w-3.5 h-3.5" /> Add Manual Garment
+              <Plus className="w-3.5 h-3.5" /> List Inbound Item
             </Button>
           </Link>
         </div>

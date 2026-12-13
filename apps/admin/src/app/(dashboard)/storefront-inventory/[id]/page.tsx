@@ -30,6 +30,8 @@ import {
   generateStandardBarcode,
   generateBarcodeDataUrl,
   computeGrossMarginPercent,
+  normalizeProductSlug,
+  validateStorefrontPricingBounds,
   validateStorefrontPublishReadiness,
   formatINR,
   type Product,
@@ -62,6 +64,9 @@ export default function GarmentEditStudioPage() {
   const [edition, setEdition] = useState('')
   const [primaryImageUrl, setPrimaryImageUrl] = useState('')
   const [isPublished, setIsPublished] = useState(true)
+  const [slug, setSlug] = useState('')
+  const [slugManuallyEdited, setSlugManuallyEdited] = useState(false)
+  const [confirmBelowCost, setConfirmBelowCost] = useState(false)
   const [costPrice, setCostPrice] = useState(0)
   const [supplier, setSupplier] = useState<Supplier | null>(null)
 
@@ -90,6 +95,8 @@ export default function GarmentEditStudioPage() {
           const { parents } = partitionCategoryTree(cats)
           const p = dossier.product as Product & { supplier?: Supplier | null }
           setTitle(p.title)
+          setSlug((p as any).slug || normalizeProductSlug(p.title))
+          setSlugManuallyEdited(Boolean((p as any).slug && (p as any).is_published !== false))
           setCategoryId(p.category_id || (parents[0]?.id ?? cats[0]?.id ?? ''))
           setDescription(p.description || '')
           setPrice(Number(p.price) || 0)
@@ -204,22 +211,47 @@ export default function GarmentEditStudioPage() {
     try {
       const readiness = validateStorefrontPublishReadiness({
         price,
+        category_id: categoryId,
         image_url: primaryImageUrl || mediaList[0]?.url,
         media: mediaList,
         is_archived: false,
       })
 
+      const pricingBounds = validateStorefrontPricingBounds({
+        price,
+        compareAtPrice: compareAtPrice === '' ? null : Number(compareAtPrice),
+        costPrice,
+        variants: variants.map((v) => ({
+          sku: v.sku,
+          size: v.size,
+          cost_price: Number((v as any).cost_price ?? costPrice),
+          price_override: v.price_override,
+        })),
+      })
+
+      if (!pricingBounds.validMrp) {
+        throw new Error(pricingBounds.mrpError || 'Listing Price / MRP must be >= Selling Price')
+      }
+
       if (nextPublishState && !readiness.ready) {
         throw new Error(`Cannot publish to Storefront: ${readiness.reasons.join(' ')}`)
       }
 
+      if (nextPublishState && pricingBounds.belowCost && !confirmBelowCost) {
+        throw new Error(
+          `Pricing below Vendor Cost (WAC) on: ${pricingBounds.affectedSkus.join(', ')}. Confirm below-cost publish first.`
+        )
+      }
+
       const payload = {
         title,
+        slug: normalizeProductSlug(slug || title),
         category_id: categoryId,
         description,
         price,
         compare_at_price: compareAtPrice === '' ? null : Number(compareAtPrice),
         is_published: nextPublishState,
+        confirmBelowCost,
         is_try_on_eligible: isTryOnEligible,
         material,
         edition,
@@ -312,9 +344,21 @@ export default function GarmentEditStudioPage() {
   const grossMargin = computeGrossMarginPercent(price, costPrice)
   const publishReadiness = validateStorefrontPublishReadiness({
     price,
+    category_id: categoryId,
     image_url: primaryImageUrl || mediaList[0]?.url,
     media: mediaList,
     is_archived: false,
+  })
+  const pricingBounds = validateStorefrontPricingBounds({
+    price,
+    compareAtPrice: compareAtPrice === '' ? null : Number(compareAtPrice),
+    costPrice,
+    variants: variants.map((v) => ({
+      sku: v.sku,
+      size: v.size,
+      cost_price: Number((v as any).cost_price ?? costPrice),
+      price_override: v.price_override,
+    })),
   })
 
   if (isLoading) {
@@ -461,16 +505,51 @@ export default function GarmentEditStudioPage() {
             </div>
 
             <div className="space-y-4">
-              <div>
-                <label className="block text-[10px] uppercase text-neutral-400 mb-1">Garment Title</label>
-                <input
-                  type="text"
-                  value={title}
-                  onChange={(e) => setTitle(e.target.value)}
-                  className="w-full bg-chrome-950 border border-chrome-750 px-3.5 py-2 text-xs text-white focus:border-amber-400 focus:outline-none"
-                  required
-                />
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-[10px] uppercase text-neutral-400 mb-1">Garment Title</label>
+                  <input
+                    type="text"
+                    value={title}
+                    onChange={(e) => {
+                      const next = e.target.value
+                      setTitle(next)
+                      if (!isPublished && !slugManuallyEdited) {
+                        setSlug(normalizeProductSlug(next))
+                      }
+                    }}
+                    className="w-full bg-chrome-950 border border-chrome-750 px-3.5 py-2 text-xs text-white focus:border-amber-400 focus:outline-none"
+                    required
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10px] uppercase text-neutral-400 mb-1">Clean PDP URL Slug</label>
+                  <input
+                    type="text"
+                    value={slug}
+                    onChange={(e) => {
+                      setSlugManuallyEdited(true)
+                      setSlug(normalizeProductSlug(e.target.value))
+                    }}
+                    placeholder="ivory-silk-structured-kurta"
+                    className="w-full bg-chrome-950 border border-chrome-750 px-3.5 py-2 text-xs text-emerald-300 focus:border-amber-400 focus:outline-none"
+                  />
+                </div>
               </div>
+
+              {pricingBounds.belowCost && (
+                <label className="flex items-start gap-2.5 p-3 bg-rose-950/30 border border-rose-700/80 text-xs cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={confirmBelowCost}
+                    onChange={(e) => setConfirmBelowCost(e.target.checked)}
+                    className="w-4 h-4 mt-0.5 accent-rose-600 shrink-0"
+                  />
+                  <span className="text-rose-300">
+                    Below Vendor Cost (WAC) on: {pricingBounds.affectedSkus.join(', ')}. Confirm below-cost publish.
+                  </span>
+                </label>
+              )}
 
               <div>
                 <CategorySubcategorySelector

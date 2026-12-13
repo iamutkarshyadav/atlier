@@ -1268,6 +1268,7 @@ export interface Database {
       products: {
         Row: {
           id: string
+          slug?: string | null
           title: string
           description: string | null
           price: number
@@ -1294,6 +1295,7 @@ export interface Database {
         }
         Insert: {
           id?: string
+          slug?: string | null
           title: string
           description?: string | null
           price: number
@@ -1320,6 +1322,7 @@ export interface Database {
         }
         Update: {
           id?: string
+          slug?: string | null
           title?: string
           description?: string | null
           price?: number

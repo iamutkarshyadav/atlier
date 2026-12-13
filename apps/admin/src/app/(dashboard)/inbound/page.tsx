@@ -583,10 +583,10 @@ function InboundPageContent() {
           </div>
           {feedback.type === 'success' && (
             <Link
-              href="/storefront-inventory?tab=inbound"
+              href="/storefront-inventory/new"
               className="px-2.5 py-1 bg-emerald-700 hover:bg-emerald-600 text-white text-2xs font-semibold inline-flex items-center gap-1 shrink-0"
             >
-              <span>Add Images & Set Price</span>
+              <span>List on Storefront</span>
               <ArrowRight className="w-3 h-3" />
             </Link>
           )}
@@ -1093,10 +1093,14 @@ function InboundPageContent() {
                                     <Edit3 className="w-3 h-3" /> Edit Cost/SKU
                                   </button>
                                   <Link
-                                    href={`/storefront-inventory/${it.product_id}`}
+                                    href={
+                                      isLive
+                                        ? `/storefront-inventory/${it.product_id}`
+                                        : `/storefront-inventory/new?productId=${it.product_id}`
+                                    }
                                     className="px-2 py-1 text-3xs bg-emerald-950/60 hover:bg-emerald-900/60 border border-emerald-800/70 text-emerald-300 inline-flex items-center gap-1"
                                   >
-                                    <span>Merchandise</span>
+                                    <span>{isLive ? 'Edit Studio' : 'List on Website'}</span>
                                     <ExternalLink className="w-2.5 h-2.5" />
                                   </Link>
                                 </div>

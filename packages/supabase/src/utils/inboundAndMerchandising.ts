@@ -36,13 +36,27 @@ export interface PublishReadinessResult {
 }
 
 /**
+ * Normalizes a garment display title or manual slug into a clean URL-safe PDP slug.
+ */
+export function normalizeProductSlug(raw: string): string {
+  return String(raw || '')
+    .toLowerCase()
+    .trim()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 96)
+}
+
+/**
  * Validates that a garment meets all requirements before going live on the Storefront:
  * - Non-archived
+ * - Category / Subcategory assigned (`category_id`)
  * - Retail selling price strictly > 0
  * - At least one valid studio image URL (media gallery or cover image_url)
  */
 export function validateStorefrontPublishReadiness(product: {
   price?: number | null
+  category_id?: string | null
   image_url?: string | null
   is_archived?: boolean | null
   media?: Array<{ url?: string | null }> | null
@@ -50,6 +64,9 @@ export function validateStorefrontPublishReadiness(product: {
   const reasons: string[] = []
   if (product.is_archived) {
     reasons.push('Garment is currently archived.')
+  }
+  if (!product.category_id || !String(product.category_id).trim()) {
+    reasons.push('Assign a Category / Subcategory.')
   }
   const retailPrice = Number(product.price) || 0
   if (retailPrice <= 0) {
@@ -65,6 +82,81 @@ export function validateStorefrontPublishReadiness(product: {
   return {
     ready: reasons.length === 0,
     reasons,
+  }
+}
+
+export interface StorefrontPricingValidationResult {
+  validMrp: boolean
+  mrpError: string | null
+  belowCost: boolean
+  affectedSkus: string[]
+  lowestMarginPercent: number | null
+}
+
+/**
+ * Shared validation for Website Selling Price, MRP >= Selling Price constraint,
+ * and WAC below-cost guard across base price and per-size `price_override`s.
+ */
+export function validateStorefrontPricingBounds(input: {
+  price: number | null | undefined
+  compareAtPrice?: number | null
+  costPrice?: number | null
+  variants?: Array<{
+    sku?: string | null
+    size?: string | null
+    price_override?: number | null
+    cost_price?: number | null
+  }>
+}): StorefrontPricingValidationResult {
+  const basePrice = Number(input.price) || 0
+  const fallbackCost = Math.max(0, Number(input.costPrice) || 0)
+
+  const hasMrp =
+    input.compareAtPrice !== null &&
+    input.compareAtPrice !== undefined &&
+    Number.isFinite(Number(input.compareAtPrice))
+  const mrpValue = hasMrp ? Number(input.compareAtPrice) : null
+
+  const validMrp = mrpValue === null || mrpValue >= basePrice
+  const mrpError = validMrp
+    ? null
+    : `Listing Price / MRP (₹${mrpValue}) must be greater than or equal to Website Selling Price (₹${basePrice}).`
+
+  const affectedSkus: string[] = []
+  let lowestMargin: number | null = computeGrossMarginPercent(basePrice, fallbackCost)
+
+  if (fallbackCost > 0 && basePrice > 0 && basePrice < fallbackCost) {
+    affectedSkus.push('Base Price')
+  }
+
+  for (const v of input.variants || []) {
+    const vCost =
+      v.cost_price !== null && v.cost_price !== undefined
+        ? Math.max(0, Number(v.cost_price))
+        : fallbackCost
+    const effectivePrice =
+      v.price_override !== null &&
+      v.price_override !== undefined &&
+      Number.isFinite(Number(v.price_override))
+        ? Number(v.price_override)
+        : basePrice
+
+    if (vCost > 0 && effectivePrice > 0 && effectivePrice < vCost) {
+      affectedSkus.push(v.sku || v.size || 'Variant')
+    }
+
+    const m = computeGrossMarginPercent(effectivePrice, vCost)
+    if (m !== null && (lowestMargin === null || m < lowestMargin)) {
+      lowestMargin = m
+    }
+  }
+
+  return {
+    validMrp,
+    mrpError,
+    belowCost: affectedSkus.length > 0,
+    affectedSkus: Array.from(new Set(affectedSkus)),
+    lowestMarginPercent: lowestMargin,
   }
 }
 

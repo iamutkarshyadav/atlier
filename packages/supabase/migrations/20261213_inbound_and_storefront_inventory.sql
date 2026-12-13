@@ -20,11 +20,23 @@
 
 -- 1. EXTEND PRODUCTS & PRODUCT_VARIANTS SCHEMA
 ALTER TABLE public.products
+  ADD COLUMN IF NOT EXISTS slug TEXT,
   ADD COLUMN IF NOT EXISTS is_published BOOLEAN NOT NULL DEFAULT true,
   ADD COLUMN IF NOT EXISTS supplier_id UUID REFERENCES public.suppliers(id) ON DELETE SET NULL,
   ADD COLUMN IF NOT EXISTS inbound_status TEXT NOT NULL DEFAULT 'published',
   ADD COLUMN IF NOT EXISTS cost_price NUMERIC(10, 2) NOT NULL DEFAULT 0,
   ADD COLUMN IF NOT EXISTS compare_at_price NUMERIC(10, 2);
+
+-- Populate clean unique URL slugs on existing garments where missing
+UPDATE public.products
+SET slug = lower(
+  trim(both '-' FROM regexp_replace(COALESCE(title, 'garment'), '[^a-zA-Z0-9]+', '-', 'g'))
+) || '-' || substr(id::text, 1, 6)
+WHERE slug IS NULL OR trim(slug) = '';
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_products_slug_unique
+  ON public.products(slug)
+  WHERE slug IS NOT NULL;
 
 ALTER TABLE public.product_variants
   ADD COLUMN IF NOT EXISTS vendor_sku TEXT,
