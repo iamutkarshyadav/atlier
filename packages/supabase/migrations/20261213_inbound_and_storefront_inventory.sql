@@ -18,6 +18,46 @@
 --    zero-price garments.
 -- ==============================================================================
 
+-- 0. ENSURE ZONE_TYPE & INVENTORY_MOVEMENT_TYPE ENUMS CONTAIN ALL WMS VALUES
+ALTER TYPE public.zone_type ADD VALUE IF NOT EXISTS 'quarantine';
+ALTER TYPE public.zone_type ADD VALUE IF NOT EXISTS 'damaged_quarantine';
+ALTER TYPE public.zone_type ADD VALUE IF NOT EXISTS 'courier_transit';
+
+ALTER TYPE public.inventory_movement_type ADD VALUE IF NOT EXISTS 'in_transit_return';
+ALTER TYPE public.inventory_movement_type ADD VALUE IF NOT EXISTS 'allocation_reserved';
+ALTER TYPE public.inventory_movement_type ADD VALUE IF NOT EXISTS 'outbound_pick';
+ALTER TYPE public.inventory_movement_type ADD VALUE IF NOT EXISTS 'try_on_restock';
+ALTER TYPE public.inventory_movement_type ADD VALUE IF NOT EXISTS 'quarantine_isolate';
+ALTER TYPE public.inventory_movement_type ADD VALUE IF NOT EXISTS 'quarantine_release';
+ALTER TYPE public.inventory_movement_type ADD VALUE IF NOT EXISTS 'shrinkage_writeoff';
+
+CREATE SEQUENCE IF NOT EXISTS public.seq_inbound_number START WITH 1001;
+
+-- Ensure check_is_staff() authorizes server-side service_role calls
+CREATE OR REPLACE FUNCTION public.check_is_staff()
+RETURNS BOOLEAN
+LANGUAGE plpgsql
+SECURITY DEFINER
+STABLE
+AS $$
+DECLARE
+  v_role public.user_role;
+  v_jwt_role TEXT;
+BEGIN
+  v_jwt_role := COALESCE(NULLIF(current_setting('request.jwt.claim.role', true), ''), auth.role()::text, '');
+  IF v_jwt_role = 'service_role' THEN
+    RETURN TRUE;
+  END IF;
+
+  IF auth.uid() IS NULL THEN
+    RETURN FALSE;
+  END IF;
+
+  SELECT role INTO v_role FROM public.users WHERE id = auth.uid();
+  RETURN v_role IN ('admin', 'warehouse_manager', 'store_manager', 'pos_cashier');
+END;
+$$;
+
 -- 1. EXTEND PRODUCTS & PRODUCT_VARIANTS SCHEMA
 ALTER TABLE public.products
   ADD COLUMN IF NOT EXISTS slug TEXT,
@@ -43,7 +83,130 @@ ALTER TABLE public.product_variants
   ADD COLUMN IF NOT EXISTS cost_price NUMERIC(10, 2) NOT NULL DEFAULT 0,
   ADD COLUMN IF NOT EXISTS mrp NUMERIC(10, 2),
   ADD COLUMN IF NOT EXISTS hsn_code VARCHAR(10) DEFAULT '610910',
-  ADD COLUMN IF NOT EXISTS tax_rate_percent NUMERIC(5, 2) DEFAULT 12.00;
+  ADD COLUMN IF NOT EXISTS tax_rate_percent NUMERIC(5, 2) DEFAULT 12.00,
+  ADD COLUMN IF NOT EXISTS barcode TEXT,
+  ADD COLUMN IF NOT EXISTS barcode_data TEXT,
+  ADD COLUMN IF NOT EXISTS barcode_url TEXT;
+
+-- Ensure location_zones has both type and zone_type harmonized cleanly
+ALTER TABLE public.location_zones
+  ADD COLUMN IF NOT EXISTS type public.zone_type,
+  ADD COLUMN IF NOT EXISTS zone_type public.zone_type;
+
+UPDATE public.location_zones
+SET zone_type = type
+WHERE zone_type IS NULL AND type IS NOT NULL;
+
+UPDATE public.location_zones
+SET type = zone_type
+WHERE type IS NULL AND zone_type IS NOT NULL;
+
+-- Ensure WMS shelf capacity & inventory sync triggers exist and cast zone_type safely
+CREATE OR REPLACE FUNCTION public.check_shelf_capacity_limit()
+RETURNS TRIGGER AS $$
+DECLARE
+  v_max_cap INTEGER;
+  v_current_total INTEGER;
+BEGIN
+  SELECT max_unit_capacity INTO v_max_cap
+  FROM public.shelves
+  WHERE id = NEW.shelf_id;
+
+  IF v_max_cap IS NOT NULL AND v_max_cap > 0 THEN
+    SELECT COALESCE(SUM(quantity), 0) INTO v_current_total
+    FROM public.shelf_inventory
+    WHERE shelf_id = NEW.shelf_id
+      AND id != COALESCE(NEW.id, '00000000-0000-0000-0000-000000000000'::UUID);
+
+    IF (v_current_total + NEW.quantity) > v_max_cap THEN
+      RAISE EXCEPTION 'Shelf capacity exceeded for shelf %. Current: %, Added: %, Limit: %',
+        NEW.shelf_id, v_current_total, NEW.quantity, v_max_cap;
+    END IF;
+  END IF;
+
+  RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+DROP TRIGGER IF EXISTS trigger_enforce_shelf_capacity ON public.shelf_inventory;
+CREATE TRIGGER trigger_enforce_shelf_capacity
+  BEFORE INSERT OR UPDATE ON public.shelf_inventory
+  FOR EACH ROW EXECUTE PROCEDURE public.check_shelf_capacity_limit();
+
+-- Harden shelf_inventory -> inventory_levels trigger against missing enum casts
+CREATE OR REPLACE FUNCTION public.sync_shelf_to_inventory_levels()
+RETURNS TRIGGER AS $$
+DECLARE
+  v_variant_id UUID;
+  v_location_id UUID;
+  v_total_sellable_on_hand INTEGER;
+BEGIN
+  IF (TG_OP = 'DELETE') THEN
+    v_variant_id := OLD.variant_id;
+    SELECT location_id INTO v_location_id FROM public.shelves WHERE id = OLD.shelf_id;
+  ELSE
+    v_variant_id := NEW.variant_id;
+    SELECT location_id INTO v_location_id FROM public.shelves WHERE id = NEW.shelf_id;
+  END IF;
+
+  IF v_location_id IS NOT NULL AND v_variant_id IS NOT NULL THEN
+    -- Sum ONLY from sellable zones (quarantine, damaged, and transit are excluded!)
+    SELECT COALESCE(SUM(si.quantity), 0) INTO v_total_sellable_on_hand
+    FROM public.shelf_inventory si
+    JOIN public.shelves s ON s.id = si.shelf_id
+    LEFT JOIN public.location_zones lz ON lz.id = s.zone_id
+    WHERE s.location_id = v_location_id
+      AND si.variant_id = v_variant_id
+      AND COALESCE(lz.type::TEXT, lz.zone_type::TEXT, 'bulk_storage') NOT IN ('quarantine', 'damaged_quarantine', 'courier_transit', 'fitting_room_quarantine')
+      AND s.is_active = true;
+
+    INSERT INTO public.inventory_levels (location_id, variant_id, on_hand, reserved)
+    VALUES (v_location_id, v_variant_id, v_total_sellable_on_hand, 0)
+    ON CONFLICT (location_id, variant_id) DO UPDATE
+    SET on_hand = v_total_sellable_on_hand,
+        updated_at = timezone('utc'::text, now());
+  END IF;
+
+  RETURN NULL;
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER;
+
+DROP TRIGGER IF EXISTS trigger_sync_shelf_to_inventory_levels ON public.shelf_inventory;
+CREATE TRIGGER trigger_sync_shelf_to_inventory_levels
+  AFTER INSERT OR UPDATE OR DELETE ON public.shelf_inventory
+  FOR EACH ROW EXECUTE PROCEDURE public.sync_shelf_to_inventory_levels();
+
+CREATE OR REPLACE FUNCTION public.sync_inventory_levels_to_variants()
+RETURNS TRIGGER AS $$
+DECLARE
+  v_target_variant_id UUID;
+  v_total_available INTEGER;
+BEGIN
+  IF (TG_OP = 'DELETE') THEN
+    v_target_variant_id := OLD.variant_id;
+  ELSE
+    v_target_variant_id := NEW.variant_id;
+  END IF;
+
+  IF v_target_variant_id IS NOT NULL THEN
+    SELECT COALESCE(SUM(available), 0) INTO v_total_available
+    FROM public.inventory_levels
+    WHERE variant_id = v_target_variant_id;
+
+    UPDATE public.product_variants
+    SET stock = v_total_available,
+        updated_at = timezone('utc'::text, now())
+    WHERE id = v_target_variant_id;
+  END IF;
+
+  RETURN NULL;
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER;
+
+DROP TRIGGER IF EXISTS trigger_sync_inventory_levels_to_variants ON public.inventory_levels;
+CREATE TRIGGER trigger_sync_inventory_levels_to_variants
+  AFTER INSERT OR UPDATE OF on_hand, reserved, available OR DELETE ON public.inventory_levels
+  FOR EACH ROW EXECUTE PROCEDURE public.sync_inventory_levels_to_variants();
 
 -- Clean any legacy rows with price <= 0 before enforcing published price check
 UPDATE public.products
@@ -113,6 +276,9 @@ CREATE INDEX IF NOT EXISTS idx_inbound_shipment_items_variant
 DROP POLICY IF EXISTS "Public read products" ON public.products;
 DROP POLICY IF EXISTS "Storefront read published products" ON public.products;
 DROP POLICY IF EXISTS "Admin write products" ON public.products;
+DROP POLICY IF EXISTS "Admin insert products" ON public.products;
+DROP POLICY IF EXISTS "Admin update products" ON public.products;
+DROP POLICY IF EXISTS "Admin delete products" ON public.products;
 
 CREATE POLICY "Storefront read published products"
   ON public.products FOR SELECT
@@ -135,6 +301,7 @@ CREATE POLICY "Admin delete products"
   USING (public.get_user_role(auth.uid()) IN ('admin'));
 
 DROP POLICY IF EXISTS "Public read product_variants" ON public.product_variants;
+DROP POLICY IF EXISTS "Public can view product variants" ON public.product_variants;
 DROP POLICY IF EXISTS "Storefront read published variants" ON public.product_variants;
 
 CREATE POLICY "Storefront read published variants"
@@ -216,9 +383,14 @@ DECLARE
   v_created_product_ids UUID[] := '{}'::UUID[];
   v_barcode TEXT;
   v_clean_sku TEXT;
+  v_safe_operator_id UUID := NULL;
 BEGIN
   IF NOT public.check_is_staff() THEN
     RAISE EXCEPTION 'Unauthorized: Omnichannel staff credentials required.';
+  END IF;
+
+  IF p_operator_id IS NOT NULL AND EXISTS (SELECT 1 FROM public.users WHERE id = p_operator_id) THEN
+    v_safe_operator_id := p_operator_id;
   END IF;
 
   IF p_supplier_id IS NULL OR NOT EXISTS (SELECT 1 FROM public.suppliers WHERE id = p_supplier_id) THEN
@@ -233,7 +405,7 @@ BEGIN
     RAISE EXCEPTION 'EMPTY_MANIFEST: At least one inbound garment line item is required';
   END IF;
 
-  SELECT COALESCE(COUNT(*), 0) + 1 INTO v_seq FROM public.inbound_shipments;
+  v_seq := nextval('public.seq_inbound_number');
   v_inbound_number := 'INB-' || to_char(now(), 'YYYYMMDD') || '-' || lpad(v_seq::TEXT, 4, '0');
 
   INSERT INTO public.inbound_shipments (
@@ -252,7 +424,7 @@ BEGIN
     NULLIF(trim(COALESCE(p_supplier_invoice_no, '')), ''),
     NULLIF(trim(COALESCE(p_notes, '')), ''),
     'received',
-    p_operator_id
+    v_safe_operator_id
   )
   RETURNING id INTO v_shipment_id;
 
@@ -293,11 +465,11 @@ BEGIN
     IF v_target_shelf_id IS NULL THEN
       SELECT s.id INTO v_target_shelf_id
       FROM public.shelves s
-      JOIN public.location_zones lz ON lz.id = s.zone_id
+      LEFT JOIN public.location_zones lz ON lz.id = s.zone_id
       WHERE s.location_id = p_location_id
         AND s.is_active = true
-        AND COALESCE(lz.type, lz.zone_type) NOT IN ('quarantine', 'damaged_quarantine', 'courier_transit', 'fitting_room_quarantine')
-      ORDER BY CASE WHEN COALESCE(lz.type, lz.zone_type) IN ('receiving_dock', 'bulk_storage') THEN 0 ELSE 1 END,
+        AND COALESCE(lz.type::TEXT, lz.zone_type::TEXT, 'bulk_storage') NOT IN ('quarantine', 'damaged_quarantine', 'courier_transit', 'fitting_room_quarantine')
+      ORDER BY CASE WHEN COALESCE(lz.type::TEXT, lz.zone_type::TEXT, 'bulk_storage') IN ('receiving_dock', 'bulk_storage') THEN 0 ELSE 1 END,
                s.coordinate ASC
       LIMIT 1;
     END IF;
@@ -305,11 +477,11 @@ BEGIN
     IF v_target_shelf_id IS NULL OR NOT EXISTS (
       SELECT 1
       FROM public.shelves s
-      JOIN public.location_zones lz ON lz.id = s.zone_id
+      LEFT JOIN public.location_zones lz ON lz.id = s.zone_id
       WHERE s.id = v_target_shelf_id
         AND s.location_id = p_location_id
         AND s.is_active = true
-        AND COALESCE(lz.type, lz.zone_type) NOT IN ('quarantine', 'damaged_quarantine', 'courier_transit', 'fitting_room_quarantine')
+        AND COALESCE(lz.type::TEXT, lz.zone_type::TEXT, 'bulk_storage') NOT IN ('quarantine', 'damaged_quarantine', 'courier_transit', 'fitting_room_quarantine')
     ) THEN
       RAISE EXCEPTION 'INVALID_SHELF: Target shelf for SKU % is not an active sellable/receiving bin at location %',
         v_sku, p_location_id;
@@ -346,7 +518,7 @@ BEGIN
       UPDATE public.product_variants
       SET cost_price = v_new_wac,
           vendor_sku = COALESCE(NULLIF(trim(COALESCE(v_item.vendor_sku, '')), ''), vendor_sku),
-          hsn_code = COALESCE(NULLIF(trim(COALESCE(v_item.hsn_code, '')), ''), hsn_code),
+          hsn_code = left(COALESCE(NULLIF(trim(COALESCE(v_item.hsn_code, '')), ''), hsn_code), 10),
           tax_rate_percent = COALESCE(v_item.tax_rate_percent, tax_rate_percent),
           updated_at = timezone('utc'::text, now())
       WHERE id = v_variant_id;
@@ -369,6 +541,7 @@ BEGIN
       IF v_product_id IS NULL THEN
         INSERT INTO public.products (
           title,
+          slug,
           price,
           cost_price,
           stock,
@@ -381,6 +554,8 @@ BEGIN
         )
         VALUES (
           v_title,
+          COALESCE(NULLIF(trim(both '-' FROM lower(regexp_replace(v_title, '[^a-zA-Z0-9]+', '-', 'g'))), ''), 'garment')
+            || '-' || substr(gen_random_uuid()::text, 1, 6),
           0,
           v_item.unit_cost,
           0,
@@ -426,7 +601,7 @@ BEGIN
         v_item.unit_cost,
         v_barcode,
         v_barcode,
-        COALESCE(NULLIF(trim(COALESCE(v_item.hsn_code, '')), ''), '610910'),
+        left(COALESCE(NULLIF(trim(COALESCE(v_item.hsn_code, '')), ''), '610910'), 10),
         COALESCE(v_item.tax_rate_percent, 12.00)
       )
       RETURNING id INTO v_variant_id;
@@ -439,9 +614,11 @@ BEGIN
     SET quantity = public.shelf_inventory.quantity + EXCLUDED.quantity,
         updated_at = timezone('utc'::text, now());
 
-    SELECT COALESCE(on_hand, 0) INTO v_balance_after
+    SELECT COALESCE(MAX(on_hand), 0) INTO v_balance_after
     FROM public.inventory_levels
     WHERE location_id = p_location_id AND variant_id = v_variant_id;
+
+    v_balance_after := COALESCE(v_balance_after, 0);
 
     -- Sync parent product aggregate stock and weighted average cost_price across variants
     UPDATE public.products
@@ -483,7 +660,7 @@ BEGIN
       v_size,
       v_item.quantity,
       v_item.unit_cost,
-      COALESCE(NULLIF(trim(COALESCE(v_item.hsn_code, '')), ''), '610910'),
+      left(COALESCE(NULLIF(trim(COALESCE(v_item.hsn_code, '')), ''), '610910'), 10),
       COALESCE(v_item.tax_rate_percent, 12.00),
       v_target_shelf_id
     );
@@ -510,7 +687,7 @@ BEGIN
       v_balance_after,
       'INBOUND_SHIPMENT',
       v_inbound_number,
-      p_operator_id,
+      v_safe_operator_id,
       COALESCE('Vendor invoice: ' || NULLIF(trim(COALESCE(p_supplier_invoice_no, '')), ''), 'Direct vendor inbound intake')
     );
 
@@ -981,3 +1158,12 @@ BEGIN
   );
 END;
 $$;
+
+-- 6. RPC EXECUTION GRANTS & POSTGREST SCHEMA CACHE RELOAD
+GRANT EXECUTE ON FUNCTION public.record_vendor_inbound_receipt(UUID, UUID, UUID, VARCHAR, TEXT, UUID, JSONB)
+  TO authenticated, service_role;
+
+GRANT EXECUTE ON FUNCTION public.atomic_create_order_and_reserve(JSONB, JSONB, UUID)
+  TO anon, authenticated, service_role;
+
+NOTIFY pgrst, 'reload schema';

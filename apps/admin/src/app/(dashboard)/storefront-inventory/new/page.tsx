@@ -265,9 +265,9 @@ function ListInboundToStorefrontContent() {
 
   // Upload up to 10 studio photos
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const files = e.target.files
+    const selectedFiles = Array.from(e.target.files || [])
     e.target.value = ''
-    if (!files || files.length === 0) return
+    if (selectedFiles.length === 0) return
 
     const remaining = 10 - mediaGallery.length
     if (remaining <= 0) {
@@ -278,7 +278,7 @@ function ListInboundToStorefrontContent() {
     setIsUploadingMedia(true)
     setFeedback(null)
     try {
-      const batch = Array.from(files).slice(0, remaining)
+      const batch = selectedFiles.slice(0, remaining)
       const urls: string[] = []
       for (const file of batch) {
         const fd = new FormData()

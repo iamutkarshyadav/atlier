@@ -84,7 +84,7 @@ BEGIN
     -- Check if quarantine zone exists
     SELECT id INTO v_zone_id 
     FROM public.location_zones 
-    WHERE location_id = v_loc.id AND COALESCE(type, zone_type) IN ('quarantine', 'damaged_quarantine') 
+    WHERE location_id = v_loc.id AND COALESCE(type::TEXT, zone_type::TEXT, 'bulk_storage') IN ('quarantine', 'damaged_quarantine') 
     LIMIT 1;
 
     IF v_zone_id IS NULL THEN
@@ -115,7 +115,7 @@ BEGIN
   JOIN public.location_zones lz ON lz.id = s.zone_id
   WHERE s.coordinate = 'BLK-A-01-A1'
     AND s.is_active = true
-    AND COALESCE(lz.type, lz.zone_type) NOT IN ('quarantine', 'damaged_quarantine', 'courier_transit', 'fitting_room_quarantine')
+    AND COALESCE(lz.type::TEXT, lz.zone_type::TEXT, 'bulk_storage') NOT IN ('quarantine', 'damaged_quarantine', 'courier_transit', 'fitting_room_quarantine')
   LIMIT 1;
 
   -- Fallback to any active sellable shelf
@@ -124,7 +124,7 @@ BEGIN
     FROM public.shelves s
     JOIN public.location_zones lz ON lz.id = s.zone_id
     WHERE s.is_active = true
-      AND COALESCE(lz.type, lz.zone_type) NOT IN ('quarantine', 'damaged_quarantine', 'courier_transit', 'fitting_room_quarantine')
+      AND COALESCE(lz.type::TEXT, lz.zone_type::TEXT, 'bulk_storage') NOT IN ('quarantine', 'damaged_quarantine', 'courier_transit', 'fitting_room_quarantine')
     ORDER BY s.created_at ASC
     LIMIT 1;
   END IF;
@@ -234,7 +234,7 @@ BEGIN
     JOIN public.location_zones lz ON lz.id = s.zone_id
     WHERE s.location_id = v_location_id
       AND si.variant_id = v_variant_id
-      AND COALESCE(lz.type, lz.zone_type) NOT IN ('quarantine', 'damaged_quarantine', 'courier_transit', 'fitting_room_quarantine')
+      AND COALESCE(lz.type::TEXT, lz.zone_type::TEXT, 'bulk_storage') NOT IN ('quarantine', 'damaged_quarantine', 'courier_transit', 'fitting_room_quarantine')
       AND s.is_active = true;
 
     INSERT INTO public.inventory_levels (location_id, variant_id, on_hand, reserved)
@@ -594,7 +594,7 @@ BEGIN
     JOIN public.shelf_inventory si ON si.variant_id = oitp.variant_id AND si.quantity >= oitp.quantity
     JOIN public.shelves s ON s.id = si.shelf_id AND s.location_id = v_loc_id AND s.is_active = true
     JOIN public.location_zones lz ON lz.id = s.zone_id
-    WHERE COALESCE(lz.type, lz.zone_type) NOT IN ('quarantine', 'damaged_quarantine', 'courier_transit', 'fitting_room_quarantine')
+    WHERE COALESCE(lz.type::TEXT, lz.zone_type::TEXT, 'bulk_storage') NOT IN ('quarantine', 'damaged_quarantine', 'courier_transit', 'fitting_room_quarantine')
   )
   SELECT COALESCE(jsonb_agg(
     jsonb_build_object(
@@ -937,7 +937,7 @@ BEGIN
   FROM public.shelves s
   JOIN public.location_zones lz ON lz.id = s.zone_id
   WHERE s.location_id = v_loc_id
-    AND COALESCE(lz.type, lz.zone_type) IN ('quarantine', 'damaged_quarantine')
+    AND COALESCE(lz.type::TEXT, lz.zone_type::TEXT, 'bulk_storage') IN ('quarantine', 'damaged_quarantine')
     AND s.is_active = true
   LIMIT 1;
 
@@ -946,7 +946,7 @@ BEGIN
   FROM public.shelves s
   JOIN public.location_zones lz ON lz.id = s.zone_id
   WHERE s.location_id = v_loc_id
-    AND COALESCE(lz.type, lz.zone_type) NOT IN ('quarantine', 'damaged_quarantine', 'courier_transit', 'fitting_room_quarantine')
+    AND COALESCE(lz.type::TEXT, lz.zone_type::TEXT, 'bulk_storage') NOT IN ('quarantine', 'damaged_quarantine', 'courier_transit', 'fitting_room_quarantine')
     AND s.is_active = true
   ORDER BY (s.coordinate = 'BLK-A-01-A1') DESC, s.coordinate ASC
   LIMIT 1;
@@ -1110,7 +1110,7 @@ BEGIN
       FROM public.shelves s
       JOIN public.location_zones lz ON lz.id = s.zone_id
       WHERE s.location_id = v_transfer.destination_location_id
-        AND COALESCE(lz.type, lz.zone_type) NOT IN ('quarantine', 'damaged_quarantine', 'courier_transit', 'fitting_room_quarantine')
+        AND COALESCE(lz.type::TEXT, lz.zone_type::TEXT, 'bulk_storage') NOT IN ('quarantine', 'damaged_quarantine', 'courier_transit', 'fitting_room_quarantine')
         AND s.is_active = true
       ORDER BY s.coordinate ASC
       LIMIT 1;

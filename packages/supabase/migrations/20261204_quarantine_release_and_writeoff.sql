@@ -46,7 +46,7 @@ BEGIN
     WHERE s.id = p_quarantine_shelf_id
       AND s.location_id = p_location_id
       AND s.is_active = true
-      AND COALESCE(lz.type, lz.zone_type) IN ('quarantine', 'damaged_quarantine')
+      AND COALESCE(lz.type::TEXT, lz.zone_type::TEXT, 'bulk_storage') IN ('quarantine', 'damaged_quarantine')
   ) THEN
     RAISE EXCEPTION 'INVALID_QUARANTINE_SHELF: Source shelf % is not an active quarantine bin at location %',
       p_quarantine_shelf_id, p_location_id;
@@ -60,7 +60,7 @@ BEGIN
     WHERE s.id = p_target_shelf_id
       AND s.location_id = p_location_id
       AND s.is_active = true
-      AND COALESCE(lz.type, lz.zone_type) NOT IN ('quarantine', 'damaged_quarantine', 'courier_transit', 'fitting_room_quarantine')
+      AND COALESCE(lz.type::TEXT, lz.zone_type::TEXT, 'bulk_storage') NOT IN ('quarantine', 'damaged_quarantine', 'courier_transit', 'fitting_room_quarantine')
   ) THEN
     RAISE EXCEPTION 'INVALID_TARGET_SHELF: Destination shelf % is not an active sellable bin at location %',
       p_target_shelf_id, p_location_id;
@@ -94,9 +94,10 @@ BEGIN
   SET quantity = public.shelf_inventory.quantity + EXCLUDED.quantity,
       updated_at = timezone('utc'::text, now());
 
-  SELECT COALESCE(on_hand, 0) INTO v_balance_after
+  SELECT COALESCE(MAX(on_hand), 0) INTO v_balance_after
   FROM public.inventory_levels
   WHERE location_id = p_location_id AND variant_id = p_variant_id;
+  v_balance_after := COALESCE(v_balance_after, 0);
 
   SELECT product_id, COALESCE(stock, 0)
   INTO v_product_id, v_new_variant_stock
@@ -179,7 +180,7 @@ BEGIN
     WHERE s.id = p_quarantine_shelf_id
       AND s.location_id = p_location_id
       AND s.is_active = true
-      AND COALESCE(lz.type, lz.zone_type) IN ('quarantine', 'damaged_quarantine')
+      AND COALESCE(lz.type::TEXT, lz.zone_type::TEXT, 'bulk_storage') IN ('quarantine', 'damaged_quarantine')
   ) THEN
     RAISE EXCEPTION 'INVALID_QUARANTINE_SHELF: Source shelf % is not an active quarantine bin at location %',
       p_quarantine_shelf_id, p_location_id;
@@ -205,9 +206,10 @@ BEGIN
     WHERE shelf_id = p_quarantine_shelf_id AND variant_id = p_variant_id;
   END IF;
 
-  SELECT COALESCE(on_hand, 0) INTO v_balance_after
+  SELECT COALESCE(MAX(on_hand), 0) INTO v_balance_after
   FROM public.inventory_levels
   WHERE location_id = p_location_id AND variant_id = p_variant_id;
+  v_balance_after := COALESCE(v_balance_after, 0);
 
   INSERT INTO public.inventory_ledger (
     variant_id,

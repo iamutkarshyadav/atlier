@@ -5,10 +5,21 @@ export const dynamic = 'force-dynamic'
 
 const ALLOWED_MIME_TYPES = new Set([
   'image/jpeg',
+  'image/jpg',
   'image/png',
   'image/webp',
   'image/avif',
+  'image/gif',
 ])
+
+const EXT_TO_MIME: Record<string, string> = {
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  png: 'image/png',
+  webp: 'image/webp',
+  avif: 'image/avif',
+  gif: 'image/gif',
+}
 
 const MAX_FILE_SIZE_BYTES = 10 * 1024 * 1024 // 10 MB
 const ALLOWED_FOLDERS = new Set(['products', 'categories', 'collections', 'banners'])
@@ -26,13 +37,21 @@ export async function POST(req: NextRequest) {
       )
     }
 
-    // 1. Validate MIME type
-    const mimeType = (file.type || '').toLowerCase().trim()
-    if (!ALLOWED_MIME_TYPES.has(mimeType)) {
+    // 1. Validate MIME type (with extension fallback for browsers omitting MIME)
+    const ext = (file.name.split('.').pop() || '').toLowerCase()
+    const rawMime = (file.type || '').toLowerCase().trim()
+    const mimeType =
+      rawMime === 'image/jpg'
+        ? 'image/jpeg'
+        : ALLOWED_MIME_TYPES.has(rawMime)
+          ? rawMime
+          : EXT_TO_MIME[ext] || ''
+
+    if (!mimeType || !ALLOWED_MIME_TYPES.has(mimeType)) {
       return NextResponse.json(
         {
           success: false,
-          error: `Invalid file type "${file.type || 'unknown'}". Allowed formats: JPEG, PNG, WebP, AVIF.`,
+          error: `Invalid file type "${file.type || 'unknown'}". Allowed formats: JPEG, PNG, WebP, AVIF, GIF.`,
         },
         { status: 400 }
       )

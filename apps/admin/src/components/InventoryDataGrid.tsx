@@ -655,9 +655,9 @@ export function InventoryDataGrid({
   }
 
   const handleDrawerMediaUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const files = e.target.files
+    const selectedFiles = Array.from(e.target.files || [])
     e.target.value = ''
-    if (!files || files.length === 0) return
+    if (selectedFiles.length === 0) return
 
     const remaining = 10 - drawerMediaItems.length
     if (remaining <= 0) {
@@ -670,8 +670,9 @@ export function InventoryDataGrid({
 
     setIsUploadingDrawerMedia(true)
     try {
-      const batch = Array.from(files).slice(0, remaining)
+      const batch = selectedFiles.slice(0, remaining)
       const uploadedUrls: string[] = []
+      const uploadErrors: string[] = []
       for (const file of batch) {
         const fd = new FormData()
         fd.append('file', file)
@@ -680,6 +681,8 @@ export function InventoryDataGrid({
         const json = await res.json()
         if (res.ok && json.success && json.publicUrl) {
           uploadedUrls.push(json.publicUrl)
+        } else {
+          uploadErrors.push(json.error || `Failed to upload ${file.name}`)
         }
       }
       if (uploadedUrls.length > 0) {
@@ -692,6 +695,17 @@ export function InventoryDataGrid({
           })),
         ])
       }
+      if (uploadErrors.length > 0) {
+        setClassificationBanner({
+          type: 'error',
+          message: uploadErrors[0]!,
+        })
+      }
+    } catch (err: any) {
+      setClassificationBanner({
+        type: 'error',
+        message: err?.message || 'Image upload failed.',
+      })
     } finally {
       setIsUploadingDrawerMedia(false)
     }

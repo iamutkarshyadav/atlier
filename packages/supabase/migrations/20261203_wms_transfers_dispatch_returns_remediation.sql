@@ -92,9 +92,9 @@ BEGIN
   FROM public.shelves s
   JOIN public.location_zones lz ON lz.id = s.zone_id
   WHERE s.location_id = p_location_id
-    AND COALESCE(lz.type, lz.zone_type) IN ('quarantine', 'damaged_quarantine')
+    AND COALESCE(lz.type::TEXT, lz.zone_type::TEXT, 'bulk_storage') IN ('quarantine', 'damaged_quarantine')
     AND s.is_active = true
-  ORDER BY (COALESCE(lz.type, lz.zone_type) = 'quarantine') DESC, s.coordinate ASC
+  ORDER BY (COALESCE(lz.type::TEXT, lz.zone_type::TEXT, 'bulk_storage') = 'quarantine') DESC, s.coordinate ASC
   LIMIT 1;
 
   IF v_qrn_shelf_id IS NULL THEN
@@ -175,7 +175,7 @@ BEGIN
     OR s.id::text = v_clean_shelf
   )
     AND s.is_active = true
-    AND COALESCE(lz.type, lz.zone_type) NOT IN ('quarantine', 'damaged_quarantine', 'courier_transit', 'fitting_room_quarantine')
+    AND COALESCE(lz.type::TEXT, lz.zone_type::TEXT, 'bulk_storage') NOT IN ('quarantine', 'damaged_quarantine', 'courier_transit', 'fitting_room_quarantine')
     AND (v_order.fulfillment_location_id IS NULL OR s.location_id = v_order.fulfillment_location_id)
   ORDER BY (s.location_id = v_order.fulfillment_location_id) DESC
   LIMIT 1;
@@ -207,9 +207,10 @@ BEGIN
       updated_at = timezone('utc'::text, now())
   WHERE location_id = v_shelf.location_id AND variant_id = v_item.variant_id;
 
-  SELECT COALESCE(on_hand, 0) INTO v_balance_after
+  SELECT COALESCE(MAX(on_hand), 0) INTO v_balance_after
   FROM public.inventory_levels
   WHERE location_id = v_shelf.location_id AND variant_id = v_item.variant_id;
+  v_balance_after := COALESCE(v_balance_after, 0);
 
   -- 7. Record Pick Audit Metadata on Order Item
   UPDATE public.order_items
@@ -369,7 +370,7 @@ BEGIN
         JOIN public.location_zones lz ON lz.id = s.zone_id
         WHERE s.location_id = v_transfer.source_location_id
           AND s.is_active = true
-          AND COALESCE(lz.type, lz.zone_type) NOT IN ('quarantine', 'damaged_quarantine', 'courier_transit', 'fitting_room_quarantine')
+          AND COALESCE(lz.type::TEXT, lz.zone_type::TEXT, 'bulk_storage') NOT IN ('quarantine', 'damaged_quarantine', 'courier_transit', 'fitting_room_quarantine')
           AND si.variant_id = v_item.variant_id
           AND si.quantity >= v_qty_to_ship
         ORDER BY si.quantity DESC, s.coordinate ASC
@@ -405,9 +406,10 @@ BEGIN
           updated_at = timezone('utc'::text, now())
       WHERE shelf_id = v_source_shelf_id AND variant_id = v_item.variant_id;
 
-      SELECT COALESCE(on_hand, 0) INTO v_balance_after
+      SELECT COALESCE(MAX(on_hand), 0) INTO v_balance_after
       FROM public.inventory_levels
       WHERE location_id = v_transfer.source_location_id AND variant_id = v_item.variant_id;
+      v_balance_after := COALESCE(v_balance_after, 0);
 
       UPDATE public.stock_transfer_items
       SET source_shelf_id = v_source_shelf_id,
@@ -497,7 +499,7 @@ BEGIN
           FROM public.shelves s
           JOIN public.location_zones lz ON lz.id = s.zone_id
           WHERE s.location_id = v_transfer.destination_location_id
-            AND COALESCE(lz.type, lz.zone_type) NOT IN ('quarantine', 'damaged_quarantine', 'courier_transit', 'fitting_room_quarantine')
+            AND COALESCE(lz.type::TEXT, lz.zone_type::TEXT, 'bulk_storage') NOT IN ('quarantine', 'damaged_quarantine', 'courier_transit', 'fitting_room_quarantine')
             AND s.is_active = true
           ORDER BY s.coordinate ASC
           LIMIT 1;
@@ -514,7 +516,7 @@ BEGIN
           WHERE s.id = v_dest_shelf_id
             AND s.location_id = v_transfer.destination_location_id
             AND s.is_active = true
-            AND COALESCE(lz.type, lz.zone_type) NOT IN ('quarantine', 'damaged_quarantine', 'courier_transit', 'fitting_room_quarantine')
+            AND COALESCE(lz.type::TEXT, lz.zone_type::TEXT, 'bulk_storage') NOT IN ('quarantine', 'damaged_quarantine', 'courier_transit', 'fitting_room_quarantine')
         ) THEN
           RAISE EXCEPTION 'Target putaway shelf % is not an active sellable shelf at destination %',
             v_dest_shelf_id, v_transfer.destination_location_id;
@@ -526,9 +528,10 @@ BEGIN
         SET quantity = public.shelf_inventory.quantity + EXCLUDED.quantity,
             updated_at = timezone('utc'::text, now());
 
-        SELECT COALESCE(on_hand, 0) INTO v_balance_after
+        SELECT COALESCE(MAX(on_hand), 0) INTO v_balance_after
         FROM public.inventory_levels
         WHERE location_id = v_transfer.destination_location_id AND variant_id = v_item.variant_id;
+        v_balance_after := COALESCE(v_balance_after, 0);
 
         INSERT INTO public.inventory_ledger (
           variant_id,
@@ -566,9 +569,10 @@ BEGIN
         SET quantity = public.shelf_inventory.quantity + EXCLUDED.quantity,
             updated_at = timezone('utc'::text, now());
 
-        SELECT COALESCE(on_hand, 0) INTO v_balance_after
+        SELECT COALESCE(MAX(on_hand), 0) INTO v_balance_after
         FROM public.inventory_levels
         WHERE location_id = v_transfer.destination_location_id AND variant_id = v_item.variant_id;
+        v_balance_after := COALESCE(v_balance_after, 0);
 
         INSERT INTO public.inventory_ledger (
           variant_id,
@@ -598,9 +602,10 @@ BEGIN
 
       -- Safeguard #1: Explicit audit entry for missing / short-received units
       IF v_transit_loss > 0 THEN
-        SELECT COALESCE(on_hand, 0) INTO v_balance_after
+        SELECT COALESCE(MAX(on_hand), 0) INTO v_balance_after
         FROM public.inventory_levels
         WHERE location_id = v_transfer.destination_location_id AND variant_id = v_item.variant_id;
+        v_balance_after := COALESCE(v_balance_after, 0);
 
         INSERT INTO public.inventory_ledger (
           variant_id,
@@ -728,7 +733,7 @@ BEGIN
   FROM public.shelves s
   JOIN public.location_zones lz ON lz.id = s.zone_id
   WHERE s.location_id = v_loc_id
-    AND COALESCE(lz.type, lz.zone_type) NOT IN ('quarantine', 'damaged_quarantine', 'courier_transit', 'fitting_room_quarantine')
+    AND COALESCE(lz.type::TEXT, lz.zone_type::TEXT, 'bulk_storage') NOT IN ('quarantine', 'damaged_quarantine', 'courier_transit', 'fitting_room_quarantine')
     AND s.is_active = true
   ORDER BY s.coordinate ASC
   LIMIT 1;
@@ -767,9 +772,10 @@ BEGIN
       SET quantity = public.shelf_inventory.quantity + EXCLUDED.quantity,
           updated_at = timezone('utc'::text, now());
 
-      SELECT COALESCE(on_hand, 0) INTO v_balance_after
+      SELECT COALESCE(MAX(on_hand), 0) INTO v_balance_after
       FROM public.inventory_levels
       WHERE location_id = v_loc_id AND variant_id = v_ret.variant_id;
+      v_balance_after := COALESCE(v_balance_after, 0);
 
       INSERT INTO public.inventory_ledger (
         variant_id, location_id, to_shelf_id, movement_type, quantity, balance_after,
@@ -795,9 +801,10 @@ BEGIN
       SET quantity = public.shelf_inventory.quantity + EXCLUDED.quantity,
           updated_at = timezone('utc'::text, now());
 
-      SELECT COALESCE(on_hand, 0) INTO v_balance_after
+      SELECT COALESCE(MAX(on_hand), 0) INTO v_balance_after
       FROM public.inventory_levels
       WHERE location_id = v_loc_id AND variant_id = v_ret.variant_id;
+      v_balance_after := COALESCE(v_balance_after, 0);
 
       INSERT INTO public.inventory_ledger (
         variant_id, location_id, to_shelf_id, movement_type, quantity, balance_after,
@@ -918,9 +925,10 @@ BEGIN
       SET quantity = public.shelf_inventory.quantity + EXCLUDED.quantity,
           updated_at = timezone('utc'::text, now());
 
-      SELECT COALESCE(on_hand, 0) INTO v_balance_after
+      SELECT COALESCE(MAX(on_hand), 0) INTO v_balance_after
       FROM public.inventory_levels
       WHERE location_id = v_loc_id AND variant_id = v_item.variant_id;
+      v_balance_after := COALESCE(v_balance_after, 0);
 
       INSERT INTO public.inventory_ledger (
         variant_id, location_id, to_shelf_id, movement_type, quantity, balance_after,
@@ -937,7 +945,7 @@ BEGIN
         FROM public.shelves s
         JOIN public.location_zones lz ON lz.id = s.zone_id
         WHERE s.location_id = v_loc_id
-          AND COALESCE(lz.type, lz.zone_type) NOT IN ('quarantine', 'damaged_quarantine', 'courier_transit', 'fitting_room_quarantine')
+          AND COALESCE(lz.type::TEXT, lz.zone_type::TEXT, 'bulk_storage') NOT IN ('quarantine', 'damaged_quarantine', 'courier_transit', 'fitting_room_quarantine')
           AND s.is_active = true
         ORDER BY s.coordinate ASC
         LIMIT 1
@@ -953,9 +961,10 @@ BEGIN
       SET quantity = public.shelf_inventory.quantity + EXCLUDED.quantity,
           updated_at = timezone('utc'::text, now());
 
-      SELECT COALESCE(on_hand, 0) INTO v_balance_after
+      SELECT COALESCE(MAX(on_hand), 0) INTO v_balance_after
       FROM public.inventory_levels
       WHERE location_id = v_loc_id AND variant_id = v_item.variant_id;
+      v_balance_after := COALESCE(v_balance_after, 0);
 
       INSERT INTO public.inventory_ledger (
         variant_id, location_id, to_shelf_id, movement_type, quantity, balance_after,
@@ -1084,7 +1093,7 @@ BEGIN
     WHERE s.location_id = v_loc_id
       AND si.variant_id = p_variant_id
       AND s.is_active = true
-      AND COALESCE(lz.type, lz.zone_type) NOT IN ('quarantine', 'damaged_quarantine', 'courier_transit', 'fitting_room_quarantine')
+      AND COALESCE(lz.type::TEXT, lz.zone_type::TEXT, 'bulk_storage') NOT IN ('quarantine', 'damaged_quarantine', 'courier_transit', 'fitting_room_quarantine')
     ORDER BY si.quantity DESC, s.coordinate ASC
     LIMIT 1;
   END IF;
@@ -1095,7 +1104,7 @@ BEGIN
     JOIN public.location_zones lz ON lz.id = s.zone_id
     WHERE s.location_id = v_loc_id
       AND s.is_active = true
-      AND COALESCE(lz.type, lz.zone_type) NOT IN ('quarantine', 'damaged_quarantine', 'courier_transit', 'fitting_room_quarantine')
+      AND COALESCE(lz.type::TEXT, lz.zone_type::TEXT, 'bulk_storage') NOT IN ('quarantine', 'damaged_quarantine', 'courier_transit', 'fitting_room_quarantine')
     ORDER BY s.coordinate ASC
     LIMIT 1;
   END IF;
