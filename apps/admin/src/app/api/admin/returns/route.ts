@@ -4,17 +4,52 @@ import {
   approveAndInwardReturnRequest,
   inwardBoltReturnsAtDock,
 } from '@repo/supabase/utils'
-import { resolveAdminStaffContext } from '@/lib/adminAuth'
+import { z } from 'zod'
+import { requireAdminStaff } from '@/lib/adminAuth'
+import { withIdempotency } from '@/lib/idempotency'
 import { triggerStorefrontRevalidation } from '@/lib/revalidate'
+import { optionalUuidSchema, parseJsonBody, uuidSchema } from '@/lib/validation'
 
 export const dynamic = 'force-dynamic'
 
+const qcConditionSchema = z.enum([
+  'pass',
+  'damaged',
+  'pending_qc',
+  'accepted',
+  'rejected_damaged',
+])
+
+const boltReturnSchema = z.object({
+  stream: z.literal('bolt'),
+  orderId: uuidSchema,
+  orderItemId: uuidSchema,
+  variantId: uuidSchema,
+  qcCondition: qcConditionSchema,
+  targetShelfId: optionalUuidSchema,
+  refundMode: z.string().trim().max(50).optional().nullable(),
+  productId: optionalUuidSchema,
+})
+
+const storefrontReturnSchema = z.object({
+  stream: z.literal('storefront'),
+  returnRequestId: uuidSchema,
+  action: z.enum(['approve_pickup', 'reject', 'inward_complete']),
+  qcCondition: qcConditionSchema.optional().default('accepted'),
+  targetShelfId: optionalUuidSchema,
+  notes: z.string().trim().max(500).optional().nullable(),
+  productId: optionalUuidSchema,
+})
+
+const returnsPostSchema = z.discriminatedUnion('stream', [
+  boltReturnSchema,
+  storefrontReturnSchema,
+])
+
 export async function GET(req: NextRequest) {
   try {
-    const auth = await resolveAdminStaffContext()
-    if (!auth.authorized && process.env.NODE_ENV === 'production') {
-      return NextResponse.json({ error: 'Unauthorized: Staff session required' }, { status: 401 })
-    }
+    const auth = await requireAdminStaff()
+    if (!auth.ok) return auth.response
 
     const { searchParams } = new URL(req.url)
     const locationId = searchParams.get('locationId')
@@ -135,82 +170,102 @@ export async function GET(req: NextRequest) {
 
 export async function POST(req: NextRequest) {
   try {
-    const auth = await resolveAdminStaffContext()
-    if (!auth.authorized && process.env.NODE_ENV === 'production') {
-      return NextResponse.json({ error: 'Unauthorized: Staff session required' }, { status: 401 })
-    }
+    const auth = await requireAdminStaff()
+    if (!auth.ok) return auth.response
 
-    const body = await req.json()
+    const parsed = await parseJsonBody(req, returnsPostSchema)
+    if (!parsed.ok) return parsed.response
+
+    const payload = parsed.data
     const adminClient = createServiceRoleClient()
 
-    if (body.stream === 'bolt') {
-      const { orderId, orderItemId, variantId, qcCondition, targetShelfId, refundMode, productId } =
-        body
+    return withIdempotency(
+      adminClient,
+      req,
+      '/api/admin/returns',
+      auth.staff.userId,
+      async () => {
+        if (payload.stream === 'bolt') {
+          const {
+            orderId,
+            orderItemId,
+            variantId,
+            qcCondition,
+            targetShelfId,
+            refundMode,
+            productId,
+          } = payload
 
-      const res = await inwardBoltReturnsAtDock(adminClient, {
-        orderId,
-        returnItems: [
-          {
-            order_item_id: orderItemId,
-            variant_id: variantId,
-            qc_condition: qcCondition,
-            target_shelf_id: targetShelfId || null,
-            refund_mode: refundMode || 'original_payment',
-          },
-        ],
-        operatorId: auth.userId || null,
-      })
+          const res = await inwardBoltReturnsAtDock(adminClient, {
+            orderId,
+            returnItems: [
+              {
+                order_item_id: orderItemId,
+                variant_id: variantId,
+                qc_condition: qcCondition,
+                target_shelf_id: targetShelfId || null,
+                refund_mode: refundMode || 'original_payment',
+              },
+            ],
+            operatorId: auth.staff.userId || null,
+          })
 
-      if (!res.success) {
-        return NextResponse.json({ error: res.error || 'Bolt dock inward failed' }, { status: 422 })
+          if (!res.success) {
+            return NextResponse.json(
+              { error: res.error || 'Bolt dock inward failed' },
+              { status: 422 }
+            )
+          }
+
+          if (qcCondition === 'pass' || qcCondition === 'accepted') {
+            await Promise.all([
+              triggerStorefrontRevalidation({ path: '/shop' }),
+              productId
+                ? triggerStorefrontRevalidation({ path: `/product/${productId}` })
+                : Promise.resolve(),
+            ])
+          }
+
+          return NextResponse.json({ success: true, result: res.data })
+        }
+
+        // stream === 'storefront'
+        const { returnRequestId, action, qcCondition, targetShelfId, notes, productId } = payload
+
+        const res = await approveAndInwardReturnRequest(adminClient, {
+          returnRequestId,
+          action,
+          qcCondition: qcCondition || 'accepted',
+          targetShelfId: targetShelfId || null,
+          operatorId: auth.staff.userId || null,
+          notes: notes || null,
+        })
+
+        if (!res.success) {
+          return NextResponse.json(
+            { error: res.error || 'Return request action failed' },
+            { status: 422 }
+          )
+        }
+
+        if (action === 'inward_complete') {
+          await Promise.all([
+            triggerStorefrontRevalidation({ path: '/shop' }),
+            productId
+              ? triggerStorefrontRevalidation({ path: `/product/${productId}` })
+              : Promise.resolve(),
+          ])
+        }
+
+        return NextResponse.json({
+          success: true,
+          status: res.status,
+          exchangeOutOfStock: res.exchangeOutOfStock,
+          fallbackAction: res.fallbackAction,
+          result: res.data,
+        })
       }
-
-      if (qcCondition === 'pass' || qcCondition === 'accepted') {
-        await Promise.all([
-          triggerStorefrontRevalidation({ path: '/shop' }),
-          productId ? triggerStorefrontRevalidation({ path: `/product/${productId}` }) : Promise.resolve(),
-        ])
-      }
-
-      return NextResponse.json({ success: true, result: res.data })
-    }
-
-    if (body.stream === 'storefront') {
-      const { returnRequestId, action, qcCondition, targetShelfId, notes, productId } = body
-
-      const res = await approveAndInwardReturnRequest(adminClient, {
-        returnRequestId,
-        action,
-        qcCondition: qcCondition || 'accepted',
-        targetShelfId: targetShelfId || null,
-        operatorId: auth.userId || null,
-        notes: notes || null,
-      })
-
-      if (!res.success) {
-        return NextResponse.json(
-          { error: res.error || 'Return request action failed' },
-          { status: 422 }
-        )
-      }
-
-      if (action === 'inward_complete') {
-        await Promise.all([
-          triggerStorefrontRevalidation({ path: '/shop' }),
-          productId ? triggerStorefrontRevalidation({ path: `/product/${productId}` }) : Promise.resolve(),
-        ])
-      }
-
-      return NextResponse.json({
-        success: true,
-        status: res.status,
-        exchangeOutOfStock: res.exchangeOutOfStock,
-        fallbackAction: res.fallbackAction,
-        result: res.data,
-      })
-    }
-
-    return NextResponse.json({ error: 'Invalid return stream specified' }, { status: 400 })
+    )
   } catch (err: any) {
     return NextResponse.json(
       { error: err?.message || 'Return processing error' },

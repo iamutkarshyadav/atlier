@@ -9,32 +9,64 @@ import {
   validateStorefrontPublishReadiness,
   type ProductUpdate,
 } from '@repo/supabase/utils'
-import { resolveAdminStaffContext } from '@/lib/adminAuth'
+import { z } from 'zod'
+import { requireAdminStaff } from '@/lib/adminAuth'
 import { triggerStorefrontRevalidation } from '@/lib/revalidate'
+import { optionalUuidSchema, parseJsonBody, UUID_REGEX } from '@/lib/validation'
 
 export const dynamic = 'force-dynamic'
+
+const mediaItemSchema = z.object({
+  url: z.string().trim().min(1),
+  alt_text: z.string().trim().optional(),
+  is_primary: z.boolean().optional(),
+  display_order: z.coerce.number().int().min(0).optional(),
+})
+
+const variantPatchSchema = z.object({
+  id: optionalUuidSchema,
+  size: z.string().trim().optional(),
+  color: z.string().trim().optional().nullable(),
+  sku: z.string().trim().optional(),
+  stock: z.coerce.number().int().min(0).optional(),
+  price_override: z.union([z.coerce.number().min(0), z.literal(''), z.null()]).optional(),
+  vendor_sku: z.string().trim().optional().nullable(),
+})
+
+const merchandisePatchSchema = z.object({
+  title: z.string().trim().min(1).max(300).optional(),
+  slug: z.string().trim().max(120).optional(),
+  category_id: optionalUuidSchema,
+  description: z.string().optional().nullable(),
+  price: z.coerce.number().min(0).optional(),
+  compare_at_price: z.union([z.coerce.number().min(0), z.literal(''), z.null()]).optional(),
+  is_published: z.boolean().optional(),
+  confirmBelowCost: z.boolean().optional(),
+  is_try_on_eligible: z.boolean().optional(),
+  is_archived: z.boolean().optional(),
+  material: z.string().optional().nullable(),
+  edition: z.string().optional().nullable(),
+  image_url: z.string().optional().nullable(),
+  media: z.array(mediaItemSchema).max(20).optional(),
+  variants: z.array(variantPatchSchema).optional(),
+})
 
 function isMissingSlugColumnError(err: { code?: string; message?: string } | null | undefined): boolean {
   if (!err) return false
   return err.code === '42703' || err.code === 'PGRST204' || /slug/i.test(err.message || '')
 }
 
-/**
- * Fetch complete dossier for a garment (including unpublished inbound items) via service_role.
- */
 export async function GET(
   _req: NextRequest,
   context: { params: { id: string } }
 ) {
   try {
-    const auth = await resolveAdminStaffContext()
-    if (!auth.authorized && process.env.NODE_ENV === 'production') {
-      return NextResponse.json({ success: false, error: 'Unauthorized' }, { status: 401 })
-    }
+    const auth = await requireAdminStaff()
+    if (!auth.ok) return auth.response
 
     const productId = context.params?.id
-    if (!productId) {
-      return NextResponse.json({ success: false, error: 'Product ID required' }, { status: 400 })
+    if (!productId || !UUID_REGEX.test(productId)) {
+      return NextResponse.json({ success: false, error: 'Valid Product ID required' }, { status: 400 })
     }
 
     const supabase = createServiceRoleClient()
@@ -62,29 +94,23 @@ export async function GET(
   }
 }
 
-/**
- * Update retail pricing, MRP, per-size overrides, slug, images (up to 10), category,
- * and Storefront publish status. Enforces:
- * - Category, Price > 0, and >= 1 Image when `is_published = true`
- * - `MRP >= Selling Price`
- * - Explicit `confirmBelowCost` confirmation when base or any size override < WAC
- */
 export async function PATCH(
   req: NextRequest,
   context: { params: { id: string } }
 ) {
   try {
-    const auth = await resolveAdminStaffContext()
-    if (!auth.authorized && process.env.NODE_ENV === 'production') {
-      return NextResponse.json({ success: false, error: 'Unauthorized' }, { status: 401 })
-    }
+    const auth = await requireAdminStaff()
+    if (!auth.ok) return auth.response
 
     const productId = context.params?.id
-    if (!productId) {
-      return NextResponse.json({ success: false, error: 'Product ID required' }, { status: 400 })
+    if (!productId || !UUID_REGEX.test(productId)) {
+      return NextResponse.json({ success: false, error: 'Valid Product ID required' }, { status: 400 })
     }
 
-    const body = await req.json()
+    const parsed = await parseJsonBody(req, merchandisePatchSchema)
+    if (!parsed.ok) return parsed.response
+
+    const body = parsed.data
     const supabase = createServiceRoleClient()
 
     const [existingProdRes, existingMediaRes, existingVarsRes] = await Promise.all([
@@ -99,11 +125,9 @@ export async function PATCH(
 
     const currentProd = existingProdRes.data
     const existingVars = existingVarsRes.data || []
-    const incomingMedia:
-      | Array<{ url: string; alt_text?: string; is_primary?: boolean; display_order?: number }>
-      | undefined = Array.isArray(body.media) ? body.media.slice(0, 10) : undefined
+    const incomingMedia = Array.isArray(body.media) ? body.media.slice(0, 10) : undefined
 
-    const nextTitle = body.title !== undefined ? String(body.title).trim() : currentProd.title
+    const nextTitle = body.title !== undefined ? body.title.trim() : currentProd.title
     const nextPrice = body.price !== undefined ? Number(body.price) : Number(currentProd.price)
     const nextCompareAtMrp =
       body.compare_at_price !== undefined
@@ -125,7 +149,6 @@ export async function PATCH(
     const effectiveMediaForCheck =
       incomingMedia !== undefined ? incomingMedia : existingMediaRes.data || []
 
-    // Merge existing variant cost & prices with incoming variant overrides for accurate pricing bounds check
     const incomingVarById = new Map<string, any>()
     if (Array.isArray(body.variants)) {
       for (const v of body.variants) {
@@ -205,7 +228,6 @@ export async function PATCH(
       media: effectiveMediaForCheck,
     })
 
-    // Resolve clean editable URL slug
     let nextSlug: string | undefined
     if (body.slug !== undefined) {
       const normalized = normalizeProductSlug(String(body.slug))
@@ -249,7 +271,6 @@ export async function PATCH(
       .update(updatePayload)
       .eq('id', productId)
 
-    // Handle slug uniqueness conflict or un-migrated slug column gracefully
     if (prodUpdateErr && nextSlug) {
       if (prodUpdateErr.code === '23505') {
         ;(updatePayload as any).slug = `${nextSlug}-${productId.slice(0, 6)}`
@@ -276,7 +297,6 @@ export async function PATCH(
       )
     }
 
-    // Sync compare_at_price markdown schedule if MRP > Selling Price
     if (nextCompareAtMrp && nextPrice > 0 && nextCompareAtMrp > nextPrice) {
       try {
         await supabase
@@ -298,7 +318,6 @@ export async function PATCH(
       }
     }
 
-    // Replace product_media if provided (up to 10 images)
     if (incomingMedia !== undefined) {
       await supabase.from('product_media').delete().eq('product_id', productId)
       if (incomingMedia.length > 0) {
@@ -316,7 +335,6 @@ export async function PATCH(
       }
     }
 
-    // Update variants (price overrides / SKUs / stock) if supplied
     if (Array.isArray(body.variants) && body.variants.length > 0) {
       for (const v of body.variants) {
         if (v.id) {
@@ -327,7 +345,6 @@ export async function PATCH(
                 v.price_override === '' || v.price_override === null || v.price_override === undefined
                   ? null
                   : Number(v.price_override),
-              stock: v.stock !== undefined ? Number(v.stock) : undefined,
               vendor_sku: v.vendor_sku !== undefined ? v.vendor_sku : undefined,
               updated_at: new Date().toISOString(),
             })
@@ -341,7 +358,10 @@ export async function PATCH(
               size: v.size,
               color: v.color || null,
               stock: Number(v.stock) || 0,
-              price_override: v.price_override ?? null,
+              price_override:
+                v.price_override === '' || v.price_override === null || v.price_override === undefined
+                  ? null
+                  : Number(v.price_override),
               barcode: barcodeVal,
               barcode_data: barcodeVal,
               barcode_url: generateBarcodeDataUrl(barcodeVal),

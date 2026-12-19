@@ -26,7 +26,6 @@ import { createBrowserClient } from '@repo/supabase/browser'
 import {
   getCategories,
   partitionCategoryTree,
-  updateVariantStock,
   generateStandardBarcode,
   generateBarcodeDataUrl,
   computeGrossMarginPercent,
@@ -186,11 +185,14 @@ export default function GarmentEditStudioPage() {
     }
   }
 
-  // Adjust stock for an individual variant
+  // Adjust stock for an individual variant via shelf-backed BFF ledger endpoint
   const handleVariantStockChange = async (variantId: string, delta: number) => {
     const target = variants.find((v) => v.id === variantId)
-    if (!target) return
-    const nextStock = Math.max(0, target.stock + delta)
+    if (!target || delta === 0) return
+    const prevStock = target.stock
+    const nextStock = Math.max(0, prevStock + delta)
+    const appliedDelta = nextStock - prevStock
+    if (appliedDelta === 0) return
 
     // Optimistic UI update
     setVariants((prev) =>
@@ -198,9 +200,45 @@ export default function GarmentEditStudioPage() {
     )
 
     setUpdatingVariantId(variantId)
-    const supabase = createBrowserClient()
-    await updateVariantStock(supabase, variantId, nextStock)
-    setUpdatingVariantId(null)
+    setFeedback(null)
+    try {
+      const response = await fetch('/api/admin/storefront-inventory/adjust', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Idempotency-Key':
+            typeof crypto !== 'undefined' && crypto.randomUUID
+              ? crypto.randomUUID()
+              : `${Date.now()}-${Math.random()}`,
+        },
+        body: JSON.stringify({
+          variantId,
+          delta: appliedDelta,
+          notes: 'Garment Studio variant stock adjustment',
+        }),
+      })
+
+      const data = await response.json()
+      if (!response.ok || !data.success) {
+        throw new Error(data?.error || 'Failed to adjust shelf-backed stock')
+      }
+
+      if (typeof data.newStock === 'number') {
+        setVariants((prev) =>
+          prev.map((v) => (v.id === variantId ? { ...v, stock: data.newStock } : v))
+        )
+      }
+    } catch (err: any) {
+      setVariants((prev) =>
+        prev.map((v) => (v.id === variantId ? { ...v, stock: prevStock } : v))
+      )
+      setFeedback({
+        type: 'error',
+        message: err?.message || 'Failed to adjust shelf-backed stock',
+      })
+    } finally {
+      setUpdatingVariantId(null)
+    }
   }
 
   // Save all changes via Storefront Inventory Merchandise API (enforces publish guardrails + ISR revalidation)
@@ -267,7 +305,7 @@ export default function GarmentEditStudioPage() {
         media: mediaList.map((m, idx) => ({
           url: m.url,
           alt_text: m.alt_text || title,
-          is_primary: m.url === primaryImageUrl || idx === 0,
+          is_primary: primaryImageUrl ? m.url === primaryImageUrl : idx === 0,
           display_order: idx,
         })),
       }
@@ -692,7 +730,7 @@ export default function GarmentEditStudioPage() {
             {/* Media Thumbnails Grid */}
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
               {mediaList.map((m, idx) => {
-                const isPrimary = m.url === primaryImageUrl || idx === 0
+                const isPrimary = primaryImageUrl ? m.url === primaryImageUrl : idx === 0
                 return (
                   <div
                     key={idx}

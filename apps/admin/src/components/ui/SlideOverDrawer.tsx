@@ -14,6 +14,14 @@ interface SlideOverDrawerProps {
   width?: string // e.g. 'max-w-xl' or 'max-w-2xl'
 }
 
+const WIDTH_CLASS_MAP: Record<string, string> = {
+  sm: 'max-w-sm',
+  md: 'max-w-md',
+  lg: 'max-w-lg',
+  xl: 'max-w-xl',
+  '2xl': 'max-w-2xl',
+}
+
 export function SlideOverDrawer({
   isOpen,
   onClose,
@@ -25,6 +33,7 @@ export function SlideOverDrawer({
   width = 'max-w-xl',
 }: SlideOverDrawerProps) {
   const desc = subtitle || description
+  const resolvedWidth = WIDTH_CLASS_MAP[width] || width
   // Close on Escape key
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -49,7 +58,7 @@ export function SlideOverDrawer({
 
       <div className="fixed inset-y-0 right-0 max-w-full flex pl-10">
         <div
-          className={`w-screen ${width} bg-chrome-900 border-l border-chrome-800 flex flex-col shadow-2xl animate-in slide-in-from-right duration-200`}
+          className={`w-screen ${resolvedWidth} bg-chrome-900 border-l border-chrome-800 flex flex-col shadow-2xl animate-in slide-in-from-right duration-200`}
         >
           {/* Header */}
           <div className="px-6 py-4 border-b border-chrome-800 flex items-start justify-between bg-chrome-950">

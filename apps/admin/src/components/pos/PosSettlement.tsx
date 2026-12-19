@@ -1,20 +1,19 @@
 'use client'
 
-import React, { useState } from 'react'
+import React from 'react'
 import {
   CreditCard,
   QrCode,
   Banknote,
   Layers,
   Check,
-  CheckCircle2,
   AlertCircle,
   Clock,
-  Printer,
-  Sparkles,
 } from 'lucide-react'
 import { type PaymentMethod } from './PosTypes'
 import { formatINR } from '@repo/supabase/utils'
+
+export type SplitTenderMethod = 'cash' | 'card' | 'upi'
 
 interface PosSettlementProps {
   subtotal: number
@@ -31,6 +30,14 @@ interface PosSettlementProps {
   onChangeCardAuthRef: (val: string) => void
   upiRefNumber: string
   onChangeUpiRefNumber: (val: string) => void
+  splitMethod1: SplitTenderMethod
+  onChangeSplitMethod1: (method: SplitTenderMethod) => void
+  splitAmount1: string
+  onChangeSplitAmount1: (val: string) => void
+  splitMethod2: SplitTenderMethod
+  onChangeSplitMethod2: (method: SplitTenderMethod) => void
+  splitAmount2: string
+  onChangeSplitAmount2: (val: string) => void
   isCheckingOut: boolean
   checkoutError: string | null
   onCheckout: () => void
@@ -52,18 +59,24 @@ export function PosSettlement({
   onChangeCardAuthRef,
   upiRefNumber,
   onChangeUpiRefNumber,
+  splitMethod1,
+  onChangeSplitMethod1,
+  splitAmount1,
+  onChangeSplitAmount1,
+  splitMethod2,
+  onChangeSplitMethod2,
+  splitAmount2,
+  onChangeSplitAmount2,
   isCheckingOut,
   checkoutError,
   onCheckout,
   hasItems,
 }: PosSettlementProps) {
-  // Split tender state
-  const [splitMethod1, setSplitMethod1] = useState<'cash' | 'card'>('cash')
-  const [splitAmount1, setSplitAmount1] = useState<string>('')
-  const [splitMethod2, setSplitMethod2] = useState<'card' | 'upi'>('upi')
-
   const splitVal1 = parseFloat(splitAmount1) || 0
-  const splitBalance2 = Math.max(0, grandTotal - splitVal1)
+  const splitVal2 = parseFloat(splitAmount2) || 0
+  const splitSum = splitVal1 + splitVal2
+  const splitDiff = grandTotal - splitSum
+  const isSplitBalanced = Math.abs(splitDiff) < 0.01 && splitVal1 > 0 && splitVal2 > 0
 
   const handleQuickCashPreset = (amount: number) => {
     onChangeCashTendered(amount.toFixed(2))
@@ -309,29 +322,72 @@ export function PosSettlement({
 
         {/* Split Tender Mode */}
         {paymentMode === 'split' && (
-          <div className="space-y-2">
-            <span className="font-semibold text-zinc-200 text-2xs block">
-              Split Transaction Across Multiple Tenders
-            </span>
+          <div className="space-y-2.5">
+            <div className="flex items-center justify-between">
+              <span className="font-semibold text-zinc-200 text-2xs">
+                Split Transaction Across Two Tenders
+              </span>
+              <span
+                className={`text-3xs font-mono ${
+                  isSplitBalanced ? 'text-emerald-400' : 'text-amber-400'
+                }`}
+              >
+                {isSplitBalanced
+                  ? 'Balanced'
+                  : splitDiff > 0
+                    ? `Short by ${formatINR(splitDiff)}`
+                    : `Over by ${formatINR(Math.abs(splitDiff))}`}
+              </span>
+            </div>
 
             <div className="grid grid-cols-2 gap-2 text-2xs">
-              <div className="space-y-1">
-                <label className="text-3xs text-zinc-400 block">Tender 1 ({splitMethod1.toUpperCase()})</label>
+              <div className="space-y-1.5">
+                <select
+                  value={splitMethod1}
+                  onChange={(e) => onChangeSplitMethod1(e.target.value as SplitTenderMethod)}
+                  className="w-full bg-chrome-900 border border-chrome-800 rounded px-2 py-1 text-2xs text-zinc-200 font-mono"
+                >
+                  <option value="cash">Tender 1: CASH</option>
+                  <option value="card">Tender 1: CARD</option>
+                  <option value="upi">Tender 1: UPI</option>
+                </select>
                 <input
                   type="number"
-                  step="any"
+                  step="0.01"
+                  min="0"
                   value={splitAmount1}
-                  onChange={(e) => setSplitAmount1(e.target.value)}
+                  onChange={(e) => {
+                    const val = e.target.value
+                    onChangeSplitAmount1(val)
+                    const num = parseFloat(val)
+                    if (!Number.isNaN(num) && num >= 0 && num <= grandTotal) {
+                      onChangeSplitAmount2(Math.max(0, grandTotal - num).toFixed(2))
+                    }
+                  }}
                   placeholder={(grandTotal / 2).toFixed(2)}
                   className="w-full bg-chrome-900 border border-chrome-800 rounded px-2 py-1 text-zinc-100 font-mono"
                 />
               </div>
 
-              <div className="space-y-1">
-                <label className="text-3xs text-zinc-400 block">Tender 2 ({splitMethod2.toUpperCase()})</label>
-                <div className="w-full bg-chrome-900 border border-chrome-800 rounded px-2 py-1 text-emerald-400 font-mono font-bold">
-                  {formatINR(splitBalance2)}
-                </div>
+              <div className="space-y-1.5">
+                <select
+                  value={splitMethod2}
+                  onChange={(e) => onChangeSplitMethod2(e.target.value as SplitTenderMethod)}
+                  className="w-full bg-chrome-900 border border-chrome-800 rounded px-2 py-1 text-2xs text-zinc-200 font-mono"
+                >
+                  <option value="upi">Tender 2: UPI</option>
+                  <option value="card">Tender 2: CARD</option>
+                  <option value="cash">Tender 2: CASH</option>
+                </select>
+                <input
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  value={splitAmount2}
+                  onChange={(e) => onChangeSplitAmount2(e.target.value)}
+                  placeholder={Math.max(0, grandTotal - splitVal1).toFixed(2)}
+                  className="w-full bg-chrome-900 border border-chrome-800 rounded px-2 py-1 text-emerald-400 font-mono font-bold"
+                />
               </div>
             </div>
           </div>

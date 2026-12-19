@@ -1,54 +1,41 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { createServerSupabaseClient, createServiceRoleClient } from '@repo/supabase/server'
+import { createServiceRoleClient } from '@repo/supabase/server'
 import type { UserRole } from '@repo/supabase/types'
+import { z } from 'zod'
+import { requireAdminStaff } from '@/lib/adminAuth'
+import { parseJsonBody } from '@/lib/validation'
 
 export const dynamic = 'force-dynamic'
+
+const createUserSchema = z.object({
+  name: z.string().trim().min(1, 'Name is required').max(150),
+  email: z.string().trim().email('Valid email is required'),
+  password: z.string().min(6, 'Password must be at least 6 characters').max(200),
+  role: z
+    .enum([
+      'admin',
+      'warehouse_manager',
+      'store_manager',
+      'pos_cashier',
+      'delivery_partner',
+      'delivery',
+      'customer',
+    ])
+    .default('admin'),
+})
 
 export async function POST(req: NextRequest) {
   try {
     // 1. Authoritative admin session verification
-    const serverSupabase = await createServerSupabaseClient()
-    const {
-      data: { user: adminUser },
-      error: authErr,
-    } = await serverSupabase.auth.getUser()
-
-    if (authErr || !adminUser) {
-      return NextResponse.json(
-        { error: 'Unauthorized: Valid administrator session required' },
-        { status: 401 }
-      )
-    }
-
-    const { data: profile } = await serverSupabase
-      .from('users')
-      .select('role')
-      .eq('id', adminUser.id)
-      .single()
-
-    const callerRole = profile?.role || adminUser.app_metadata?.role
-    if (callerRole !== 'admin') {
-      return NextResponse.json(
-        { error: 'Forbidden: Sovereign administrator privileges required' },
-        { status: 403 }
-      )
-    }
+    const auth = await requireAdminStaff({ allowedRoles: ['admin'], enforceInDev: true })
+    if (!auth.ok) return auth.response
 
     // 2. Parse request payload
-    const body = await req.json()
-    const { name, email, password, role = 'admin' } = body
+    const parsed = await parseJsonBody(req, createUserSchema)
+    if (!parsed.ok) return parsed.response
 
-    if (!email || !email.includes('@') || !name || !password) {
-      return NextResponse.json(
-        { error: 'Name, valid email, and initial password are required' },
-        { status: 400 }
-      )
-    }
-
-    const validRoles: UserRole[] = ['admin', 'delivery_partner', 'delivery', 'customer']
-    const assignedRole: UserRole = validRoles.includes(role)
-      ? (role === 'delivery' ? 'delivery_partner' : role)
-      : 'customer'
+    const { name, email, password, role } = parsed.data
+    const assignedRole = (role === 'delivery' ? 'delivery_partner' : role) as UserRole
 
     const adminClient = createServiceRoleClient()
 

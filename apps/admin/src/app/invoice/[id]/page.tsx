@@ -76,8 +76,31 @@ export default function LuxuryInvoicePage({ params }: InvoicePageProps) {
   const trackingCode = order.tracking_barcode || `ATL-TRK-${order.id.slice(0, 8).toUpperCase()}`
   const invoiceNum = order.invoice_number || `INV-2026-${order.id.slice(0, 4).toUpperCase()}`
   const isTryOn = order.delivery_mode === 'try_on'
-  const recipientName = order.user?.name || (order.shipping_address ? order.shipping_address.split(',')[0] : 'Valued Patron')
-  const recipientPhone = order.user?.phone || '+1 (415) 555-0192'
+
+  const billingJson =
+    order.billing_address_json && typeof order.billing_address_json === 'object' && !Array.isArray(order.billing_address_json)
+      ? (order.billing_address_json as Record<string, any>)
+      : null
+  const loc = order.fulfillment_location || order.source_location
+  const entityAddress = loc
+    ? `${loc.address_line1}${loc.address_line2 ? `, ${loc.address_line2}` : ''}, ${loc.city}, ${loc.state} ${loc.pincode}`
+    : 'No. 42, 12th Main Road, Indiranagar, Bengaluru, Karnataka 560038'
+  const entityGstin = loc?.gstin || '29AAAAA0000A1Z5'
+
+  const recipientName =
+    order.user?.name ||
+    billingJson?.name ||
+    (order.shipping_address ? order.shipping_address.split(',')[0] : 'Valued Patron')
+  const recipientPhone = order.user?.phone || billingJson?.phone || 'N/A'
+
+  const realizedSubtotal = items.reduce((sum, item) => {
+    const isBillable = !isTryOn || item.is_kept !== false
+    if (!isBillable) return sum
+    const unitAmt = Number(item.final_unit_price ?? item.unit_price ?? 0)
+    return sum + unitAmt * (item.quantity || 1)
+  }, 0)
+  const displayGross = Number(order.original_total || realizedSubtotal || order.total || 0)
+  const displayTotal = Number(order.total || realizedSubtotal || 0)
 
   return (
     <div className="min-h-screen bg-[#08080A] text-white py-8 px-4 sm:px-6 font-sans">
@@ -122,13 +145,18 @@ export default function LuxuryInvoicePage({ params }: InvoicePageProps) {
         <div className="border-b-2 border-black pb-8 flex flex-col sm:flex-row justify-between items-start gap-6">
           <div>
             <span className="text-[10px] uppercase tracking-widest font-mono text-neutral-500 block">
-              MAISON DE CRÉATION HAUTE COUTURE
+              HAUTE COUTURE &amp; CURATED WEARABLE WORKS
             </span>
             <h1 className="font-sans text-3xl sm:text-4xl font-black uppercase tracking-tight text-black mt-1">
-              ATELIER GUSTAVO
+              ATELIER LUXURY RETAIL
             </h1>
             <p className="text-xs text-neutral-600 font-sans mt-0.5">
-              42 Rue de Sèvres, 75007 Paris • France • contact@ateliergustavo.com
+              {loc ? `${loc.name} • ` : 'Bengaluru Atelier • '}
+              {entityAddress}
+            </p>
+            <p className="text-[11px] text-neutral-600 font-mono mt-0.5">
+              GSTIN: {entityGstin}
+              {loc?.phone ? ` • Tel: ${loc.phone}` : ''}
             </p>
           </div>
 
@@ -199,16 +227,17 @@ export default function LuxuryInvoicePage({ params }: InvoicePageProps) {
                 <th className="p-3">Garment Piece & Silhouette</th>
                 <th className="p-3 text-center">Size Matrix</th>
                 <th className="p-3 text-right">Unit Price</th>
-                <th className="p-3 text-center">Try-On Outcome</th>
+                <th className="p-3 text-center">Disposition</th>
                 <th className="p-3 text-right">Realized Amount</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-black/10 font-sans">
               {items.map((item) => {
-                const isKept = item.is_kept === true
                 const isReturned = item.is_kept === false
-                const isPending = item.is_kept === null
-                const lineTotal = isKept ? Number(item.unit_price) * (item.quantity || 1) : 0
+                const isBillable = !isTryOn || item.is_kept !== false
+                const isPendingTryOn = isTryOn && item.is_kept === null
+                const unitPrice = Number(item.final_unit_price ?? item.unit_price ?? 0)
+                const lineTotal = isBillable ? unitPrice * (item.quantity || 1) : 0
 
                 return (
                   <tr key={item.id} className="hover:bg-neutral-50">
@@ -242,15 +271,11 @@ export default function LuxuryInvoicePage({ params }: InvoicePageProps) {
                     </td>
 
                     <td className="p-3 text-right font-mono text-neutral-800">
-                      {formatINR(item.unit_price)}
+                      {formatINR(unitPrice)}
                     </td>
 
                     <td className="p-3 text-center font-mono">
-                      {isKept ? (
-                        <span className="inline-block px-2 py-0.5 bg-emerald-100 text-emerald-900 border border-emerald-300 text-[10px] font-bold uppercase tracking-wider">
-                          ✓ Kept by Customer
-                        </span>
-                      ) : isReturned ? (
+                      {isReturned ? (
                         <div className="space-y-0.5">
                           <span className="inline-block px-2 py-0.5 bg-rose-100 text-rose-900 border border-rose-300 text-[10px] font-bold uppercase tracking-wider">
                             ✕ Returned
@@ -261,9 +286,13 @@ export default function LuxuryInvoicePage({ params }: InvoicePageProps) {
                             </p>
                           )}
                         </div>
-                      ) : (
+                      ) : isPendingTryOn ? (
                         <span className="inline-block px-2 py-0.5 bg-amber-100 text-amber-900 border border-amber-300 text-[10px] font-bold uppercase tracking-wider">
                           Fitting Pending
+                        </span>
+                      ) : (
+                        <span className="inline-block px-2 py-0.5 bg-emerald-100 text-emerald-900 border border-emerald-300 text-[10px] font-bold uppercase tracking-wider">
+                          {isTryOn ? '✓ Kept by Customer' : '✓ Confirmed'}
                         </span>
                       )}
                     </td>
@@ -287,20 +316,20 @@ export default function LuxuryInvoicePage({ params }: InvoicePageProps) {
           <div className="w-full sm:w-80 space-y-2 text-xs font-mono border-t-2 border-black pt-4">
             <div className="flex justify-between text-neutral-600">
               <span>Gross Order Value:</span>
-              <span className="font-bold">{formatINR(order.original_total || order.total)}</span>
+              <span className="font-bold">{formatINR(displayGross)}</span>
             </div>
 
-            {order.original_total && order.original_total > order.total && (
+            {order.original_total && order.original_total > displayTotal && (
               <div className="flex justify-between text-rose-600">
-                <span>Returned Items Credit:</span>
+                <span>Returned / Discount Credit:</span>
                 <span className="font-bold">
-                  -{formatINR(Number(order.original_total) - Number(order.total))}
+                  -{formatINR(Number(order.original_total) - displayTotal)}
                 </span>
               </div>
             )}
 
             <div className="flex justify-between text-neutral-600">
-              <span>GST (CGST 6% + SGST 6%):</span>
+              <span>GST (CGST + SGST / IGST):</span>
               <span className="font-bold">{formatINR(order.tax_amount || 0)}</span>
             </div>
 
@@ -313,7 +342,7 @@ export default function LuxuryInvoicePage({ params }: InvoicePageProps) {
 
             <div className="flex justify-between border-t-2 border-black pt-3 text-sm font-black text-black">
               <span className="uppercase">Net Realized Total:</span>
-              <span className="text-base">{formatINR(order.total)}</span>
+              <span className="text-base">{formatINR(displayTotal)}</span>
             </div>
           </div>
         </div>
@@ -334,7 +363,7 @@ export default function LuxuryInvoicePage({ params }: InvoicePageProps) {
 
         {/* Legal Atelier Footer */}
         <div className="mt-8 pt-6 border-t border-black/10 flex flex-col sm:flex-row justify-between items-center text-[9px] font-mono text-neutral-500 gap-2">
-          <span>Atelier Gustavo SAS • SIRET 849 201 392 00018 • TVA FR 32 849201392</span>
+          <span>Atelier Luxury Retail Pvt Ltd • {entityAddress} • GSTIN: {entityGstin}</span>
           <span>Certified Commercial Invoice • Preserved on Atelier Cloud</span>
         </div>
       </div>

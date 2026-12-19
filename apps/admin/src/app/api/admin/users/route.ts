@@ -1,12 +1,37 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createServiceRoleClient } from '@repo/supabase/server'
+import { z } from 'zod'
+import { requireAdminStaff } from '@/lib/adminAuth'
+import { parseJsonBody, parseSearchParams, uuidSchema } from '@/lib/validation'
 
 export const dynamic = 'force-dynamic'
 
+const usersQuerySchema = z.object({
+  role: z.string().trim().max(200).optional(),
+})
+
+const patchUserRoleSchema = z.object({
+  userId: uuidSchema,
+  role: z.enum([
+    'admin',
+    'warehouse_manager',
+    'store_manager',
+    'pos_cashier',
+    'delivery_partner',
+    'delivery',
+    'customer',
+  ]),
+})
+
 export async function GET(req: NextRequest) {
   try {
-    const { searchParams } = new URL(req.url)
-    const roleParam = searchParams.get('role')
+    const auth = await requireAdminStaff({ allowedRoles: ['admin', 'warehouse_manager', 'store_manager'] })
+    if (!auth.ok) return auth.response
+
+    const query = parseSearchParams(req.url, usersQuerySchema)
+    if (!query.ok) return query.response
+
+    const roleParam = query.data.role
     const supabase = createServiceRoleClient()
 
     // Query all users from the public.users table
@@ -49,19 +74,21 @@ export async function GET(req: NextRequest) {
 
 export async function PATCH(req: NextRequest) {
   try {
-    const body = await req.json()
-    const { userId, role } = body
-    if (!userId || !role) {
-      return NextResponse.json({ error: 'Missing userId or role' }, { status: 400 })
-    }
+    const auth = await requireAdminStaff({ allowedRoles: ['admin'] })
+    if (!auth.ok) return auth.response
 
-    // Map delivery_partner to delivery for PostgreSQL enum compliance
-    const sanitizedRole = role === 'delivery_partner' ? 'delivery' : role
+    const parsed = await parseJsonBody(req, patchUserRoleSchema)
+    if (!parsed.ok) return parsed.response
+
+    const { userId, role } = parsed.data
+
+    // Normalize legacy 'delivery' alias to canonical 'delivery_partner'
+    const canonicalRole = role === 'delivery' ? 'delivery_partner' : role
 
     const supabase = createServiceRoleClient()
     const { data, error } = await supabase
       .from('users')
-      .update({ role: sanitizedRole as any, updated_at: new Date().toISOString() })
+      .update({ role: canonicalRole as any, updated_at: new Date().toISOString() })
       .eq('id', userId)
       .select()
       .maybeSingle()
@@ -69,7 +96,17 @@ export async function PATCH(req: NextRequest) {
     if (error) {
       return NextResponse.json({ error: error.message }, { status: 400 })
     }
-    return NextResponse.json({ success: true, user: data }, { status: 200 })
+
+    // Keep Supabase Auth JWT claims aligned with public.users.role
+    const { error: authSyncErr } = await supabase.auth.admin.updateUserById(userId, {
+      user_metadata: { role: canonicalRole },
+      app_metadata: { role: canonicalRole },
+    })
+    if (authSyncErr) {
+      console.warn('Auth metadata role sync note:', authSyncErr.message)
+    }
+
+    return NextResponse.json({ success: true, user: data, role: canonicalRole }, { status: 200 })
   } catch (err: any) {
     return NextResponse.json({ error: err?.message || 'Failed to update user' }, { status: 500 })
   }

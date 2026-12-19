@@ -1,21 +1,48 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createServiceRoleClient } from '@repo/supabase/server'
 import { roundCurrency } from '@repo/supabase'
+import { z } from 'zod'
+import { requireAdminStaff } from '@/lib/adminAuth'
+import { optionalUuidSchema, parseJsonBody } from '@/lib/validation'
 
 export const dynamic = 'force-dynamic'
 
+const simulateRuleSchema = z.object({
+  target_type: z.string().trim().min(1),
+  match_operator: z.enum(['include', 'exclude']).default('include'),
+  target_values: z.array(z.string().trim()).optional().default([]),
+})
+
+const simulatePromotionSchema = z.object({
+  discount_type: z
+    .enum(['percentage', 'fixed', 'fixed_amount', 'fixed_price', 'free_shipping'])
+    .default('percentage'),
+  discount_value: z.coerce.number().min(0).default(0),
+  max_discount_amount: z.coerce.number().min(0).nullable().optional(),
+  enforce_margin_floor: z.boolean().default(true),
+  category_id: optionalUuidSchema,
+  collection_id: optionalUuidSchema,
+  min_order_subtotal: z.coerce.number().min(0).default(0),
+  rules: z.array(simulateRuleSchema).optional().default([]),
+})
+
 export async function POST(req: NextRequest) {
   try {
-    const body = await req.json()
+    const auth = await requireAdminStaff()
+    if (!auth.ok) return auth.response
+
+    const parsed = await parseJsonBody(req, simulatePromotionSchema)
+    if (!parsed.ok) return parsed.response
+
     const {
-      discount_type = 'percentage',
-      discount_value = 0,
+      discount_type,
+      discount_value,
       max_discount_amount = null,
-      enforce_margin_floor = true,
+      enforce_margin_floor,
       category_id,
       collection_id,
-      min_order_subtotal = 0,
-    } = body
+      rules,
+    } = parsed.data
 
     const supabase = createServiceRoleClient()
 
@@ -28,20 +55,104 @@ export async function POST(req: NextRequest) {
         price,
         cost_price,
         category_id,
+        category,
+        is_try_on_eligible,
         variants:product_variants(id, sku, size, cost_price)
       `)
       .order('price', { ascending: false })
-      .limit(60)
+      .limit(100)
 
     if (category_id) {
       query = query.eq('category_id', category_id)
     }
 
-    const { data: products, error } = await query
+    const { data: rawProducts, error } = await query
 
     if (error) {
       return NextResponse.json({ error: error.message }, { status: 400 })
     }
+
+    // Resolve collection memberships when rules reference collections
+    const collectionTargetIds = new Set<string>(
+      collection_id ? [collection_id] : []
+    )
+    for (const r of rules) {
+      if (r.target_type === 'collection') {
+        r.target_values.forEach((v) => v && collectionTargetIds.add(v))
+      }
+    }
+
+    const collectionProductMap = new Map<string, Set<string>>()
+    const collectionCategoryMap = new Map<string, Set<string>>()
+    if (collectionTargetIds.size > 0) {
+      const colIds = Array.from(collectionTargetIds)
+      const [{ data: colProds }, { data: colCats }] = await Promise.all([
+        supabase
+          .from('collection_products')
+          .select('collection_id, product_id')
+          .in('collection_id', colIds),
+        supabase
+          .from('collection_categories')
+          .select('collection_id, category_id')
+          .in('collection_id', colIds),
+      ])
+      for (const cp of colProds || []) {
+        if (!collectionProductMap.has(cp.collection_id)) {
+          collectionProductMap.set(cp.collection_id, new Set())
+        }
+        collectionProductMap.get(cp.collection_id)!.add(cp.product_id)
+      }
+      for (const cc of colCats || []) {
+        if (!collectionCategoryMap.has(cc.collection_id)) {
+          collectionCategoryMap.set(cc.collection_id, new Set())
+        }
+        collectionCategoryMap.get(cc.collection_id)!.add(cc.category_id)
+      }
+    }
+
+    const matchesRule = (prod: any, rule: z.infer<typeof simulateRuleSchema>) => {
+      const vals = rule.target_values || []
+      switch (rule.target_type) {
+        case 'entire_order':
+          return true
+        case 'category':
+          return Boolean(prod.category_id && vals.includes(prod.category_id))
+        case 'subcategory':
+          return Boolean(
+            (prod.category_id && vals.includes(prod.category_id)) ||
+              (prod.category && vals.some((v) => v.toLowerCase() === String(prod.category).toLowerCase()))
+          )
+        case 'collection':
+          return vals.some(
+            (colId) =>
+              collectionProductMap.get(colId)?.has(prod.id) ||
+              (prod.category_id && collectionCategoryMap.get(colId)?.has(prod.category_id))
+          )
+        case 'try_on_eligible':
+          return prod.is_try_on_eligible !== false
+        case 'specific_sku': {
+          const skus = (prod.variants || []).map((v: any) => String(v.sku || '').toUpperCase())
+          return vals.some((v) => skus.includes(v.toUpperCase()))
+        }
+        default:
+          return true
+      }
+    }
+
+    const includeRules = rules.filter((r) => r.match_operator === 'include')
+    const excludeRules = rules.filter((r) => r.match_operator === 'exclude')
+
+    const products = (rawProducts || []).filter((prod: any) => {
+      if (excludeRules.some((r) => matchesRule(prod, r))) return false
+      if (includeRules.length === 0) return true
+      // Group include rules by target_type: AND across types, OR within the same type
+      const byType = new Map<string, z.infer<typeof simulateRuleSchema>[]>()
+      for (const r of includeRules) {
+        if (!byType.has(r.target_type)) byType.set(r.target_type, [])
+        byType.get(r.target_type)!.push(r)
+      }
+      return Array.from(byType.values()).every((group) => group.some((r) => matchesRule(prod, r)))
+    })
 
     if (!products || products.length === 0) {
       return NextResponse.json({

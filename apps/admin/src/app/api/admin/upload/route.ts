@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createServiceRoleClient } from '@repo/supabase/server'
+import { requireAdminStaff } from '@/lib/adminAuth'
 
 export const dynamic = 'force-dynamic'
 
@@ -26,6 +27,9 @@ const ALLOWED_FOLDERS = new Set(['products', 'categories', 'collections', 'banne
 
 export async function POST(req: NextRequest) {
   try {
+    const auth = await requireAdminStaff()
+    if (!auth.ok) return auth.response
+
     const formData = await req.formData()
     const file = formData.get('file') as File | null
     const requestedFolder = ((formData.get('folder') as string | null) || 'products').toLowerCase().trim()

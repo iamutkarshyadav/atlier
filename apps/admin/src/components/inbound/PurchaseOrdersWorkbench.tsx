@@ -30,7 +30,6 @@ import { Button } from '@repo/ui'
 import { createBrowserClient } from '@repo/supabase/browser'
 import {
   getPurchaseOrderItems,
-  receiveSplitGrnAndPutaway,
   type PurchaseOrder,
   type PurchaseOrderItem,
   type Supplier,
@@ -38,7 +37,7 @@ import {
   type Shelf,
   type Product,
   type Category,
-  type SplitItemReceivePayload,
+  type PutawaySuggestion,
 } from '@repo/supabase/utils'
 import { StatusBadge } from '@/components/ui/StatusBadge'
 import { SlideOverDrawer } from '@/components/ui/SlideOverDrawer'
@@ -107,7 +106,24 @@ interface GrnLineItemState {
   allocations: LocationAllocationDraft[]
 }
 
-export function PurchaseOrdersWorkbench() {
+export interface LaunchGrnFromAsn {
+  poId: string
+  asnId: string
+  challanNo?: string
+  freightCost?: number
+  dutyCost?: number
+  otherLandedCost?: number
+}
+
+interface PurchaseOrdersWorkbenchProps {
+  launchGrnFromAsn?: LaunchGrnFromAsn | null
+  onAsnGrnLaunched?: () => void
+}
+
+export function PurchaseOrdersWorkbench({
+  launchGrnFromAsn,
+  onAsnGrnLaunched,
+}: PurchaseOrdersWorkbenchProps = {}) {
   const [purchaseOrders, setPurchaseOrders] = useState<PurchaseOrder[]>([])
   const [suppliers, setSuppliers] = useState<Supplier[]>([])
   const [locations, setLocations] = useState<StoreLocation[]>([])
@@ -135,9 +151,14 @@ export function PurchaseOrdersWorkbench() {
   const [activePOForGrn, setActivePOForGrn] = useState<PurchaseOrder | null>(null)
   const [grnItems, setGrnItems] = useState<GrnLineItemState[]>([])
   const [grnChallanNumber, setGrnChallanNumber] = useState('')
+  const [grnFreightCost, setGrnFreightCost] = useState('0')
+  const [grnDutyCost, setGrnDutyCost] = useState('0')
+  const [grnOtherCost, setGrnOtherCost] = useState('0')
+  const [grnAsnId, setGrnAsnId] = useState<string | null>(null)
   const [isCommittingGrn, setIsCommittingGrn] = useState(false)
   const [grnError, setGrnError] = useState<string | null>(null)
   const [grnSuccess, setGrnSuccess] = useState<string | null>(null)
+  const [grnSuggestions, setGrnSuggestions] = useState<Record<string, PutawaySuggestion | null>>({})
 
   // Modal 3: Print A4 Purchase Order
   const [printData, setPrintData] = useState<PurchaseOrderPrintData | null>(null)
@@ -194,6 +215,15 @@ export function PurchaseOrdersWorkbench() {
   useEffect(() => {
     loadData()
   }, [])
+
+  useEffect(() => {
+    if (!launchGrnFromAsn || purchaseOrders.length === 0) return
+    const targetPo = purchaseOrders.find((p) => p.id === launchGrnFromAsn.poId)
+    if (targetPo) {
+      void openGrnWorkspace(targetPo, launchGrnFromAsn)
+      onAsnGrnLaunched?.()
+    }
+  }, [launchGrnFromAsn, purchaseOrders])
 
   // Hardware Scanner Integration for GRN Putaway Workspace
   useBarcodeScanner({
@@ -461,25 +491,34 @@ export function PurchaseOrdersWorkbench() {
   }
 
   // Open Receive GRN & Multi-Location Split Putaway Workspace
-  const openGrnWorkspace = async (po: PurchaseOrder) => {
+  const openGrnWorkspace = async (po: PurchaseOrder, asnOverrides?: LaunchGrnFromAsn | null) => {
     setActivePOForGrn(po)
     setGrnError(null)
     setGrnSuccess(null)
-    setGrnChallanNumber(`DC-${po.po_number.replace('PO-', '')}`)
+    setGrnChallanNumber(asnOverrides?.challanNo || `DC-${po.po_number.replace('PO-', '')}`)
+    setGrnFreightCost(String(asnOverrides?.freightCost ?? 0))
+    setGrnDutyCost(String(asnOverrides?.dutyCost ?? 0))
+    setGrnOtherCost(String(asnOverrides?.otherLandedCost ?? 0))
+    setGrnAsnId(asnOverrides?.asnId || null)
 
     try {
       const supabase = createBrowserClient()
-      // Fetch actual items belonging to this PO
-      const poItems = await getPurchaseOrderItems(supabase, po.id)
+      // Fetch actual line items belonging to this PO from authenticated server API
+      const itemsRes = await fetch(`/api/admin/purchase-orders?poId=${encodeURIComponent(po.id)}`, {
+        cache: 'no-store',
+      }).then((r) => r.json()).catch(() => null)
+      const poItems =
+        Array.isArray(itemsRes?.items) && itemsRes.items.length > 0
+          ? itemsRes.items
+          : await getPurchaseOrderItems(supabase, po.id)
 
       if (poItems && poItems.length > 0) {
         setGrnItems(
-          poItems.map((item) => {
+          poItems.map((item: any) => {
             const pendingQty = Math.max(0, item.quantity_ordered - (item.quantity_received || 0))
-            const initialAllocations: LocationAllocationDraft[] = locations.map((loc, idx) => {
+            const initialAllocations: LocationAllocationDraft[] = locations.map((loc) => {
               const locShelves = shelvesByLocation[loc.id] || []
               const isWarehouse = loc.type === 'warehouse' || loc.code.includes('WH')
-              // Default: allocate 100% to primary hub warehouse, 0 to others
               return {
                 locationId: loc.id,
                 locationCode: loc.code,
@@ -495,46 +534,54 @@ export function PurchaseOrdersWorkbench() {
               variantId: item.variant_id,
               sku: item.variant?.sku || `SKU-ITEM-${item.id.slice(0, 4)}`,
               title: item.variant?.product?.title || 'Garment Item',
-              size: item.variant?.size || '48',
+              size: item.variant?.size || 'OS',
               orderedQty: item.quantity_ordered,
               receivedSoFar: item.quantity_received || 0,
               acceptedQty: pendingQty,
               rejectedQty: 0,
-              unitCost: Number(item.unit_cost) || 120,
+              unitCost: Number(item.unit_cost) || 0,
               allocations: initialAllocations,
             }
           })
         )
-      } else {
-        // Fallback for seed / mock POs
-        const defaultAllocations: LocationAllocationDraft[] = locations.map((loc) => {
-          const locShelves = shelvesByLocation[loc.id] || []
-          const isWarehouse = loc.type === 'warehouse' || loc.code.includes('WH')
-          return {
-            locationId: loc.id,
-            locationCode: loc.code,
-            locationName: loc.name,
-            locationType: loc.type,
-            shelfId: locShelves[0]?.id || '',
-            qty: isWarehouse ? 10 : 0,
-          }
-        })
 
-        setGrnItems([
-          {
-            orderItemId: undefined,
-            variantId: 'a2000000-0000-0000-0000-000000000001',
-            sku: 'SKU-COAT-BLK-48',
-            title: 'Cashmere Double-Breasted Overcoat',
-            size: '48',
-            orderedQty: 10,
-            receivedSoFar: 0,
-            acceptedQty: 10,
-            rejectedQty: 0,
-            unitCost: 150,
-            allocations: defaultAllocations,
-          },
-        ])
+        // Fetch directed putaway suggestions for each item x location in background
+        const pairs: Array<{ key: string; locationId: string; variantId: string; qty: number }> = []
+        for (const item of poItems) {
+          if (!item?.variant_id) continue
+          const pendingQty = Math.max(1, item.quantity_ordered - (item.quantity_received || 0))
+          for (const loc of locations) {
+            pairs.push({
+              key: `${loc.id}:${item.variant_id}`,
+              locationId: loc.id,
+              variantId: item.variant_id,
+              qty: pendingQty,
+            })
+          }
+        }
+        void Promise.all(
+          pairs.map(async (pair) => {
+            try {
+              const res = await fetch(
+                `/api/admin/shelves/suggest-putaway?locationId=${encodeURIComponent(pair.locationId)}&variantId=${encodeURIComponent(pair.variantId)}&quantity=${pair.qty}`,
+                { cache: 'no-store' }
+              )
+              const json = await res.json().catch(() => ({}))
+              const top: PutawaySuggestion | null =
+                res.ok && json?.success && Array.isArray(json.suggestions) && json.suggestions.length > 0
+                  ? json.suggestions[0]
+                  : null
+              return [pair.key, top] as const
+            } catch {
+              return [pair.key, null] as const
+            }
+          })
+        ).then((entries) => {
+          setGrnSuggestions(Object.fromEntries(entries))
+        })
+      } else {
+        setGrnItems([])
+        setGrnError(`Purchase Order ${po.po_number} has no line items configured. Cannot receive GRN without line items.`)
       }
 
       setGrnDrawerOpen(true)
@@ -593,6 +640,10 @@ export function PurchaseOrdersWorkbench() {
   const handleCommitGrn = async (e: React.FormEvent) => {
     e.preventDefault()
     if (!activePOForGrn) return
+    if (grnItems.length === 0) {
+      setGrnError('No purchase order line items are present to receive.')
+      return
+    }
 
     // Validation: Verify that each item's split allocations sum to acceptedQty
     for (const item of grnItems) {
@@ -620,89 +671,57 @@ export function PurchaseOrdersWorkbench() {
     setGrnSuccess(null)
 
     try {
-      const supabase = createBrowserClient()
-      const receivingLocId = activePOForGrn.destination_location_id
-      const locShelves = shelvesByLocation[receivingLocId] || []
-      const qrnShelf = locShelves.find((s) => s.coordinate === 'QRN-BIN-01' || s.barcode?.includes('QRN')) || locShelves[0]
+      const itemsPayload = grnItems
+        .filter((item) => item.acceptedQty > 0 || (item.rejectedQty || 0) > 0)
+        .map((item) => ({
+          poItemId: item.orderItemId && isUuid(item.orderItemId) ? item.orderItemId : null,
+          variantId: item.variantId,
+          unitCost: item.unitCost,
+          rejectedQty: item.rejectedQty || 0,
+          destinations: item.allocations
+            .filter((a) => a.qty > 0)
+            .map((a) => ({
+              locationId: a.locationId,
+              shelfId: a.shelfId,
+              qtyReceived: a.qty,
+              qtyRejected: 0,
+            })),
+        }))
 
-      // Format payload for receive_split_grn_and_putaway RPC
-      const splitsPayload: SplitItemReceivePayload[] = grnItems.map((item) => ({
-        order_item_id: item.orderItemId,
-        variant_id: item.variantId,
-        unit_cost: item.unitCost,
-        destinations: item.allocations
-          .filter((a) => a.qty > 0)
-          .map((a) => ({
-            location_id: a.locationId,
-            shelf_id: a.shelfId,
-            qty_accepted: a.qty,
-            qty_rejected: 0,
-          })),
-      }))
-
-      const {
-        data: { session },
-      } = await supabase.auth.getSession()
-      const currentUserId = session?.user?.id && isUuid(session.user.id) ? session.user.id : null
-
-      const res = await receiveSplitGrnAndPutaway(supabase, {
-        poId: activePOForGrn.id,
-        challanNumber: grnChallanNumber,
-        operatorId: currentUserId || undefined,
-        splits: splitsPayload,
+      const response = await fetch(`/api/admin/purchase-orders/${activePOForGrn.id}/grn`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Idempotency-Key':
+            typeof crypto !== 'undefined' && crypto.randomUUID
+              ? crypto.randomUUID()
+              : `${Date.now()}-${Math.random()}`,
+        },
+        body: JSON.stringify({
+          challanNumber: grnChallanNumber || null,
+          freightCost: Math.max(0, parseFloat(grnFreightCost) || 0),
+          dutyCost: Math.max(0, parseFloat(grnDutyCost) || 0),
+          otherLandedCost: Math.max(0, parseFloat(grnOtherCost) || 0),
+          asnId: grnAsnId || null,
+          items: itemsPayload,
+        }),
       })
 
-      if (!res.success) {
-        throw new Error(res.error || 'Failed to commit split GRN')
+      const res = await response.json()
+      if (!response.ok || !res.success) {
+        throw new Error(res?.error || 'Failed to commit split GRN')
       }
 
-      // Put away QC-rejected units into Quarantine Shelf (QRN-BIN-01) with ledger isolation
-      for (const item of grnItems) {
-        if (item.rejectedQty > 0 && qrnShelf) {
-          try {
-            const { data: existingQrn } = await supabase
-              .from('shelf_inventory')
-              .select('quantity')
-              .eq('shelf_id', qrnShelf.id)
-              .eq('variant_id', item.variantId)
-              .maybeSingle()
-
-            const currentQrnQty = existingQrn?.quantity || 0
-            const nextQrnQty = currentQrnQty + item.rejectedQty
-
-            await supabase
-              .from('shelf_inventory')
-              .upsert(
-                {
-                  shelf_id: qrnShelf.id,
-                  variant_id: item.variantId,
-                  quantity: nextQrnQty,
-                  updated_at: new Date().toISOString(),
-                },
-                { onConflict: 'shelf_id,variant_id' }
-              )
-
-            await supabase.from('inventory_ledger').insert({
-              variant_id: item.variantId,
-              location_id: receivingLocId,
-              to_shelf_id: qrnShelf.id,
-              movement_type: 'damaged_quarantine',
-              quantity: item.rejectedQty,
-              balance_after: nextQrnQty,
-              reference_doc_type: 'GRN_QC_REJECT',
-              reference_doc_id: res.grnNumber || 'GRN',
-              operator_id: null,
-            })
-          } catch (qrnErr) {
-            console.warn('Quarantine bin putaway note:', qrnErr)
-          }
-        }
-      }
-
-      const totalAccepted = grnItems.reduce((acc, it) => acc + it.acceptedQty, 0)
-      const totalRejected = grnItems.reduce((acc, it) => acc + (it.rejectedQty || 0), 0)
+      const totalAccepted =
+        typeof res.totalAccepted === 'number'
+          ? res.totalAccepted
+          : grnItems.reduce((acc, it) => acc + it.acceptedQty, 0)
+      const totalRejected =
+        typeof res.totalRejected === 'number'
+          ? res.totalRejected
+          : grnItems.reduce((acc, it) => acc + (it.rejectedQty || 0), 0)
       setGrnSuccess(
-        `GRN ${res.grnNumber} Confirmed! ${totalAccepted} units stocked into sellable shelves; ${totalRejected > 0 ? `${totalRejected} QC-rejected units routed to Quarantine (QRN-BIN-01)` : '0 defects'} with double-entry ledger audit.`
+        `GRN ${res.grnNumber} Confirmed! ${totalAccepted} units stocked into sellable shelves; ${totalRejected > 0 ? `${totalRejected} QC-rejected units routed to Quarantine` : '0 defects'} (Landed Cost Prorated: ₹${(res.totalLandedCost ?? 0).toLocaleString()}).`
       )
       setTimeout(() => {
         setGrnDrawerOpen(false)
@@ -715,35 +734,59 @@ export function PurchaseOrdersWorkbench() {
     }
   }
 
-  // Print A4 Commercial PO
-  const handlePrintPO = (po: PurchaseOrder) => {
+  // Print A4 Commercial PO using real purchase_order_items
+  const handlePrintPO = async (po: PurchaseOrder) => {
     const sup = suppliers.find((s) => s.id === po.supplier_id)
     const loc = locations.find((l) => l.id === po.destination_location_id)
+
+    let poItems: any[] = []
+    try {
+      const res = await fetch(`/api/admin/purchase-orders?poId=${encodeURIComponent(po.id)}`, {
+        cache: 'no-store',
+      })
+      const json = await res.json().catch(() => ({}))
+      if (Array.isArray(json?.items)) {
+        poItems = json.items
+      }
+    } catch {
+      // Fall back to direct helper only if API fetch failed
+      try {
+        poItems = await getPurchaseOrderItems(createBrowserClient(), po.id)
+      } catch {}
+    }
+
+    if (poItems.length === 0) {
+      setGrnError(`PO ${po.po_number} has no line items to print.`)
+      return
+    }
 
     setPrintData({
       poNumber: po.po_number,
       createdDate: po.created_at ? new Date(po.created_at).toLocaleDateString() : 'Today',
       expectedDate: po.expected_delivery_date,
       vendorCode: sup?.vendor_code || 'SUP-01',
-      vendorName: sup?.name || 'Fabric Mill Partner',
-      vendorGstin: sup?.gstin || '29AAAAA0000A1Z5',
-      vendorAddress: `${sup?.address_line1 || 'Industrial Estate'}, ${sup?.city || 'Biella'}, ${sup?.state || 'Piedmont'}`,
-      deliveryLocationCode: loc?.code || 'BLR-WH01',
-      deliveryLocationName: loc?.name || 'Central Fulfilment Hub',
-      deliveryGstin: loc?.gstin || '29AAAAA0000A1Z5',
-      deliveryAddress: `${loc?.address_line1 || 'Phase 1, Electronic City'}, ${loc?.city || 'Bengaluru'}`,
-      items: [
-        {
-          sku: 'SKU-COAT-BLK-48',
-          title: 'Cashmere Double-Breasted Overcoat',
-          size: '48',
-          hsn: '6201.11',
-          quantity: 20,
-          unitCost: 150,
-          gstPercent: 12,
-          lineTotal: 3000,
-        },
-      ],
+      vendorName: sup?.name || 'Supplier',
+      vendorGstin: sup?.gstin || '—',
+      vendorAddress: [sup?.address_line1, sup?.city, sup?.state].filter(Boolean).join(', ') || '—',
+      deliveryLocationCode: loc?.code || 'HUB',
+      deliveryLocationName: loc?.name || 'Destination Hub',
+      deliveryGstin: loc?.gstin || '—',
+      deliveryAddress: [loc?.address_line1, loc?.city].filter(Boolean).join(', ') || '—',
+      items: poItems.map((item) => {
+        const qty = Number(item.quantity_ordered) || 0
+        const unitCost = Number(item.unit_cost) || 0
+        const gstPercent = Number(item.tax_rate_percent) || 12
+        return {
+          sku: item.variant?.sku || `VAR-${String(item.variant_id || '').slice(0, 6)}`,
+          title: item.variant?.product?.title || 'Garment Item',
+          size: item.variant?.size || 'OS',
+          hsn: item.hsn_code || '6201.11',
+          quantity: qty,
+          unitCost,
+          gstPercent,
+          lineTotal: Number(item.line_total) || qty * unitCost,
+        }
+      }),
       subtotal: po.subtotal,
       taxAmount: po.tax_amount,
       totalAmount: po.total_amount,
@@ -1372,7 +1415,7 @@ export function PurchaseOrdersWorkbench() {
             </div>
           )}
 
-          {/* Delivery Challan Input */}
+          {/* Delivery Challan Input & ASN Mode */}
           <div className="grid grid-cols-2 gap-3">
             <div className="space-y-1">
               <label className="text-2xs uppercase tracking-wider text-zinc-400 font-semibold block">
@@ -1393,7 +1436,61 @@ export function PurchaseOrdersWorkbench() {
               </label>
               <div className="w-full bg-chrome-950 border border-emerald-800/60 px-3 py-1.5 text-xs text-emerald-400 flex items-center gap-2 font-mono">
                 <Split className="w-3.5 h-3.5" />
-                <span className="font-semibold">Dynamic Multi-Store Split Putaway</span>
+                <span className="font-semibold">
+                  {grnAsnId ? 'ASN Linked Split-GRN Putaway' : 'Dynamic Multi-Store Split Putaway'}
+                </span>
+              </div>
+            </div>
+          </div>
+
+          {/* Landed Cost Allocation Inputs */}
+          <div className="p-3 bg-chrome-950 border border-chrome-800 space-y-2">
+            <div className="flex items-center justify-between text-2xs">
+              <span className="uppercase tracking-wider text-zinc-300 font-semibold">
+                Landed Cost Proration (WAC Adder)
+              </span>
+              <span className="text-emerald-400 font-bold tabular-nums">
+                Total Landed: ₹
+                {(
+                  (parseFloat(grnFreightCost) || 0) +
+                  (parseFloat(grnDutyCost) || 0) +
+                  (parseFloat(grnOtherCost) || 0)
+                ).toLocaleString()}
+              </span>
+            </div>
+            <div className="grid grid-cols-3 gap-2">
+              <div className="space-y-1">
+                <label className="text-3xs uppercase text-zinc-400 block">Freight (₹)</label>
+                <input
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  value={grnFreightCost}
+                  onChange={(e) => setGrnFreightCost(e.target.value)}
+                  className="w-full bg-chrome-900 border border-chrome-750 px-2 py-1 text-xs text-zinc-100 tabular-nums focus:outline-none focus:border-emerald-400"
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="text-3xs uppercase text-zinc-400 block">Customs / Duty (₹)</label>
+                <input
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  value={grnDutyCost}
+                  onChange={(e) => setGrnDutyCost(e.target.value)}
+                  className="w-full bg-chrome-900 border border-chrome-750 px-2 py-1 text-xs text-zinc-100 tabular-nums focus:outline-none focus:border-emerald-400"
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="text-3xs uppercase text-zinc-400 block">Other Handling (₹)</label>
+                <input
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  value={grnOtherCost}
+                  onChange={(e) => setGrnOtherCost(e.target.value)}
+                  className="w-full bg-chrome-900 border border-chrome-750 px-2 py-1 text-xs text-zinc-100 tabular-nums focus:outline-none focus:border-emerald-400"
+                />
               </div>
             </div>
           </div>
@@ -1420,6 +1517,22 @@ export function PurchaseOrdersWorkbench() {
                 const totalAllocated = item.allocations.reduce((acc, a) => acc + (Number(a.qty) || 0), 0)
                 const isBalanced = totalAllocated === item.acceptedQty
                 const unallocated = item.acceptedQty - totalAllocated
+                const totalLanded =
+                  Math.max(0, parseFloat(grnFreightCost) || 0) +
+                  Math.max(0, parseFloat(grnDutyCost) || 0) +
+                  Math.max(0, parseFloat(grnOtherCost) || 0)
+                const totalAcceptedUnitsAll = grnItems.reduce((acc, it) => acc + (Number(it.acceptedQty) || 0), 0)
+                const totalMerchValAll = grnItems.reduce(
+                  (acc, it) => acc + (Number(it.acceptedQty) || 0) * (Number(it.unitCost) || 0),
+                  0
+                )
+                const proratedPerUnit =
+                  totalLanded > 0 && totalAcceptedUnitsAll > 0
+                    ? totalMerchValAll > 0
+                      ? totalLanded * ((Number(item.unitCost) || 0) / totalMerchValAll)
+                      : totalLanded / totalAcceptedUnitsAll
+                    : 0
+                const effectiveUnitCost = Math.round(((Number(item.unitCost) || 0) + proratedPerUnit) * 100) / 100
 
                 return (
                   <div
@@ -1435,8 +1548,11 @@ export function PurchaseOrdersWorkbench() {
                             Size {item.size}
                           </span>
                         </div>
-                        <span className="text-3xs text-zinc-500 font-mono">
-                          {item.sku} &bull; Ordered: {item.orderedQty} pcs &bull; Unit Cost: ${item.unitCost}
+                        <span className="text-3xs text-zinc-500 font-mono block">
+                          {item.sku} &bull; Ordered: {item.orderedQty} pcs &bull; Base Cost: ₹{item.unitCost.toLocaleString()}
+                        </span>
+                        <span className="text-3xs text-emerald-400 font-mono block tabular-nums">
+                          Effective Landed WAC: ₹{effectiveUnitCost.toLocaleString()}/u
                         </span>
                       </div>
 
@@ -1572,7 +1688,7 @@ export function PurchaseOrdersWorkbench() {
                             </div>
 
                             {/* Shelf Selector */}
-                            <div className="col-span-4">
+                            <div className="col-span-4 space-y-1">
                               <select
                                 value={alloc.shelfId}
                                 onChange={(e) => {
@@ -1599,6 +1715,45 @@ export function PurchaseOrdersWorkbench() {
                                   </option>
                                 ))}
                               </select>
+                              {(() => {
+                                const topSugg = grnSuggestions[`${alloc.locationId}:${item.variantId}`]
+                                if (!topSugg) return null
+                                const isApplied = alloc.shelfId === topSugg.shelf_id
+                                return (
+                                  <button
+                                    type="button"
+                                    disabled={alloc.qty === 0}
+                                    onClick={() => {
+                                      setGrnItems((prev) =>
+                                        prev.map((it, i) => {
+                                          if (i !== idx) return it
+                                          return {
+                                            ...it,
+                                            allocations: it.allocations.map((a) =>
+                                              a.locationId === alloc.locationId
+                                                ? { ...a, shelfId: topSugg.shelf_id }
+                                                : a
+                                            ),
+                                          }
+                                        })
+                                      )
+                                    }}
+                                    title={`${topSugg.reason} • Avail Cap: ${topSugg.available_capacity} units • Score ${topSugg.score}`}
+                                    className={`w-full px-1.5 py-0.5 text-[10px] border flex items-center gap-1 truncate transition-colors disabled:opacity-40 ${
+                                      isApplied
+                                        ? 'bg-emerald-950/60 text-emerald-300 border-emerald-700/70'
+                                        : 'bg-cyan-950/40 text-cyan-300 border-cyan-700/60 hover:bg-cyan-950/70'
+                                    }`}
+                                  >
+                                    <Sparkles className="w-2.5 h-2.5 shrink-0" />
+                                    <span className="truncate">
+                                      {isApplied
+                                        ? `✓ Suggested: ${topSugg.coordinate}`
+                                        : `Suggested Bin: ${topSugg.coordinate}`}
+                                    </span>
+                                  </button>
+                                )
+                              })()}
                             </div>
 
                             {/* Qty Input */}

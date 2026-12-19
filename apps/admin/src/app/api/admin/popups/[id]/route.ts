@@ -1,19 +1,31 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createServiceRoleClient } from '@repo/supabase/server'
-import { getStorefrontPopups, saveStorefrontPopup, deleteStorefrontPopup } from '@repo/supabase'
+import { getStorefrontPopupById, saveStorefrontPopup, deleteStorefrontPopup } from '@repo/supabase'
+import { z } from 'zod'
+import { requireAdminStaff } from '@/lib/adminAuth'
+import { parseJsonBody, uuidSchema } from '@/lib/validation'
 
 export const dynamic = 'force-dynamic'
 
+const updatePopupSchema = z.record(z.string(), z.unknown())
+
 interface RouteContext {
-  params: Promise<{ id: string }>
+  params: Promise<{ id: string }> | { id: string }
 }
 
 export async function GET(_req: NextRequest, { params }: RouteContext) {
   try {
-    const { id } = await params
+    const auth = await requireAdminStaff()
+    if (!auth.ok) return auth.response
+
+    const { id } = await Promise.resolve(params)
+    const parsedId = uuidSchema.safeParse(id)
+    if (!parsedId.success) {
+      return NextResponse.json({ success: false, error: 'Invalid Popup ID' }, { status: 400 })
+    }
+
     const supabase = createServiceRoleClient()
-    const popups = await getStorefrontPopups(supabase, { activeOnly: false })
-    const popup = popups.find((p) => p.id === id)
+    const popup = await getStorefrontPopupById(supabase, parsedId.data)
 
     if (!popup) {
       return NextResponse.json({ success: false, error: 'Popup not found' }, { status: 404 })
@@ -30,11 +42,21 @@ export async function GET(_req: NextRequest, { params }: RouteContext) {
 
 export async function PUT(req: NextRequest, { params }: RouteContext) {
   try {
-    const { id } = await params
-    const body = await req.json()
+    const auth = await requireAdminStaff()
+    if (!auth.ok) return auth.response
+
+    const { id } = await Promise.resolve(params)
+    const parsedId = uuidSchema.safeParse(id)
+    if (!parsedId.success) {
+      return NextResponse.json({ success: false, error: 'Invalid Popup ID' }, { status: 400 })
+    }
+
+    const parsed = await parseJsonBody(req, updatePopupSchema)
+    if (!parsed.ok) return parsed.response
+
     const supabase = createServiceRoleClient()
 
-    const result = await saveStorefrontPopup(supabase, { ...body, id })
+    const result = await saveStorefrontPopup(supabase, { ...(parsed.data as any), id: parsedId.data })
 
     if (!result.success) {
       return NextResponse.json({ success: false, error: result.error }, { status: 400 })
@@ -51,10 +73,18 @@ export async function PUT(req: NextRequest, { params }: RouteContext) {
 
 export async function DELETE(_req: NextRequest, { params }: RouteContext) {
   try {
-    const { id } = await params
+    const auth = await requireAdminStaff()
+    if (!auth.ok) return auth.response
+
+    const { id } = await Promise.resolve(params)
+    const parsedId = uuidSchema.safeParse(id)
+    if (!parsedId.success) {
+      return NextResponse.json({ success: false, error: 'Invalid Popup ID' }, { status: 400 })
+    }
+
     const supabase = createServiceRoleClient()
 
-    const result = await deleteStorefrontPopup(supabase, id)
+    const result = await deleteStorefrontPopup(supabase, parsedId.data)
 
     if (!result.success) {
       return NextResponse.json({ success: false, error: result.error }, { status: 400 })

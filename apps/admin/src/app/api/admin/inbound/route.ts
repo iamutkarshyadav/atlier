@@ -4,8 +4,11 @@ import {
   recordVendorInboundReceipt,
   type InboundLineItemPayload,
 } from '@repo/supabase/utils'
-import { resolveAdminStaffContext } from '@/lib/adminAuth'
+import { z } from 'zod'
+import { requireAdminStaff } from '@/lib/adminAuth'
+import { withIdempotency } from '@/lib/idempotency'
 import { triggerStorefrontRevalidation } from '@/lib/revalidate'
+import { optionalUuidSchema, parseJsonBody, uuidSchema } from '@/lib/validation'
 
 export const dynamic = 'force-dynamic'
 
@@ -16,12 +19,35 @@ const NON_PUTAWAY_ZONES = new Set([
   'fitting_room_quarantine',
 ])
 
+const inboundItemSchema = z.object({
+  sku: z.string().trim().min(1, 'SKU is required').max(100),
+  vendor_sku: z.string().trim().max(100).optional().nullable(),
+  title: z.string().trim().max(255).optional().nullable(),
+  size: z.string().trim().max(50).optional().nullable(),
+  color: z.string().trim().max(100).optional().nullable(),
+  quantity: z.coerce.number().int().positive('Quantity must be > 0'),
+  unit_cost: z.coerce.number().min(0, 'Unit cost cannot be negative'),
+  hsn_code: z.string().trim().max(10).optional().nullable(),
+  tax_rate_percent: z.coerce.number().min(0).max(100).optional().nullable(),
+  target_shelf_id: optionalUuidSchema,
+  material: z.string().trim().max(255).optional().nullable(),
+  category_id: optionalUuidSchema,
+  barcode: z.string().trim().max(100).optional().nullable(),
+})
+
+const createInboundSchema = z.object({
+  supplierId: uuidSchema,
+  locationId: uuidSchema,
+  defaultShelfId: optionalUuidSchema,
+  supplierInvoiceNo: z.string().trim().max(100).optional().nullable(),
+  notes: z.string().trim().max(1000).optional().nullable(),
+  items: z.array(inboundItemSchema).min(1, 'Add at least one garment line item to commit inbound receipt.'),
+})
+
 export async function GET(req: NextRequest) {
   try {
-    const auth = await resolveAdminStaffContext()
-    if (!auth.authorized && process.env.NODE_ENV === 'production') {
-      return NextResponse.json({ success: false, error: 'Unauthorized' }, { status: 401 })
-    }
+    const auth = await requireAdminStaff()
+    if (!auth.ok) return auth.response
 
     const { searchParams } = new URL(req.url)
     const supplierId = searchParams.get('supplierId')?.trim() || ''
@@ -99,12 +125,12 @@ export async function GET(req: NextRequest) {
 
 export async function POST(req: NextRequest) {
   try {
-    const auth = await resolveAdminStaffContext()
-    if (!auth.authorized && process.env.NODE_ENV === 'production') {
-      return NextResponse.json({ success: false, error: 'Unauthorized' }, { status: 401 })
-    }
+    const auth = await requireAdminStaff()
+    if (!auth.ok) return auth.response
 
-    const body = await req.json()
+    const parsed = await parseJsonBody(req, createInboundSchema)
+    if (!parsed.ok) return parsed.response
+
     const {
       supplierId,
       locationId,
@@ -112,83 +138,71 @@ export async function POST(req: NextRequest) {
       supplierInvoiceNo,
       notes,
       items,
-    } = body as {
-      supplierId: string
-      locationId: string
-      defaultShelfId?: string | null
-      supplierInvoiceNo?: string | null
-      notes?: string | null
-      items: InboundLineItemPayload[]
-    }
-
-    if (!supplierId || !locationId) {
-      return NextResponse.json(
-        { success: false, error: 'Supplier and receiving Hub/Location are required.' },
-        { status: 400 }
-      )
-    }
-
-    if (!Array.isArray(items) || items.length === 0) {
-      return NextResponse.json(
-        { success: false, error: 'Add at least one garment line item to commit inbound receipt.' },
-        { status: 400 }
-      )
-    }
-
-    const cleanItems: InboundLineItemPayload[] = items.map((it) => ({
-      sku: String(it.sku || '').trim().toUpperCase(),
-      vendor_sku: it.vendor_sku ? String(it.vendor_sku).trim() : undefined,
-      title: String(it.title || it.sku || '').trim(),
-      size: String(it.size || 'OS').trim(),
-      color: it.color ? String(it.color).trim() : undefined,
-      quantity: Math.max(1, Math.floor(Number(it.quantity) || 0)),
-      unit_cost: Math.max(0, Number(it.unit_cost) || 0),
-      hsn_code: it.hsn_code ? String(it.hsn_code).trim() : '610910',
-      tax_rate_percent: Number.isFinite(Number(it.tax_rate_percent))
-        ? Number(it.tax_rate_percent)
-        : 12,
-      target_shelf_id: it.target_shelf_id || defaultShelfId || null,
-      material: it.material ? String(it.material).trim() : undefined,
-      category_id: it.category_id || null,
-      barcode: it.barcode ? String(it.barcode).trim() : undefined,
-    }))
+    } = parsed.data
 
     const supabase = createServiceRoleClient()
-    const result = await recordVendorInboundReceipt(supabase, {
-      supplierId,
-      locationId,
-      defaultShelfId: defaultShelfId || null,
-      supplierInvoiceNo: supplierInvoiceNo || null,
-      notes: notes || null,
-      operatorId: auth.userId || null,
-      items: cleanItems,
-    })
 
-    if (!result.success) {
-      return NextResponse.json(
-        { success: false, error: result.error || 'Failed to record inbound receipt' },
-        { status: 400 }
-      )
-    }
+    return withIdempotency(
+      supabase,
+      req,
+      '/api/admin/inbound',
+      auth.staff.userId,
+      async () => {
+        const cleanItems: InboundLineItemPayload[] = items.map((it) => ({
+          sku: it.sku.trim().toUpperCase(),
+          vendor_sku: it.vendor_sku ? it.vendor_sku.trim() : undefined,
+          title: (it.title || it.sku).trim(),
+          size: (it.size || 'OS').trim(),
+          color: it.color ? it.color.trim() : undefined,
+          quantity: it.quantity,
+          unit_cost: it.unit_cost,
+          hsn_code: it.hsn_code ? it.hsn_code.trim() : '610910',
+          tax_rate_percent:
+            it.tax_rate_percent !== null && it.tax_rate_percent !== undefined
+              ? it.tax_rate_percent
+              : 12,
+          target_shelf_id: it.target_shelf_id || defaultShelfId || null,
+          material: it.material ? it.material.trim() : undefined,
+          category_id: it.category_id || null,
+          barcode: it.barcode ? it.barcode.trim() : undefined,
+        }))
 
-    // Flush storefront stock caches if existing published garments were restocked
-    await Promise.allSettled([
-      triggerStorefrontRevalidation({ path: '/' }),
-      triggerStorefrontRevalidation({ path: '/shop' }),
-      triggerStorefrontRevalidation({ tag: 'products' }),
-    ])
+        const result = await recordVendorInboundReceipt(supabase, {
+          supplierId,
+          locationId,
+          defaultShelfId: defaultShelfId || null,
+          supplierInvoiceNo: supplierInvoiceNo || null,
+          notes: notes || null,
+          operatorId: auth.staff.userId || null,
+          items: cleanItems,
+        })
 
-    return NextResponse.json(
-      {
-        success: true,
-        shipmentId: result.shipmentId,
-        inboundNumber: result.inboundNumber,
-        totalUnits: result.totalUnits,
-        totalCost: result.totalCost,
-        newProductsCreated: result.newProductsCreated,
-        createdProductIds: result.createdProductIds,
-      },
-      { status: 201 }
+        if (!result.success) {
+          return NextResponse.json(
+            { success: false, error: result.error || 'Failed to record inbound receipt' },
+            { status: 400 }
+          )
+        }
+
+        await Promise.allSettled([
+          triggerStorefrontRevalidation({ path: '/' }),
+          triggerStorefrontRevalidation({ path: '/shop' }),
+          triggerStorefrontRevalidation({ tag: 'products' }),
+        ])
+
+        return NextResponse.json(
+          {
+            success: true,
+            shipmentId: result.shipmentId,
+            inboundNumber: result.inboundNumber,
+            totalUnits: result.totalUnits,
+            totalCost: result.totalCost,
+            newProductsCreated: result.newProductsCreated,
+            createdProductIds: result.createdProductIds,
+          },
+          { status: 201 }
+        )
+      }
     )
   } catch (err: any) {
     return NextResponse.json(

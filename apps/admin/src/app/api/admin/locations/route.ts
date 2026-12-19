@@ -1,16 +1,43 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createServiceRoleClient } from '@repo/supabase/server'
 import { getLocations, getLocationZones, getLocationShelves } from '@repo/supabase/utils'
+import { z } from 'zod'
+import { requireAdminStaff } from '@/lib/adminAuth'
+import { parseJsonBody, UUID_REGEX } from '@/lib/validation'
 
 export const dynamic = 'force-dynamic'
 
+const createLocationSchema = z.object({
+  code: z.string().trim().min(2, 'Location code is required').max(20),
+  name: z.string().trim().min(2, 'Location name is required').max(200),
+  type: z.enum(['warehouse', 'boutique', 'quarantine']).default('boutique'),
+  gstin: z.string().trim().min(1).max(15).default('29AAAAA0000A1Z5'),
+  state_code: z.string().trim().min(1).max(5).default('29'),
+  address_line1: z.string().trim().min(1, 'Address line 1 is required').max(300),
+  address_line2: z.string().trim().max(300).optional().nullable(),
+  city: z.string().trim().min(1, 'City is required').max(100),
+  state: z.string().trim().min(1, 'State is required').max(100),
+  pincode: z.string().trim().min(4, 'Pincode is required').max(10),
+  phone: z.string().trim().min(5).max(20).default('+91 80 4000 0000'),
+  email: z.string().trim().email().max(100).optional().nullable(),
+  is_active: z.boolean().optional().default(true),
+  online_fulfillment_priority: z.coerce.number().int().min(0).max(10000).optional().default(100),
+  online_safety_buffer: z.coerce.number().int().min(0).max(1000).optional().default(1),
+})
+
 export async function GET(req: NextRequest) {
   try {
+    const auth = await requireAdminStaff()
+    if (!auth.ok) return auth.response
+
     const supabase = createServiceRoleClient()
     const { searchParams } = new URL(req.url)
     const locationId = searchParams.get('id')
 
     if (locationId) {
+      if (!UUID_REGEX.test(locationId)) {
+        return NextResponse.json({ error: 'Invalid location ID' }, { status: 400 })
+      }
       const { data: loc, error: locErr } = await supabase
         .from('locations')
         .select('*')
@@ -49,13 +76,19 @@ export async function GET(req: NextRequest) {
 
 export async function POST(req: NextRequest) {
   try {
-    const body = await req.json()
+    const auth = await requireAdminStaff()
+    if (!auth.ok) return auth.response
+
+    const parsed = await parseJsonBody(req, createLocationSchema)
+    if (!parsed.ok) return parsed.response
+
     const supabase = createServiceRoleClient()
+    const payload = parsed.data
 
     const { data: newLoc, error: locErr } = await supabase
       .from('locations')
       .insert({
-        ...body,
+        ...payload,
         created_at: new Date().toISOString(),
         updated_at: new Date().toISOString(),
       })
@@ -66,7 +99,6 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: locErr?.message || 'Failed to insert location' }, { status: 400 })
     }
 
-    // Default WMS zones
     const DEFAULT_ZONES = [
       { code: 'RCV', name: 'Receiving Dock', type: 'receiving_dock' as const },
       { code: 'BLK', name: 'Bulk Storage', type: 'bulk_storage' as const },

@@ -13,10 +13,26 @@ import {
   ArrowUpDown,
   X,
 } from 'lucide-react'
-import { type Product, type Shelf, formatINR } from '@repo/supabase/utils'
+import {
+  type CompleteInventoryProduct,
+  type CompleteInventoryVariant,
+  type Shelf,
+  formatINR,
+} from '@repo/supabase/utils'
+
+export type PosVariantWithLocation = CompleteInventoryVariant & {
+  local_stock?: number
+  primary_shelf_id?: string | null
+  primary_shelf_coordinate?: string | null
+}
+
+export type PosProductWithLocation = Omit<CompleteInventoryProduct, 'variants'> & {
+  local_stock?: number
+  variants: PosVariantWithLocation[]
+}
 
 interface PosCatalogProps {
-  products: Product[]
+  products: PosProductWithLocation[]
   boutiqueShelves: Shelf[]
   activeLocationCode: string
   onAddToCart: (
@@ -30,7 +46,9 @@ interface PosCatalogProps {
     category?: string | null,
     material?: string | null,
     isEndlessAisle?: boolean,
-    originLocCode?: string
+    originLocCode?: string,
+    shelfId?: string | null,
+    shelfCoordinate?: string | null
   ) => void
   onBarcodeScanSubmit?: (barcode: string) => void
 }
@@ -63,50 +81,60 @@ export function PosCatalog({
       if (selectedCategory !== 'ALL' && p.category !== selectedCategory) {
         return false
       }
-      // Query match (title, category, material, or id)
+      // Query match (title, category, material, or variant SKU/barcode)
       if (searchQuery.trim()) {
         const q = searchQuery.toLowerCase().trim()
         const matchTitle = p.title.toLowerCase().includes(q)
         const matchCat = (p.category || '').toLowerCase().includes(q)
         const matchMat = (p.material || '').toLowerCase().includes(q)
-        if (!matchTitle && !matchCat && !matchMat) return false
+        const matchVariant = (p.variants || []).some(
+          (v) =>
+            (v.sku || '').toLowerCase().includes(q) ||
+            (v.barcode || '').toLowerCase().includes(q)
+        )
+        if (!matchTitle && !matchCat && !matchMat && !matchVariant) return false
       }
       // Local stock filter
-      if (onlyLocalStock && (p.stock || 0) <= 0) {
+      const effectiveLocalStock =
+        typeof p.local_stock === 'number' ? p.local_stock : (p.stock || 0)
+      if (onlyLocalStock && effectiveLocalStock <= 0) {
         return false
       }
       return true
     })
   }, [products, selectedCategory, searchQuery, onlyLocalStock])
 
-  const handleSizeClick = (
-    prod: Product,
-    size: string,
-    isLocalInStock: boolean
+  const handleVariantClick = (
+    prod: PosProductWithLocation,
+    variant: PosVariantWithLocation,
+    localStock: number
   ) => {
-    const key = `${prod.id}-${size}`
+    const key = variant.id
     setRecentlyAddedSize(key)
     setTimeout(() => {
       setRecentlyAddedSize((curr) => (curr === key ? null : curr))
     }, 700)
 
-    const priceNum = Number(prod.price) || 1200
-    const sku = `SKU-${prod.title.slice(0, 4).toUpperCase().replace(/\s/g, '')}-${size}`
-    const isEndlessAisle = !isLocalInStock
-    const originLoc = isLocalInStock ? activeLocationCode : 'BLR-WH01'
+    const priceNum = Number(variant.price_override ?? prod.price) || 0
+    const isEndlessAisle = localStock <= 0
+    const originLoc = isEndlessAisle ? 'BLR-WH01' : activeLocationCode
+    const defaultShelf =
+      boutiqueShelves.find((s) => s.coordinate.includes('FLR')) || boutiqueShelves[0]
 
     onAddToCart(
-      `v-${prod.id}-${size}`,
+      variant.id,
       prod.id,
       prod.title,
-      size,
-      sku,
+      variant.size || 'ONE SIZE',
+      variant.sku,
       priceNum,
       prod.image_url,
       prod.category || 'Atelier',
       prod.material || undefined,
       isEndlessAisle,
-      originLoc
+      originLoc,
+      variant.primary_shelf_id || defaultShelf?.id || null,
+      variant.primary_shelf_coordinate || defaultShelf?.coordinate || null
     )
   }
 
@@ -198,18 +226,14 @@ export function PosCatalog({
         ) : (
           <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-3">
             {filteredProducts.map((prod) => {
-              const priceNum = Number(prod.price) || 1200
-              const stockNum = prod.stock || 0
+              const priceNum = Number(prod.price) || 0
+              const variants = prod.variants || []
+              const stockNum =
+                typeof prod.local_stock === 'number'
+                  ? prod.local_stock
+                  : variants.reduce((sum, v) => sum + (Number(v.stock) || 0), 0) || prod.stock || 0
               const isLowStock = stockNum > 0 && stockNum <= 5
               const isOutOfStock = stockNum <= 0
-
-              // Standard size runs depending on category
-              const isBottom =
-                prod.category?.toLowerCase().includes('pant') ||
-                prod.category?.toLowerCase().includes('denim')
-              const sizes = isBottom
-                ? ['30', '32', '34', '36']
-                : ['XS', 'S', 'M', 'L', 'XL']
 
               return (
                 <div
@@ -276,41 +300,54 @@ export function PosCatalog({
                       </span>
                     </div>
 
-                    {/* Size Selector Grid */}
-                    <div className="grid grid-cols-5 gap-1">
-                      {sizes.map((sz, sIdx) => {
-                        const isLocalInStock = sIdx < 3 && !isOutOfStock
-                        const wasJustAdded = recentlyAddedSize === `${prod.id}-${sz}`
+                    {/* Real Variant Selector Grid */}
+                    {variants.length > 0 ? (
+                      <div className="grid grid-cols-5 gap-1">
+                        {variants.map((variant) => {
+                          const localStock =
+                            typeof variant.local_stock === 'number'
+                              ? variant.local_stock
+                              : Number(variant.stock) || 0
+                          const isLocalInStock = localStock > 0
+                          const wasJustAdded = recentlyAddedSize === variant.id
+                          const sizeLabel = variant.color
+                            ? `${variant.size}·${variant.color.slice(0, 2).toUpperCase()}`
+                            : variant.size
 
-                        return (
-                          <button
-                            key={sz}
-                            type="button"
-                            onClick={() => handleSizeClick(prod, sz, isLocalInStock)}
-                            className={`py-1 rounded text-3xs font-mono font-bold border transition-all flex items-center justify-center gap-0.5 ${wasJustAdded
-                              ? 'bg-emerald-500 text-black border-emerald-400 scale-95'
-                              : isLocalInStock
-                                ? 'bg-zinc-900 hover:bg-emerald-950/60 border-zinc-800 hover:border-emerald-700 text-zinc-200 hover:text-emerald-300'
-                                : 'bg-zinc-950/60 hover:bg-cyan-950/60 border-dashed border-zinc-800/80 hover:border-cyan-700 text-zinc-500 hover:text-cyan-300'
-                              }`}
-                            title={
-                              isLocalInStock
-                                ? `In Stock at ${activeLocationCode} (Sales Floor FLR)`
-                                : 'Endless Aisle: Dispatched from Central Mother Warehouse'
-                            }
-                          >
-                            {wasJustAdded ? (
-                              <Check className="w-2.5 h-2.5" />
-                            ) : (
-                              <>
-                                <span>{sz}</span>
-                                {!isLocalInStock && <span className="text-cyan-400 text-[8px]">⚡</span>}
-                              </>
-                            )}
-                          </button>
-                        )
-                      })}
-                    </div>
+                          return (
+                            <button
+                              key={variant.id}
+                              type="button"
+                              onClick={() => handleVariantClick(prod, variant, localStock)}
+                              className={`py-1 rounded text-3xs font-mono font-bold border transition-all flex items-center justify-center gap-0.5 ${wasJustAdded
+                                ? 'bg-emerald-500 text-black border-emerald-400 scale-95'
+                                : isLocalInStock
+                                  ? 'bg-zinc-900 hover:bg-emerald-950/60 border-zinc-800 hover:border-emerald-700 text-zinc-200 hover:text-emerald-300'
+                                  : 'bg-zinc-950/60 hover:bg-cyan-950/60 border-dashed border-zinc-800/80 hover:border-cyan-700 text-zinc-500 hover:text-cyan-300'
+                                }`}
+                              title={
+                                isLocalInStock
+                                  ? `${variant.sku} • ${localStock} available at ${activeLocationCode} (${variant.primary_shelf_coordinate || 'FLR'})`
+                                  : `${variant.sku} • 0 at ${activeLocationCode} (Endless Aisle)`
+                              }
+                            >
+                              {wasJustAdded ? (
+                                <Check className="w-2.5 h-2.5" />
+                              ) : (
+                                <>
+                                  <span>{sizeLabel}</span>
+                                  {!isLocalInStock && <span className="text-cyan-400 text-[8px]">⚡</span>}
+                                </>
+                              )}
+                            </button>
+                          )
+                        })}
+                      </div>
+                    ) : (
+                      <div className="py-1.5 text-center text-3xs font-mono text-zinc-500 border border-dashed border-chrome-800 rounded">
+                        No Variants Configured
+                      </div>
+                    )}
                   </div>
                 </div>
               )

@@ -3,15 +3,10 @@
 import React, { useState, useEffect, useMemo, useCallback } from 'react'
 import { createBrowserClient } from '@repo/supabase/browser'
 import {
-  getLocations,
   getLocationShelves,
   getAllProductsAdmin,
-  processPosCheckout,
-  processBorisReturn,
   getVariantByBarcodeOrSku,
-  type StoreLocation,
   type Shelf,
-  type Product,
   type QcStatus,
 } from '@repo/supabase/utils'
 import { useLocation } from '@/context/LocationContext'
@@ -21,9 +16,9 @@ import { PosReceiptModal, type PosReceiptData } from '@/components/ui/PrintTempl
 // Modular Luxury POS UI Components
 import { type CartItem, type ParkedCart, type PaymentMethod } from '@/components/pos/PosTypes'
 import { PosHeader } from '@/components/pos/PosHeader'
-import { PosCatalog } from '@/components/pos/PosCatalog'
+import { PosCatalog, type PosProductWithLocation } from '@/components/pos/PosCatalog'
 import { PosCart } from '@/components/pos/PosCart'
-import { PosSettlement } from '@/components/pos/PosSettlement'
+import { PosSettlement, type SplitTenderMethod } from '@/components/pos/PosSettlement'
 import { PosBorisModal } from '@/components/pos/PosBorisModal'
 import { PosShiftModal } from '@/components/pos/PosShiftModal'
 import { PosShortcutsModal } from '@/components/pos/PosShortcutsModal'
@@ -39,11 +34,35 @@ export default function PosTerminalPage() {
 
   // 1. Terminal & Shift State
   const [terminalId] = useState('REG-01')
-  const [cashierName] = useState('Staff Cashier')
+  const [cashierName, setCashierName] = useState('Counter Operator')
   const [openingFloat] = useState(500.0)
   const [cashSales, setCashSales] = useState(0)
   const [cardSales, setCardSales] = useState(0)
   const [upiSales, setUpiSales] = useState(0)
+
+  useEffect(() => {
+    let active = true
+    async function resolveOperator() {
+      try {
+        const supabase = createBrowserClient()
+        const {
+          data: { user },
+        } = await supabase.auth.getUser()
+        if (!user || !active) return
+        const displayName =
+          (user.user_metadata?.name as string | undefined) ||
+          user.email?.split('@')[0] ||
+          'Counter Operator'
+        setCashierName(displayName)
+      } catch {
+        // Keep Counter Operator label in dev bypass
+      }
+    }
+    resolveOperator()
+    return () => {
+      active = false
+    }
+  }, [])
 
   // 2. Hardware Scanner Heartbeat
   const [scannerActive, setScannerActive] = useState(false)
@@ -62,7 +81,7 @@ export default function PosTerminalPage() {
   const [receiptData, setReceiptData] = useState<PosReceiptData | null>(null)
 
   // 4. Catalog & Physical Shelves State
-  const [products, setProducts] = useState<Product[]>([])
+  const [products, setProducts] = useState<PosProductWithLocation[]>([])
   const [boutiqueShelves, setBoutiqueShelves] = useState<Shelf[]>([])
 
   // 5. Multi-Cart Parking System
@@ -105,6 +124,10 @@ export default function PosTerminalPage() {
   const [cashTendered, setCashTendered] = useState<string>('')
   const [cardAuthRef, setCardAuthRef] = useState('')
   const [upiRefNumber, setUpiRefNumber] = useState('')
+  const [splitMethod1, setSplitMethod1] = useState<SplitTenderMethod>('cash')
+  const [splitAmount1, setSplitAmount1] = useState<string>('')
+  const [splitMethod2, setSplitMethod2] = useState<SplitTenderMethod>('upi')
+  const [splitAmount2, setSplitAmount2] = useState<string>('')
   const [isCheckingOut, setIsCheckingOut] = useState(false)
   const [checkoutError, setCheckoutError] = useState<string | null>(null)
 
@@ -117,23 +140,25 @@ export default function PosTerminalPage() {
   }, [boutiqueShelves])
 
   const floorShelfCoordinate = floorShelf?.coordinate || 'FLR-A-01-A1'
-  const floorShelfId = floorShelf?.id || 'f1000000-0000-0000-0000-000000000002'
+  const floorShelfId = floorShelf?.id || null
 
-  // Load Catalog (any priced active garment, regardless of online Storefront publish status) & Shelves
+  // Load Catalog (real variants + per-location shelf stock) & Shelves
   const loadPosData = useCallback(async () => {
     try {
       const supabase = createBrowserClient()
-      const invRes = await fetch('/api/admin/storefront-inventory', { cache: 'no-store' })
-        .then((r) => (r.ok ? r.json() : null))
-        .catch(() => null)
-      const allProds: Product[] = Array.isArray(invRes?.products)
-        ? invRes.products
-        : await getAllProductsAdmin(supabase)
-      // Boutique POS sells any active garment with retail selling price > 0, even before online photos
-      setProducts(allProds.filter((p) => !p.is_archived && Number(p.price) > 0))
-
       const targetLocId =
         activeLocation === 'ALL' ? (locations[0]?.id || '') : activeLocation.id
+      const invUrl = targetLocId
+        ? `/api/admin/storefront-inventory?locationId=${encodeURIComponent(targetLocId)}`
+        : '/api/admin/storefront-inventory'
+      const invRes = await fetch(invUrl, { cache: 'no-store' })
+        .then((r) => (r.ok ? r.json() : null))
+        .catch(() => null)
+      const allProds: PosProductWithLocation[] = Array.isArray(invRes?.products)
+        ? invRes.products
+        : ((await getAllProductsAdmin(supabase)) as PosProductWithLocation[])
+      setProducts(allProds.filter((p) => !p.is_archived && Number(p.price) > 0))
+
       if (targetLocId) {
         const shelves = await getLocationShelves(supabase, targetLocId)
         setBoutiqueShelves(shelves)
@@ -159,7 +184,9 @@ export default function PosTerminalPage() {
     category?: string | null,
     material?: string | null,
     isEndlessAisle = false,
-    originLocCode = activeLocationCode
+    originLocCode = activeLocationCode,
+    shelfId?: string | null,
+    shelfCoordinate?: string | null
   ) => {
     setCarts((prev) =>
       prev.map((cart, idx) => {
@@ -184,8 +211,8 @@ export default function PosTerminalPage() {
           price,
           quantity: 1,
           discountPercent: 0,
-          shelfId: floorShelfId,
-          shelfCoordinate: floorShelfCoordinate,
+          shelfId: shelfId || floorShelfId || '',
+          shelfCoordinate: shelfCoordinate || floorShelfCoordinate,
           imageUrl,
           category,
           material,
@@ -218,28 +245,33 @@ export default function PosTerminalPage() {
         if (result.success && result.variant) {
           const v = result.variant
           const p = v.product || {}
+          const catalogProd = products.find((prod) => prod.id === v.product_id)
+          const catalogVariant = catalogProd?.variants?.find((cv) => cv.id === v.id)
+          const localQty = catalogVariant?.local_stock ?? 0
           handleAddToCart(
             v.id,
             v.product_id,
             p.title || 'Atelier Luxury Piece',
             v.size || 'M',
             v.sku,
-            Number(v.price_override || p.price) || 1200,
+            Number(v.price_override || p.price) || 0,
             p.image_url,
             p.category,
             p.material,
-            false,
-            activeLocationCode
+            localQty <= 0,
+            localQty <= 0 ? 'BLR-WH01' : activeLocationCode,
+            catalogVariant?.primary_shelf_id || floorShelfId,
+            catalogVariant?.primary_shelf_coordinate || floorShelfCoordinate
           )
           showToast(`Added to cart: ${p.title} (${v.sku}) - Size ${v.size || 'M'}`)
         } else {
           showToast(`Barcode not found: "${code}". No matching product variant in catalog.`)
         }
-      } catch (err) {
+      } catch {
         showToast(`Lookup error for barcode: "${code}"`)
       }
     },
-    [activeLocationCode, floorShelfCoordinate, floorShelfId]
+    [activeLocationCode, floorShelfCoordinate, floorShelfId, products]
   )
 
   useBarcodeScanner({
@@ -397,88 +429,137 @@ export default function PosTerminalPage() {
     return Math.max(0, tendered - grandTotal)
   }, [cashTendered, grandTotal])
 
-  // Checkout Execution via Atomic PostgreSQL RPC
+  // Checkout Execution via Authenticated Idempotent BFF Endpoint
   const handleCheckout = useCallback(async () => {
     if (!activeCart || activeCart.items.length === 0) return
+
+    const targetLocId =
+      activeLocation === 'ALL' ? locations[0]?.id || '' : activeLocation.id
+    if (!targetLocId) {
+      setCheckoutError('Select a boutique location before settling checkout.')
+      return
+    }
+
+    const splitAmt1 = parseFloat(splitAmount1) || 0
+    const splitAmt2 = parseFloat(splitAmount2) || 0
+    if (paymentMode === 'split') {
+      if (splitAmt1 <= 0 || splitAmt2 <= 0) {
+        setCheckoutError('Enter positive amounts for both split tenders.')
+        return
+      }
+      if (Math.abs(splitAmt1 + splitAmt2 - grandTotal) >= 0.01) {
+        setCheckoutError(
+          `Split tender sum (₹${(splitAmt1 + splitAmt2).toFixed(2)}) must equal total payable (₹${grandTotal.toFixed(2)}).`
+        )
+        return
+      }
+    }
+
     setIsCheckingOut(true)
     setCheckoutError(null)
 
     try {
-      const supabase = createBrowserClient()
-      const targetLocId =
-        activeLocation === 'ALL'
-          ? (locations[0]?.id || 'd1000000-0000-0000-0000-000000000002')
-          : activeLocation.id
+      const paymentDetails: Record<string, any> =
+        paymentMode === 'split'
+          ? {
+              split_tenders: [
+                { method: splitMethod1, amount: splitAmt1 },
+                { method: splitMethod2, amount: splitAmt2 },
+              ],
+            }
+          : {
+              tendered:
+                paymentMode === 'cash'
+                  ? parseFloat(cashTendered) || grandTotal
+                  : grandTotal,
+              change: changeDue,
+              cardRef: cardAuthRef || undefined,
+              upiRef: upiRefNumber || undefined,
+            }
 
-      const res = await processPosCheckout(supabase, {
-        locationId: targetLocId,
-        posSessionId: activePosSession?.id || 'pos-sess-01',
-        cashierId: cashierName,
-        customerId: null,
-        customerInfo: {
-          name: activeCart.customerName || 'Walk-in Client',
-          phone: activeCart.customerPhone || '9999999999',
-          email: activeCart.customerEmail || undefined,
-          gstin: activeCart.customerGstin || undefined,
+      const response = await fetch('/api/admin/pos/checkout', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Idempotency-Key':
+            typeof crypto !== 'undefined' && crypto.randomUUID
+              ? crypto.randomUUID()
+              : `${Date.now()}-${Math.random()}`,
         },
-        cartItems: activeCart.items.map((it) => {
-          const effectiveDisc = Math.max(it.discountPercent, activeCart.customerDiscountPercent)
-          const discountAmt = it.price * (effectiveDisc / 100)
-          return {
-            variant_id: it.variantId,
-            quantity: it.quantity,
-            shelf_id: it.shelfId || floorShelfId,
-            unit_price: it.price,
-            discount: discountAmt,
-            hsn_code: '6201.11',
-          }
+        body: JSON.stringify({
+          locationId: targetLocId,
+          posSessionId: activePosSession?.id || null,
+          terminalId,
+          customerId: null,
+          customerInfo: {
+            name: activeCart.customerName || 'Walk-in Client',
+            phone: activeCart.customerPhone || '9999999999',
+            email: activeCart.customerEmail || undefined,
+            gstin: activeCart.customerGstin || undefined,
+          },
+          cartItems: activeCart.items.map((it) => {
+            const effectiveDisc = Math.max(it.discountPercent, activeCart.customerDiscountPercent)
+            const discountAmt = it.price * (effectiveDisc / 100)
+            return {
+              variant_id: it.variantId,
+              quantity: it.quantity,
+              shelf_id: it.shelfId || floorShelfId || null,
+              unit_price: it.price,
+              discount: discountAmt,
+              hsn_code: '6201.11',
+            }
+          }),
+          paymentMethod: paymentMode,
+          paymentDetails,
+          subtotal,
+          taxAmount: cgst + sgst,
+          discountAmount,
+          total: grandTotal,
+          isEndlessAisle: activeCart.items.some((it) => it.isEndlessAisle),
         }),
-        paymentMethod: paymentMode as any,
-        paymentDetails: {
-          tendered:
-            paymentMode === 'cash'
-              ? parseFloat(cashTendered) || grandTotal
-              : grandTotal,
-          change: changeDue,
-          cardRef: cardAuthRef || undefined,
-          upiRef: upiRefNumber || undefined,
-        },
-        subtotal,
-        taxAmount: cgst + sgst,
-        discountAmount,
-        total: grandTotal,
-        isEndlessAisle: activeCart.items.some((it) => it.isEndlessAisle),
       })
 
-      if (!res.success) {
+      const res = await response.json()
+      if (!response.ok || !res.success) {
         throw new Error(res.error || 'Checkout failed')
       }
 
-      // Record Shift Totals
+      // Record Shift Totals using actual split tender amounts
       if (paymentMode === 'cash') {
         setCashSales((prev) => prev + grandTotal)
       } else if (paymentMode === 'card') {
         setCardSales((prev) => prev + grandTotal)
       } else if (paymentMode === 'upi') {
         setUpiSales((prev) => prev + grandTotal)
-      } else {
-        setCardSales((prev) => prev + grandTotal / 2)
-        setCashSales((prev) => prev + grandTotal / 2)
+      } else if (paymentMode === 'split') {
+        const tenders = [
+          { method: splitMethod1, amount: splitAmt1 },
+          { method: splitMethod2, amount: splitAmt2 },
+        ]
+        for (const t of tenders) {
+          if (t.method === 'cash') setCashSales((prev) => prev + t.amount)
+          else if (t.method === 'card') setCardSales((prev) => prev + t.amount)
+          else if (t.method === 'upi') setUpiSales((prev) => prev + t.amount)
+        }
       }
 
       // Open Instant 80mm ESC/POS Thermal Receipt
       const receipt: PosReceiptData = {
-        receiptNumber:
-          res.orderNumber || `POS-20261108-${Math.floor(1000 + Math.random() * 9000)}`,
-        invoiceNumber:
-          res.invoiceNumber || `INV-20261108-${Math.floor(1000 + Math.random() * 9000)}`,
+        receiptNumber: res.orderNumber || 'POS-RECEIPT',
+        invoiceNumber: res.invoiceNumber || 'INV-POS',
         storeName:
           activeLocation === 'ALL'
             ? 'Atelier Flagship Boutique'
             : activeLocation.name,
         storeCode: activeLocationCode,
-        storeGstin: '29AAAAA0000A1Z5',
-        storeAddress: '100 Feet Road, HAL 2nd Stage, Indiranagar, Bengaluru',
+        storeGstin:
+          activeLocation !== 'ALL' && activeLocation.gstin
+            ? activeLocation.gstin
+            : '29AAAAA0000A1Z5',
+        storeAddress:
+          activeLocation !== 'ALL'
+            ? `${activeLocation.address_line1}, ${activeLocation.city}`
+            : '100 Feet Road, HAL 2nd Stage, Indiranagar, Bengaluru',
         cashierName,
         terminalId,
         timestamp: new Date().toLocaleString(),
@@ -515,6 +596,9 @@ export default function PosTerminalPage() {
       setCashTendered('')
       setCardAuthRef('')
       setUpiRefNumber('')
+      setSplitAmount1('')
+      setSplitAmount2('')
+      loadPosData()
     } catch (err: any) {
       setCheckoutError(err?.message || 'Transaction settlement failed')
     } finally {
@@ -533,44 +617,63 @@ export default function PosTerminalPage() {
     discountAmount,
     floorShelfId,
     grandTotal,
+    loadPosData,
     locations,
     paymentMode,
     sgst,
+    splitAmount1,
+    splitAmount2,
+    splitMethod1,
+    splitMethod2,
     subtotal,
     terminalId,
     upiRefNumber,
     activeCartIndex,
   ])
 
-  // Handle BORIS Return Execution
-  const handleBorisSubmit = async (
-    orderNumber: string,
-    qcCondition: QcStatus,
-    refundMode: 'store_credit' | 'original_payment',
+  // Handle BORIS Return Execution via Authenticated Idempotent BFF Endpoint
+  const handleBorisSubmit = async (payload: {
+    orderId: string
+    orderItemId: string
+    condition: QcStatus
+    refundMode: 'store_credit' | 'original_payment'
     notes: string
-  ) => {
-    const supabase = createBrowserClient()
+  }) => {
     const targetLocId =
       activeLocation === 'ALL' ? (locations[0]?.id || '') : activeLocation.id
+    if (!targetLocId) {
+      return { success: false, message: 'Select a boutique location before executing BORIS return.' }
+    }
 
-    const res = await processBorisReturn(supabase, {
-      orderId: `ord-${orderNumber}`,
-      orderItemId: `item-ret-1`,
-      locationId: targetLocId || 'd1000000-0000-0000-0000-000000000002',
-      targetShelfId: floorShelfId,
-      condition: qcCondition,
-      refundMode,
-      operatorId: cashierName,
-      notes,
+    const response = await fetch('/api/admin/pos/boris', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Idempotency-Key':
+          typeof crypto !== 'undefined' && crypto.randomUUID
+            ? crypto.randomUUID()
+            : `${Date.now()}-${Math.random()}`,
+      },
+      body: JSON.stringify({
+        orderId: payload.orderId,
+        orderItemId: payload.orderItemId,
+        locationId: targetLocId,
+        targetShelfId: payload.condition === 'accepted' ? floorShelfId : null,
+        condition: payload.condition,
+        refundMode: payload.refundMode,
+        notes: payload.notes,
+      }),
     })
 
-    if (!res.success) {
+    const res = await response.json()
+    if (!response.ok || !res.success) {
       return { success: false, message: res.error || 'BORIS return failed' }
     }
 
+    loadPosData()
     return {
       success: true,
-      message: `Return settled! Restocked to ${floorShelfCoordinate}. Refund Mode: ${refundMode}.`,
+      message: `Return settled! Routed to ${res.restockedShelfCoordinate || floorShelfCoordinate}. Refund Mode: ${payload.refundMode}.`,
     }
   }
 
@@ -685,6 +788,14 @@ export default function PosTerminalPage() {
             onChangeCardAuthRef={setCardAuthRef}
             upiRefNumber={upiRefNumber}
             onChangeUpiRefNumber={setUpiRefNumber}
+            splitMethod1={splitMethod1}
+            onChangeSplitMethod1={setSplitMethod1}
+            splitAmount1={splitAmount1}
+            onChangeSplitAmount1={setSplitAmount1}
+            splitMethod2={splitMethod2}
+            onChangeSplitMethod2={setSplitMethod2}
+            splitAmount2={splitAmount2}
+            onChangeSplitAmount2={setSplitAmount2}
             isCheckingOut={isCheckingOut}
             checkoutError={checkoutError}
             onCheckout={handleCheckout}
@@ -706,6 +817,7 @@ export default function PosTerminalPage() {
       <PosBorisModal
         isOpen={borisModalOpen}
         onClose={() => setBorisModalOpen(false)}
+        locationId={activeLocation === 'ALL' ? (locations[0]?.id || '') : activeLocation.id}
         activeLocationCode={activeLocationCode}
         floorShelfCoordinate={floorShelfCoordinate}
         onSubmitReturn={handleBorisSubmit}

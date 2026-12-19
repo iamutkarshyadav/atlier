@@ -1,66 +1,75 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createServiceRoleClient } from '@repo/supabase/server'
 import { adjustVariantStockOnShelf } from '@repo/supabase/utils'
-import { resolveAdminStaffContext } from '@/lib/adminAuth'
+import { z } from 'zod'
+import { requireAdminStaff } from '@/lib/adminAuth'
+import { withIdempotency } from '@/lib/idempotency'
 import { triggerStorefrontRevalidation } from '@/lib/revalidate'
+import { optionalUuidSchema, parseJsonBody, uuidSchema } from '@/lib/validation'
 
 export const dynamic = 'force-dynamic'
 
+const adjustStockSchema = z.object({
+  variantId: uuidSchema,
+  delta: z.coerce
+    .number()
+    .int('Delta must be an integer')
+    .refine((n) => n !== 0, 'Delta must be non-zero'),
+  locationId: optionalUuidSchema,
+  shelfId: optionalUuidSchema,
+  notes: z.string().trim().max(500).optional().nullable(),
+})
+
 export async function POST(req: NextRequest) {
   try {
-    const auth = await resolveAdminStaffContext()
-    if (!auth.authorized && process.env.NODE_ENV === 'production') {
-      return NextResponse.json({ error: 'Unauthorized: Staff session required' }, { status: 401 })
-    }
+    const auth = await requireAdminStaff()
+    if (!auth.ok) return auth.response
 
-    const body = await req.json()
-    const { variantId, delta, locationId, shelfId, notes } = body as {
-      variantId: string
-      delta: number
-      locationId?: string | null
-      shelfId?: string | null
-      notes?: string | null
-    }
+    const parsed = await parseJsonBody(req, adjustStockSchema)
+    if (!parsed.ok) return parsed.response
 
-    if (!variantId || typeof delta !== 'number' || !Number.isInteger(delta) || delta === 0) {
-      return NextResponse.json(
-        { error: 'variantId and non-zero integer delta are required' },
-        { status: 400 }
-      )
-    }
-
+    const { variantId, delta, locationId, shelfId, notes } = parsed.data
     const adminClient = createServiceRoleClient()
-    const res = await adjustVariantStockOnShelf(adminClient, {
-      variantId,
-      delta,
-      locationId: locationId || null,
-      shelfId: shelfId || null,
-      operatorId: auth.userId || null,
-      notes: notes || 'Storefront Inventory cycle count adjustment',
-    })
 
-    if (!res.success) {
-      return NextResponse.json(
-        { error: res.error || 'Failed to adjust shelf-backed stock' },
-        { status: 422 }
-      )
-    }
+    return withIdempotency(
+      adminClient,
+      req,
+      '/api/admin/storefront-inventory/adjust',
+      auth.staff.userId,
+      async () => {
+        const res = await adjustVariantStockOnShelf(adminClient, {
+          variantId,
+          delta,
+          locationId: locationId || null,
+          shelfId: shelfId || null,
+          operatorId: auth.staff.userId || null,
+          notes: notes || 'Storefront Inventory cycle count adjustment',
+        })
 
-    await Promise.all([
-      triggerStorefrontRevalidation({ path: '/' }),
-      triggerStorefrontRevalidation({ path: '/shop' }),
-      res.productId
-        ? triggerStorefrontRevalidation({ path: `/product/${res.productId}` })
-        : Promise.resolve(),
-    ])
+        if (!res.success) {
+          return NextResponse.json(
+            { error: res.error || 'Failed to adjust shelf-backed stock' },
+            { status: 422 }
+          )
+        }
 
-    return NextResponse.json({
-      success: true,
-      newStock: res.newStock,
-      newProductStock: res.newProductStock,
-      productId: res.productId,
-      shelfId: res.shelfId,
-    })
+        await Promise.all([
+          triggerStorefrontRevalidation({ path: '/' }),
+          triggerStorefrontRevalidation({ path: '/shop' }),
+          res.productId
+            ? triggerStorefrontRevalidation({ path: `/product/${res.productId}` })
+            : Promise.resolve(),
+        ])
+
+        return NextResponse.json({
+          success: true,
+          newStock: res.newStock,
+          newProductStock: res.newProductStock,
+          productId: res.productId,
+          shelfId: res.shelfId,
+        })
+      }
+    )
   } catch (err: any) {
     return NextResponse.json(
       { error: err?.message || 'Inventory adjustment error' },

@@ -1634,7 +1634,15 @@ export async function getOrderById(
   try {
     const query = supabase
       .from('orders')
-      .select('*, bolt_timeslot:bolt_timeslots(*), order_items(*, product:products(id, title, image_url, price, material))')
+      .select(`
+        *,
+        user:users!orders_user_id_fkey(id, name, email, phone, street_address, city, postal_code),
+        courier:users!orders_delivery_partner_id_fkey(id, name, email, phone),
+        bolt_timeslot:bolt_timeslots(*),
+        source_location:locations!orders_source_location_id_fkey(*),
+        fulfillment_location:locations!orders_fulfillment_location_id_fkey(*),
+        order_items(*, product:products(id, title, image_url, price, material))
+      `)
 
     const isExactId =
       /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(cleanCode) ||
@@ -1774,7 +1782,52 @@ export async function getAssignedDeliveries(
 }
 
 /**
+ * Atomically cancel an order, releasing unpicked reservations or restocking picked shelves,
+ * voiding promotion redemptions, and recording immutable ledger entries via PostgreSQL RPC.
+ */
+export async function cancelOrderAndRestock(
+  supabase: SupabaseClient<Database>,
+  params: {
+    orderId: string
+    operatorId?: string | null
+    reason?: string | null
+  }
+): Promise<{
+  success: boolean
+  restockedPickedUnits?: number
+  releasedReservedUnits?: number
+  data?: any
+  error?: string
+}> {
+  try {
+    const isUuid = (val: unknown): val is string =>
+      typeof val === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(val)
+
+    const { data, error } = await supabase.rpc('cancel_order_and_restock', {
+      p_order_id: params.orderId,
+      p_operator_id: isUuid(params.operatorId) ? params.operatorId : null,
+      p_reason: params.reason ?? 'Order cancelled',
+    })
+
+    if (error) {
+      return { success: false, error: error.message }
+    }
+
+    const row = data as any
+    return {
+      success: true,
+      restockedPickedUnits: row?.restocked_picked_units,
+      releasedReservedUnits: row?.released_reserved_units,
+      data: row,
+    }
+  } catch (err: any) {
+    return { success: false, error: err?.message || 'Error cancelling order' }
+  }
+}
+
+/**
  * Update the delivery status and/or courier assignment of an order.
+ * Cancellations route exclusively through the atomic `cancel_order_and_restock` RPC.
  */
 export async function updateOrderStatus(
   supabase: SupabaseClient<Database>,
@@ -1783,59 +1836,12 @@ export async function updateOrderStatus(
   deliveryNotes?: string,
   deliveryPartnerId?: string | null
 ): Promise<{ success: boolean; error?: string }> {
-  // If moving to cancelled, replenish allocated inventory stock
   if (status === 'cancelled') {
-    try {
-      const { data: currentOrder } = await supabase
-        .from('orders')
-        .select('status')
-        .eq('id', orderId)
-        .single()
-
-      if (currentOrder && currentOrder.status !== 'cancelled') {
-        const { data: oItems } = await supabase
-          .from('order_items')
-          .select('product_id, size, quantity, is_kept')
-          .eq('order_id', orderId)
-
-        if (oItems && oItems.length > 0) {
-          for (const item of oItems) {
-            if (item.is_kept !== false) {
-              if (item.size) {
-                const { data: variant } = await supabase
-                  .from('product_variants')
-                  .select('id, stock')
-                  .eq('product_id', item.product_id)
-                  .eq('size', item.size)
-                  .single()
-
-                if (variant && typeof variant.stock === 'number') {
-                  await supabase
-                    .from('product_variants')
-                    .update({ stock: variant.stock + (item.quantity || 1) })
-                    .eq('id', variant.id)
-                }
-              } else {
-                const { data: prod } = await supabase
-                  .from('products')
-                  .select('id, stock')
-                  .eq('id', item.product_id)
-                  .single()
-
-                if (prod && typeof prod.stock === 'number') {
-                  await supabase
-                    .from('products')
-                    .update({ stock: prod.stock + (item.quantity || 1) })
-                    .eq('id', prod.id)
-                }
-              }
-            }
-          }
-        }
-      }
-    } catch (cancelStockErr) {
-      console.warn('Cancelled order stock replenishment note:', cancelStockErr)
-    }
+    const cancelRes = await cancelOrderAndRestock(supabase, {
+      orderId,
+      reason: deliveryNotes || 'Order cancelled via admin status update',
+    })
+    return { success: cancelRes.success, error: cancelRes.error }
   }
 
   const updatePayload: Partial<Order> = {
@@ -1868,9 +1874,26 @@ export async function assignOrderCourier(
   orderId: string,
   courierId: string | null
 ): Promise<{ success: boolean; error?: string }> {
+  const { data: existingOrder, error: fetchErr } = await supabase
+    .from('orders')
+    .select('status')
+    .eq('id', orderId)
+    .maybeSingle()
+
+  if (fetchErr || !existingOrder) {
+    return { success: false, error: fetchErr?.message || 'Order not found' }
+  }
+
+  const currentStatus = existingOrder.status as OrderStatus
+  let nextStatus: OrderStatus = currentStatus
+
+  if (currentStatus !== 'out_for_delivery' && currentStatus !== 'delivered' && currentStatus !== 'cancelled') {
+    nextStatus = courierId ? 'processing' : 'pending'
+  }
+
   const updatePayload = {
     delivery_partner_id: courierId,
-    status: (courierId ? 'processing' : 'pending') as OrderStatus,
+    status: nextStatus,
     updated_at: new Date().toISOString(),
   }
 
@@ -3265,6 +3288,10 @@ export async function receiveSplitGrnAndPutaway(
     challanNumber?: string
     operatorId?: string
     splits: SplitItemReceivePayload[]
+    freightCost?: number
+    dutyCost?: number
+    otherLandedCost?: number
+    asnId?: string | null
   }
 ): Promise<{
   success: boolean
@@ -3272,6 +3299,7 @@ export async function receiveSplitGrnAndPutaway(
   grnNumber?: string
   totalAccepted?: number
   totalRejected?: number
+  totalLandedCost?: number
   poStatus?: string
   error?: string
 }> {
@@ -3284,6 +3312,10 @@ export async function receiveSplitGrnAndPutaway(
       p_challan_number: params.challanNumber || null,
       p_operator_id: isUuid(params.operatorId) ? params.operatorId : null,
       p_splits: params.splits,
+      p_freight_cost: params.freightCost ?? 0,
+      p_duty_cost: params.dutyCost ?? 0,
+      p_other_landed_cost: params.otherLandedCost ?? 0,
+      p_asn_id: isUuid(params.asnId) ? params.asnId : null,
     })
 
     if (error) {
@@ -3296,6 +3328,7 @@ export async function receiveSplitGrnAndPutaway(
       grnNumber: data?.grn_number,
       totalAccepted: data?.total_accepted,
       totalRejected: data?.total_rejected,
+      totalLandedCost: data?.total_landed_cost,
       poStatus: data?.po_status,
     }
   } catch (err: any) {
@@ -4722,14 +4755,30 @@ export async function createPromotionWithRules(
       return { success: false, error: promoErr?.message || 'Failed to create promotion header' }
     }
 
-    // 2. Insert Rules if provided
+    // 2. Insert Rules if provided (sanitized strictly to real promotion_rules columns)
     if (rules.length > 0) {
-      const rulesPayload = rules.map((r) => ({
-        ...r,
+      const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+      const rulesPayload = rules.map((r: any) => ({
         promotion_id: newPromo.id,
+        target_type: r.target_type || 'entire_order',
+        match_operator: r.match_operator === 'exclude' ? 'exclude' : 'include',
+        target_id: r.target_id || (Array.isArray(r.target_values) ? r.target_values[0] || null : null),
+        target_values: Array.isArray(r.target_values)
+          ? r.target_values
+          : r.target_id
+            ? [r.target_id]
+            : [],
+        rule_group_id:
+          typeof r.rule_group_id === 'string' && uuidPattern.test(r.rule_group_id)
+            ? r.rule_group_id
+            : null,
+        min_quantity: r.min_quantity ?? null,
       }))
       const { error: rulesErr } = await supabase.from('promotion_rules').insert(rulesPayload as any)
-      if (rulesErr) console.warn('Warning inserting promotion rules:', rulesErr)
+      if (rulesErr) {
+        await supabase.from('promotions').delete().eq('id', newPromo.id)
+        return { success: false, error: `Failed to save promotion rules: ${rulesErr.message}` }
+      }
     }
 
     // 3. Insert Coupons if provided

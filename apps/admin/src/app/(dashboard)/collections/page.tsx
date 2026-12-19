@@ -379,29 +379,39 @@ export default function AdminCollectionsPage() {
     }
   }
 
-  // Toggle Active State
+  // Toggle Active State via partial PATCH with optimistic rollback
   const toggleActiveState = async (col: CollectionWithRelations) => {
+    const nextActive = !col.is_active
+    setCollections((prev) =>
+      prev.map((c) => (c.id === col.id ? { ...c, is_active: nextActive } : c))
+    )
+
     try {
       const res = await fetch('/api/admin/collections', {
-        method: 'POST',
+        method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           id: col.id,
-          name: col.name,
-          slug: col.slug,
-          is_active: !col.is_active,
+          is_active: nextActive,
         }),
       })
-      const json = await res.json()
-      if (json.success) {
-        setFeedback({
-          type: 'success',
-          message: `"${col.name}" is now ${!col.is_active ? 'active' : 'hidden'}.`,
-        })
-        loadData()
+      const json = await res.json().catch(() => ({}))
+      if (!res.ok || !json.success) {
+        throw new Error(json.error || 'Failed to update collection status')
       }
-    } catch {
-      // Fallback
+      setFeedback({
+        type: 'success',
+        message: `"${col.name}" is now ${nextActive ? 'active' : 'hidden'}.`,
+      })
+      triggerStorefrontRevalidation({ path: '/' }).catch(() => {})
+    } catch (err: any) {
+      setCollections((prev) =>
+        prev.map((c) => (c.id === col.id ? { ...c, is_active: col.is_active } : c))
+      )
+      setFeedback({
+        type: 'error',
+        message: err?.message || `Failed to update "${col.name}" status`,
+      })
     }
   }
 

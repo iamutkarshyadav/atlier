@@ -1,45 +1,37 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createServiceRoleClient } from '@repo/supabase/server'
-import { resolveAdminStaffContext } from '@/lib/adminAuth'
+import { z } from 'zod'
+import { requireAdminStaff } from '@/lib/adminAuth'
+import { parseJsonBody, UUID_REGEX } from '@/lib/validation'
 
 export const dynamic = 'force-dynamic'
 
-/**
- * Update an inbound line item's vendor cost, SKU, or vendor SKU and keep variant + product cost synced,
- * or update shipment invoice reference & notes.
- */
+const patchInboundSchema = z.object({
+  targetType: z.enum(['item', 'shipment']).default('item'),
+  unitCost: z.coerce.number().min(0).optional(),
+  sku: z.string().trim().min(1).max(100).optional(),
+  vendorSku: z.string().trim().max(100).optional().nullable(),
+  supplierInvoiceNo: z.string().trim().max(100).optional().nullable(),
+  notes: z.string().trim().max(1000).optional().nullable(),
+})
+
 export async function PATCH(
   req: NextRequest,
   context: { params: { id: string } }
 ) {
   try {
-    const auth = await resolveAdminStaffContext()
-    if (!auth.authorized && process.env.NODE_ENV === 'production') {
-      return NextResponse.json({ success: false, error: 'Unauthorized' }, { status: 401 })
-    }
+    const auth = await requireAdminStaff()
+    if (!auth.ok) return auth.response
 
     const id = context.params?.id
-    if (!id) {
-      return NextResponse.json({ success: false, error: 'Missing target ID' }, { status: 400 })
+    if (!id || !UUID_REGEX.test(id)) {
+      return NextResponse.json({ success: false, error: 'Valid target ID required' }, { status: 400 })
     }
 
-    const body = await req.json()
-    const {
-      targetType = 'item',
-      unitCost,
-      sku,
-      vendorSku,
-      supplierInvoiceNo,
-      notes,
-    } = body as {
-      targetType?: 'item' | 'shipment'
-      unitCost?: number
-      sku?: string
-      vendorSku?: string | null
-      supplierInvoiceNo?: string | null
-      notes?: string | null
-    }
+    const parsed = await parseJsonBody(req, patchInboundSchema)
+    if (!parsed.ok) return parsed.response
 
+    const { targetType, unitCost, sku, vendorSku, supplierInvoiceNo, notes } = parsed.data
     const supabase = createServiceRoleClient()
 
     if (targetType === 'shipment') {
@@ -58,7 +50,6 @@ export async function PATCH(
       return NextResponse.json({ success: true })
     }
 
-    // Update inbound_shipment_items row and propagate to variant + product
     const { data: itemRow, error: fetchErr } = await supabase
       .from('inbound_shipment_items')
       .select('id, variant_id, product_id, sku, vendor_sku, unit_cost')
@@ -72,11 +63,8 @@ export async function PATCH(
       )
     }
 
-    const nextCost =
-      unitCost !== undefined && Number.isFinite(Number(unitCost)) && Number(unitCost) >= 0
-        ? Number(unitCost)
-        : Number(itemRow.unit_cost)
-    const nextSku = sku && sku.trim() ? sku.trim().toUpperCase() : itemRow.sku
+    const nextCost = unitCost !== undefined ? unitCost : Number(itemRow.unit_cost)
+    const nextSku = sku ? sku.trim().toUpperCase() : itemRow.sku
     const nextVendorSku =
       vendorSku !== undefined ? (vendorSku ? vendorSku.trim() : null) : itemRow.vendor_sku
 

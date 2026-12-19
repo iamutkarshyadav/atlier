@@ -1,11 +1,35 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createServiceRoleClient } from '@repo/supabase/server'
+import { z } from 'zod'
 import { triggerStorefrontRevalidation } from '@/lib/revalidate'
+import { requireAdminStaff } from '@/lib/adminAuth'
+import { optionalUuidSchema, parseJsonBody, uuidSchema } from '@/lib/validation'
 
 export const dynamic = 'force-dynamic'
 
+const createMarkdownSchema = z
+  .object({
+    product_id: uuidSchema,
+    variant_id: optionalUuidSchema,
+    promotional_price: z.coerce.number().min(0).optional(),
+    scheduled_price: z.coerce.number().min(0).optional(),
+    original_price: z.coerce.number().min(0).default(0),
+    starts_at: z.string().trim().min(1, 'starts_at is required'),
+    ends_at: z.string().trim().nullable().optional(),
+    campaign_name: z.string().trim().max(200).optional(),
+    reason: z.string().trim().max(500).optional(),
+    is_active: z.boolean().default(true),
+  })
+  .refine(
+    (d) => d.scheduled_price !== undefined || d.promotional_price !== undefined,
+    { message: 'scheduled_price or promotional_price is required' }
+  )
+
 export async function GET(req: NextRequest) {
   try {
+    const auth = await requireAdminStaff()
+    if (!auth.ok) return auth.response
+
     const supabase = createServiceRoleClient()
 
     const { data: schedules, error } = await supabase
@@ -32,28 +56,26 @@ export async function GET(req: NextRequest) {
 
 export async function POST(req: NextRequest) {
   try {
-    const body = await req.json()
+    const auth = await requireAdminStaff()
+    if (!auth.ok) return auth.response
+
+    const parsed = await parseJsonBody(req, createMarkdownSchema)
+    if (!parsed.ok) return parsed.response
+
     const {
       product_id,
       variant_id = null,
       promotional_price,
       scheduled_price,
-      original_price = 0,
+      original_price,
       starts_at,
       ends_at = null,
       campaign_name,
       reason,
-      is_active = true,
-    } = body
+      is_active,
+    } = parsed.data
 
-    const targetPrice = scheduled_price !== undefined ? scheduled_price : promotional_price
-
-    if (!product_id || targetPrice === undefined || !starts_at) {
-      return NextResponse.json(
-        { error: 'product_id, scheduled_price, and starts_at are required' },
-        { status: 400 }
-      )
-    }
+    const targetPrice = scheduled_price !== undefined ? scheduled_price : promotional_price!
 
     const supabase = createServiceRoleClient()
 

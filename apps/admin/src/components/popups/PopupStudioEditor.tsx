@@ -76,7 +76,7 @@ export function PopupStudioEditor({ initialData, isEditing = false }: PopupStudi
   >(initialData?.primary_cta?.action || 'navigate')
   const [primaryCtaLink, setPrimaryCtaLink] = useState(initialData?.primary_cta?.link || '/shop')
   const [primaryCtaCode, setPrimaryCtaCode] = useState(
-    initialData?.primary_cta?.coupon_code || 'CURATOR26'
+    initialData?.primary_cta?.coupon_code ?? (isEditing ? '' : 'CURATOR26')
   )
 
   const [hasSecondaryCta, setHasSecondaryCta] = useState<boolean>(Boolean(initialData?.secondary_cta))
@@ -201,7 +201,10 @@ export function PopupStudioEditor({ initialData, isEditing = false }: PopupStudi
         text: primaryCtaText.trim(),
         action: primaryCtaAction,
         link: primaryCtaLink.trim(),
-        coupon_code: primaryCtaAction === 'copy_code' ? primaryCtaCode.trim() : undefined,
+        coupon_code:
+          primaryCtaAction === 'copy_code' || primaryCtaAction === 'copy_and_apply'
+            ? primaryCtaCode.trim()
+            : undefined,
         variant: 'primary',
       },
       secondary_cta: hasSecondaryCta
@@ -551,22 +554,39 @@ export function PopupStudioEditor({ initialData, isEditing = false }: PopupStudi
                   >
                     <option value="navigate">Navigate to URL</option>
                     <option value="copy_code">Copy Coupon Code & Go</option>
+                    <option value="copy_and_apply">Copy & Auto-Apply Coupon</option>
                     <option value="dismiss">Dismiss Pop-Up</option>
                   </select>
                 </div>
 
-                {primaryCtaAction === 'copy_code' ? (
-                  <div>
-                    <label className="block text-[11px] font-mono uppercase text-muted-foreground font-bold mb-1">
-                      Coupon Code
-                    </label>
-                    <input
-                      type="text"
-                      value={primaryCtaCode}
-                      onChange={(e) => setPrimaryCtaCode(e.target.value)}
-                      placeholder="e.g. CURATOR26"
-                      className="w-full bg-chrome-950 border border-chrome-750 rounded-xs p-2 text-xs font-mono font-bold text-foreground focus:border-chrome-700 focus:outline-hidden uppercase"
-                    />
+                {primaryCtaAction === 'copy_code' || primaryCtaAction === 'copy_and_apply' ? (
+                  <div className="space-y-3">
+                    <div>
+                      <label className="block text-[11px] font-mono uppercase text-muted-foreground font-bold mb-1">
+                        Coupon Code
+                      </label>
+                      <input
+                        type="text"
+                        value={primaryCtaCode}
+                        onChange={(e) => setPrimaryCtaCode(e.target.value)}
+                        placeholder="e.g. CURATOR26"
+                        className="w-full bg-chrome-950 border border-chrome-750 rounded-xs p-2 text-xs font-mono font-bold text-foreground focus:border-chrome-700 focus:outline-hidden uppercase"
+                      />
+                    </div>
+                    {primaryCtaAction === 'copy_and_apply' && (
+                      <div>
+                        <label className="block text-[11px] font-mono uppercase text-muted-foreground font-bold mb-1">
+                          Destination URL
+                        </label>
+                        <input
+                          type="text"
+                          value={primaryCtaLink}
+                          onChange={(e) => setPrimaryCtaLink(e.target.value)}
+                          placeholder="/shop"
+                          className="w-full bg-chrome-950 border border-chrome-750 rounded-xs p-2 text-xs text-foreground focus:border-chrome-700 focus:outline-hidden"
+                        />
+                      </div>
+                    )}
                   </div>
                 ) : (
                   <div>
@@ -819,7 +839,7 @@ export function PopupStudioEditor({ initialData, isEditing = false }: PopupStudi
                       <p className="text-xs text-[#6c7079] leading-relaxed">{subheadline}</p>
                     )}
 
-                    {primaryCtaAction === 'copy_code' && primaryCtaCode && (
+                    {(primaryCtaAction === 'copy_code' || primaryCtaAction === 'copy_and_apply') && primaryCtaCode && (
                       <div className="p-2.5 bg-neutral-50 border border-dashed border-[#d3d6db] rounded-xs flex items-center justify-between">
                         <div>
                           <span className="text-[9px] uppercase tracking-wider text-[#6c7079] font-mono block">

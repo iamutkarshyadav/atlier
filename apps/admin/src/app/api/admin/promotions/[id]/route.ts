@@ -2,16 +2,63 @@ import { NextRequest, NextResponse } from 'next/server'
 import { createServiceRoleClient } from '@repo/supabase/server'
 import { updatePromotion, extractBannerImageUrl, cleanPromotionDescription } from '@repo/supabase/utils'
 import { saveStorefrontPopup } from '@repo/supabase'
+import { z } from 'zod'
 import { triggerStorefrontRevalidation } from '@/lib/revalidate'
+import { requireAdminStaff } from '@/lib/adminAuth'
+import { parseJsonBody, uuidSchema } from '@/lib/validation'
 
 export const dynamic = 'force-dynamic'
 
-export async function GET(
-  req: NextRequest,
-  { params }: { params: { id: string } }
-) {
+const ruleTargetTypeSchema = z.enum([
+  'entire_order',
+  'category',
+  'subcategory',
+  'collection',
+  'product',
+  'variant',
+  'try_on_eligible',
+  'specific_sku',
+  'delivery_mode',
+  'customer_tier',
+])
+
+const promotionRuleSchema = z.object({
+  target_type: ruleTargetTypeSchema.default('entire_order'),
+  match_operator: z.enum(['include', 'exclude']).default('include'),
+  target_id: z.string().trim().max(200).nullable().optional(),
+  target_values: z.array(z.string().trim().max(200)).optional().default([]),
+  rule_group_id: z
+    .union([uuidSchema, z.null()])
+    .optional()
+    .default(null),
+  min_quantity: z.coerce.number().int().min(1).nullable().optional(),
+})
+
+const patchPromotionSchema = z
+  .object({
+    couponCode: z.string().trim().max(100).optional(),
+    isPublicCoupon: z.boolean().optional(),
+    rules: z.array(promotionRuleSchema).optional(),
+    nudgeCampaign: z.record(z.string(), z.unknown()).nullable().optional(),
+  })
+  .passthrough()
+
+interface RouteContext {
+  params: Promise<{ id: string }> | { id: string }
+}
+
+export async function GET(req: NextRequest, context: RouteContext) {
   try {
-    const { id } = params
+    const auth = await requireAdminStaff()
+    if (!auth.ok) return auth.response
+
+    const resolvedParams = await Promise.resolve(context.params)
+    const parsedId = uuidSchema.safeParse(resolvedParams.id)
+    if (!parsedId.success) {
+      return NextResponse.json({ error: 'Invalid Promotion ID' }, { status: 400 })
+    }
+
+    const id = parsedId.data
     const supabase = createServiceRoleClient()
 
     const { data: promotion, error } = await supabase
@@ -54,17 +101,25 @@ export async function GET(
   }
 }
 
-export async function PATCH(
-  req: NextRequest,
-  { params }: { params: { id: string } }
-) {
+export async function PATCH(req: NextRequest, context: RouteContext) {
   try {
-    const { id } = params
-    const body = await req.json()
-    const { couponCode, isPublicCoupon, rules, nudgeCampaign, ...promoUpdates } = body
+    const auth = await requireAdminStaff()
+    if (!auth.ok) return auth.response
+
+    const resolvedParams = await Promise.resolve(context.params)
+    const parsedId = uuidSchema.safeParse(resolvedParams.id)
+    if (!parsedId.success) {
+      return NextResponse.json({ error: 'Invalid Promotion ID' }, { status: 400 })
+    }
+
+    const parsed = await parseJsonBody(req, patchPromotionSchema)
+    if (!parsed.ok) return parsed.response
+
+    const id = parsedId.data
+    const { couponCode, isPublicCoupon, rules, nudgeCampaign, ...promoUpdates } = parsed.data
     const supabase = createServiceRoleClient()
 
-    const result = await updatePromotion(supabase, id, promoUpdates)
+    const result = await updatePromotion(supabase, id, promoUpdates as any)
 
     if (!result.success) {
       return NextResponse.json({ error: result.error }, { status: 400 })
@@ -105,19 +160,49 @@ export async function PATCH(
       }
     }
 
-    // If rules are provided, replace promotion_rules
+    // If rules are provided, backup & replace promotion_rules transactionally-safe
     if (Array.isArray(rules)) {
-      await supabase.from('promotion_rules').delete().eq('promotion_id', id)
-      if (rules.length > 0) {
-        const rulesPayload = rules.map((r: any) => ({
-          ...r,
-          promotion_id: id,
-          target_type: r.target_type || r.rule_target_type || 'entire_order',
-          rule_target_type: r.rule_target_type || r.target_type || 'entire_order',
-          match_operator: r.match_operator || 'include',
-          target_values: r.target_values || (r.target_id ? [r.target_id] : []),
-        }))
-        await supabase.from('promotion_rules').insert(rulesPayload as any)
+      const { data: previousRules } = await supabase
+        .from('promotion_rules')
+        .select('promotion_id, target_type, match_operator, target_id, target_values, rule_group_id, min_quantity')
+        .eq('promotion_id', id)
+
+      const rulesPayload = rules.map((r) => ({
+        promotion_id: id,
+        target_type: r.target_type,
+        match_operator: r.match_operator,
+        target_id: r.target_id ?? (r.target_values[0] || null),
+        target_values: r.target_values,
+        rule_group_id: r.rule_group_id ?? null,
+        min_quantity: r.min_quantity ?? null,
+      }))
+
+      const { error: deleteRulesErr } = await supabase
+        .from('promotion_rules')
+        .delete()
+        .eq('promotion_id', id)
+
+      if (deleteRulesErr) {
+        return NextResponse.json(
+          { error: `Failed to update promotion rules: ${deleteRulesErr.message}` },
+          { status: 500 }
+        )
+      }
+
+      if (rulesPayload.length > 0) {
+        const { error: insertRulesErr } = await supabase
+          .from('promotion_rules')
+          .insert(rulesPayload as any)
+
+        if (insertRulesErr) {
+          if (previousRules && previousRules.length > 0) {
+            await supabase.from('promotion_rules').insert(previousRules as any)
+          }
+          return NextResponse.json(
+            { error: `Invalid promotion rules: ${insertRulesErr.message}` },
+            { status: 400 }
+          )
+        }
       }
     }
 
@@ -128,10 +213,10 @@ export async function PATCH(
           ...nudgeCampaign,
           promotion_id: id,
           type: 'sale',
-          is_active: promoUpdates.is_active !== undefined ? promoUpdates.is_active : true,
-          start_at: promoUpdates.starts_at,
-          end_at: promoUpdates.ends_at,
-        })
+          is_active: promoUpdates.is_active !== undefined ? Boolean(promoUpdates.is_active) : true,
+          start_at: typeof promoUpdates.starts_at === 'string' ? promoUpdates.starts_at : undefined,
+          end_at: typeof promoUpdates.ends_at === 'string' ? promoUpdates.ends_at : undefined,
+        } as any)
       } catch (nudgeErr) {
         console.warn('Failed to save linked popup nudge:', nudgeErr)
       }
@@ -150,12 +235,18 @@ export async function PATCH(
   }
 }
 
-export async function DELETE(
-  req: NextRequest,
-  { params }: { params: { id: string } }
-) {
+export async function DELETE(req: NextRequest, context: RouteContext) {
   try {
-    const { id } = params
+    const auth = await requireAdminStaff()
+    if (!auth.ok) return auth.response
+
+    const resolvedParams = await Promise.resolve(context.params)
+    const parsedId = uuidSchema.safeParse(resolvedParams.id)
+    if (!parsedId.success) {
+      return NextResponse.json({ error: 'Invalid Promotion ID' }, { status: 400 })
+    }
+
+    const id = parsedId.data
     const supabase = createServiceRoleClient()
 
     const { error } = await supabase.from('promotions').delete().eq('id', id)

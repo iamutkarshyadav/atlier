@@ -11,6 +11,7 @@ import {
   Button,
 } from '@repo/ui'
 import { Shield, Truck, User, RefreshCw, CheckCircle2, UserPlus, AlertCircle, X } from 'lucide-react'
+import { ConfirmModal } from '@/components/ui/ConfirmModal'
 import { createBrowserClient } from '@repo/supabase/browser'
 import { getAllUsers, assignUserRole, type UserProfile, type UserRole } from '@repo/supabase/utils'
 
@@ -27,13 +28,25 @@ export default function LuxuryCustomersPage() {
   const [newUserPassword, setNewUserPassword] = useState('admin-secret-2026')
   const [newUserRole, setNewUserRole] = useState<UserRole>('admin')
   const [isCreatingUser, setIsCreatingUser] = useState(false)
+  const [pendingAdminPromotion, setPendingAdminPromotion] = useState<{
+    userId: string
+    targetName: string
+  } | null>(null)
 
   const loadUsers = async () => {
     setIsLoading(true)
     try {
-      const res = await fetch('/api/admin/users')
+      const res = await fetch('/api/admin/users', { cache: 'no-store' })
       const data = await res.json().catch(() => ({}))
+      if (!res.ok) {
+        throw new Error(data?.error || 'Failed to load users directory')
+      }
       setUsers(Array.isArray(data?.users) ? data.users : [])
+    } catch (err: any) {
+      setNotification({
+        type: 'error',
+        message: err?.message || 'Unable to load users directory',
+      })
     } finally {
       setIsLoading(false)
     }
@@ -43,7 +56,7 @@ export default function LuxuryCustomersPage() {
     loadUsers()
   }, [])
 
-  const handleRoleChange = async (userId: string, targetName: string, newRole: UserRole) => {
+  const executeRoleChange = async (userId: string, targetName: string, newRole: UserRole) => {
     setUpdatingUserId(userId)
     setNotification(null)
 
@@ -55,6 +68,7 @@ export default function LuxuryCustomersPage() {
       })
       const data = await res.json().catch(() => ({}))
 
+      const canonicalRole = (data.user?.role || (newRole === 'delivery' ? 'delivery_partner' : newRole)) as UserRole
       if (!res.ok || !data.success) {
         setNotification({
           type: 'error',
@@ -62,11 +76,11 @@ export default function LuxuryCustomersPage() {
         })
       } else {
         setUsers((prev) =>
-          prev.map((u) => (u.id === userId ? { ...u, role: newRole } : u))
+          prev.map((u) => (u.id === userId ? { ...u, role: canonicalRole } : u))
         )
         setNotification({
           type: 'success',
-          message: `Updated ${targetName} to role "${newRole.toUpperCase()}". They can now access the ${newRole === 'delivery' || newRole === 'delivery_partner' ? 'Courier Dispatch portal' : newRole === 'admin' ? 'Studio Admin' : 'Storefront'}.`,
+          message: `Updated ${targetName} to role "${canonicalRole.toUpperCase()}".`,
         })
       }
     } catch (err: any) {
@@ -77,6 +91,14 @@ export default function LuxuryCustomersPage() {
     } finally {
       setUpdatingUserId(null)
     }
+  }
+
+  const handleRoleChange = async (userId: string, targetName: string, newRole: UserRole) => {
+    if (newRole === 'admin') {
+      setPendingAdminPromotion({ userId, targetName })
+      return
+    }
+    await executeRoleChange(userId, targetName, newRole)
   }
 
   const handleCreateNewUser = async (e: React.FormEvent) => {
@@ -128,6 +150,24 @@ export default function LuxuryCustomersPage() {
             <Shield className="w-3 h-3 text-amber-500 dark:text-amber-400" /> Studio Admin
           </span>
         )
+      case 'warehouse_manager':
+        return (
+          <span className="inline-flex items-center gap-1.5 px-2 py-0.5 text-3xs font-mono uppercase bg-sky-950/40 text-sky-400 border border-sky-800/60 font-semibold">
+            <Shield className="w-3 h-3 text-sky-400" /> Warehouse Manager
+          </span>
+        )
+      case 'store_manager':
+        return (
+          <span className="inline-flex items-center gap-1.5 px-2 py-0.5 text-3xs font-mono uppercase bg-violet-950/40 text-violet-400 border border-violet-800/60 font-semibold">
+            <Shield className="w-3 h-3 text-violet-400" /> Store Manager
+          </span>
+        )
+      case 'pos_cashier':
+        return (
+          <span className="inline-flex items-center gap-1.5 px-2 py-0.5 text-3xs font-mono uppercase bg-amber-950/40 text-amber-400 border border-amber-800/60 font-semibold">
+            <User className="w-3 h-3 text-amber-400" /> POS Cashier
+          </span>
+        )
       case 'delivery':
       case 'delivery_partner':
         return (
@@ -136,6 +176,7 @@ export default function LuxuryCustomersPage() {
           </span>
         )
       case 'customer':
+      default:
         return (
           <span className="inline-flex items-center gap-1.5 px-2 py-0.5 text-3xs font-mono uppercase bg-chrome-950 text-zinc-400 border border-chrome-800 font-semibold">
             <User className="w-3 h-3 text-zinc-400" /> Private Patron
@@ -265,9 +306,12 @@ export default function LuxuryCustomersPage() {
                 }}
                 className="w-full h-9 bg-chrome-950 border border-chrome-800 px-3 text-xs text-zinc-100 focus:border-amber-400 focus:outline-none"
               >
-                <option value="admin">Studio Admin (Port 3001)</option>
-                <option value="delivery_partner">Logistics Courier (Port 3002)</option>
-                <option value="customer">Private Patron (Port 3000)</option>
+                <option value="admin">Studio Admin</option>
+                <option value="warehouse_manager">Warehouse Manager</option>
+                <option value="store_manager">Store Manager</option>
+                <option value="pos_cashier">POS Cashier</option>
+                <option value="delivery_partner">Logistics Courier</option>
+                <option value="customer">Private Patron</option>
               </select>
             </div>
 
@@ -319,14 +363,16 @@ export default function LuxuryCustomersPage() {
                 <TableCell>
                   <div className="flex items-center gap-2">
                     <select
-                      value={u.role}
+                      value={u.role === 'delivery' ? 'delivery_partner' : u.role}
                       disabled={updatingUserId === u.id}
                       onChange={(e) => handleRoleChange(u.id, u.name, e.target.value as UserRole)}
                       className="bg-chrome-950 border border-chrome-750 text-xs text-zinc-100 px-2.5 py-1 focus:border-amber-400 focus:outline-none"
                     >
                       <option value="customer">Customer (Patron)</option>
                       <option value="delivery_partner">Delivery Partner (Courier)</option>
-                      <option value="delivery">Delivery Partner (Legacy Alias)</option>
+                      <option value="pos_cashier">POS Cashier</option>
+                      <option value="store_manager">Store Manager</option>
+                      <option value="warehouse_manager">Warehouse Manager</option>
                       <option value="admin">Studio Admin (Owner)</option>
                     </select>
 
@@ -351,6 +397,22 @@ export default function LuxuryCustomersPage() {
           </TableBody>
         </Table>
       </div>
+
+      <ConfirmModal
+        isOpen={Boolean(pendingAdminPromotion)}
+        title="Promote User to Studio Admin"
+        description={`Grant full Studio Admin privileges to "${pendingAdminPromotion?.targetName || 'this user'}"? Admins can manage inventory, pricing, orders, and staff roles.`}
+        confirmLabel="Confirm Admin Promotion"
+        variant="warning"
+        isLoading={Boolean(pendingAdminPromotion && updatingUserId === pendingAdminPromotion.userId)}
+        onConfirm={async () => {
+          if (!pendingAdminPromotion) return
+          const target = pendingAdminPromotion
+          setPendingAdminPromotion(null)
+          await executeRoleChange(target.userId, target.targetName, 'admin')
+        }}
+        onCancel={() => setPendingAdminPromotion(null)}
+      />
     </div>
   )
 }

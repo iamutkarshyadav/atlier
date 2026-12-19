@@ -1,8 +1,10 @@
 import { describe, expect, it, vi } from 'vitest'
 import {
   approveAndInwardReturnRequest,
+  cancelOrderAndRestock,
   executeStockTransferLifecycle,
   releaseQuarantineStock,
+  updateOrderStatus,
   validateTransferReceiveQuantities,
   writeOffQuarantineStock,
 } from './index'
@@ -183,5 +185,66 @@ describe('Quarantine Release & Write-Off RPC Wrappers', () => {
 
     expect(res.success).toBe(true)
     expect(res.quantityWrittenOff).toBe(2)
+  })
+})
+
+describe('Atomic Order Cancellation RPC Wrapper', () => {
+  it('routes updateOrderStatus(..., cancelled) through cancel_order_and_restock RPC', async () => {
+    const rpcMock = vi.fn(async () => ({
+      data: {
+        success: true,
+        order_id: 'ord-1',
+        status: 'cancelled',
+        restocked_picked_units: 2,
+        released_reserved_units: 1,
+      },
+      error: null,
+    }))
+    const client = { rpc: rpcMock } as any
+
+    const res = await updateOrderStatus(client, 'ord-1', 'cancelled', 'Patron requested cancel')
+
+    expect(res.success).toBe(true)
+    expect(rpcMock).toHaveBeenCalledWith('cancel_order_and_restock', {
+      p_order_id: 'ord-1',
+      p_operator_id: null,
+      p_reason: 'Patron requested cancel',
+    })
+  })
+
+  it('forwards valid UUID operatorId in cancelOrderAndRestock and strips non-UUID strings', async () => {
+    const rpcMock = vi.fn(async () => ({
+      data: {
+        success: true,
+        restocked_picked_units: 0,
+        released_reserved_units: 3,
+      },
+      error: null,
+    }))
+    const client = { rpc: rpcMock } as any
+
+    const validUuid = '11111111-1111-4111-8111-111111111111'
+    const res1 = await cancelOrderAndRestock(client, {
+      orderId: 'ord-2',
+      operatorId: validUuid,
+      reason: 'Timeout',
+    })
+    expect(res1.success).toBe(true)
+    expect(res1.releasedReservedUnits).toBe(3)
+    expect(rpcMock).toHaveBeenLastCalledWith('cancel_order_and_restock', {
+      p_order_id: 'ord-2',
+      p_operator_id: validUuid,
+      p_reason: 'Timeout',
+    })
+
+    await cancelOrderAndRestock(client, {
+      orderId: 'ord-3',
+      operatorId: 'not-a-uuid',
+    })
+    expect(rpcMock).toHaveBeenLastCalledWith('cancel_order_and_restock', {
+      p_order_id: 'ord-3',
+      p_operator_id: null,
+      p_reason: 'Order cancelled',
+    })
   })
 })

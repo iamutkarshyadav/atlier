@@ -20,6 +20,7 @@ import { createBrowserClient } from '@repo/supabase/browser'
 import { getSuppliers, getPurchaseOrders, type Supplier } from '@repo/supabase/utils'
 import { StatusBadge } from '@/components/ui/StatusBadge'
 import { SlideOverDrawer } from '@/components/ui/SlideOverDrawer'
+import { ConfirmModal } from '@/components/ui/ConfirmModal'
 
 interface SupplierWithStats extends Supplier {
   activePoCount: number
@@ -28,6 +29,9 @@ interface SupplierWithStats extends Supplier {
 export default function SuppliersPage() {
   const [suppliers, setSuppliers] = useState<SupplierWithStats[]>([])
   const [isLoading, setIsLoading] = useState(true)
+  const [pageError, setPageError] = useState<string | null>(null)
+  const [confirmDelete, setConfirmDelete] = useState<{ id: string; name: string } | null>(null)
+  const [isDeleting, setIsDeleting] = useState(false)
   const [drawerOpen, setDrawerOpen] = useState(false)
   const [editingSupplier, setEditingSupplier] = useState<Supplier | null>(null)
   const [searchQuery, setSearchQuery] = useState('')
@@ -52,10 +56,19 @@ export default function SuppliersPage() {
 
   const loadSuppliers = async () => {
     setIsLoading(true)
+    setPageError(null)
     try {
       const [supRes, poRes] = await Promise.all([
-        fetch('/api/admin/suppliers').then((r) => r.json()).catch(() => ({ suppliers: [] })),
-        fetch('/api/admin/purchase-orders').then((r) => r.json()).catch(() => ({ purchaseOrders: [] })),
+        fetch('/api/admin/suppliers').then(async (r) => {
+          const j = await r.json().catch(() => ({}))
+          if (!r.ok) throw new Error(j?.error || 'Failed to load suppliers')
+          return j
+        }),
+        fetch('/api/admin/purchase-orders').then(async (r) => {
+          const j = await r.json().catch(() => ({}))
+          if (!r.ok) throw new Error(j?.error || 'Failed to load purchase orders')
+          return j
+        }),
       ])
 
       const sups: Supplier[] = Array.isArray(supRes?.suppliers) ? supRes.suppliers : []
@@ -67,27 +80,36 @@ export default function SuppliersPage() {
       })
 
       setSuppliers(detailed)
+    } catch (err: any) {
+      setPageError(err?.message || 'Unable to load supplier registry')
     } finally {
       setIsLoading(false)
     }
   }
 
-  const handleDeleteSupplier = async (id: string, supName: string) => {
-    if (!confirm(`Are you sure you want to delete supplier "${supName}"? This action cannot be undone.`)) {
-      return
-    }
+  const handleDeleteSupplier = (id: string, supName: string) => {
+    setConfirmDelete({ id, name: supName })
+  }
+
+  const executeDeleteSupplier = async () => {
+    if (!confirmDelete) return
+    setIsDeleting(true)
+    setPageError(null)
     try {
-      const res = await fetch(`/api/admin/suppliers?id=${encodeURIComponent(id)}`, {
+      const res = await fetch(`/api/admin/suppliers?id=${encodeURIComponent(confirmDelete.id)}`, {
         method: 'DELETE',
       })
       const data = await res.json().catch(() => ({}))
       if (!res.ok) {
-        alert(data.error || 'Failed to delete supplier')
+        setPageError(data.error || 'Failed to delete supplier')
         return
       }
-      setSuppliers((prev) => prev.filter((s) => s.id !== id))
+      setSuppliers((prev) => prev.filter((s) => s.id !== confirmDelete.id))
+      setConfirmDelete(null)
     } catch (err: any) {
-      alert(err?.message || 'Failed to delete supplier')
+      setPageError(err?.message || 'Failed to delete supplier')
+    } finally {
+      setIsDeleting(false)
     }
   }
 
@@ -252,6 +274,18 @@ export default function SuppliersPage() {
           </Button>
         </div>
       </div>
+
+      {pageError && (
+        <div className="p-3 bg-rose-950/50 border border-rose-800/70 text-rose-300 text-xs flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 shrink-0" />
+            <span>{pageError}</span>
+          </div>
+          <Button variant="terminal" size="sm" onClick={loadSuppliers} className="h-6 px-2 text-3xs">
+            Retry
+          </Button>
+        </div>
+      )}
 
       {/* Filter / Search Bar */}
       <div className="p-2 bg-chrome-900 border border-chrome-800 flex items-center justify-between gap-3 text-xs">
@@ -597,6 +631,16 @@ export default function SuppliersPage() {
           </div>
         </form>
       </SlideOverDrawer>
+      <ConfirmModal
+        isOpen={Boolean(confirmDelete)}
+        title="Delete Supplier Record"
+        description={`Delete supplier "${confirmDelete?.name || ''}"? Existing purchase orders referencing this vendor will preserve snapshots, but the vendor will be removed from active procurement.`}
+        confirmLabel="Delete Supplier"
+        variant="danger"
+        isLoading={isDeleting}
+        onConfirm={executeDeleteSupplier}
+        onCancel={() => setConfirmDelete(null)}
+      />
     </div>
   )
 }

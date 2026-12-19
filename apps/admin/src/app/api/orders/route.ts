@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { createServerSupabaseClient, createServiceRoleClient } from '@repo/supabase/server'
+import { createServiceRoleClient } from '@repo/supabase/server'
 import {
   getAllOrders,
   createOrderWithItems,
@@ -7,56 +7,33 @@ import {
   assignOrderCourier,
   type OrderStatus,
 } from '@repo/supabase/utils'
+import { z } from 'zod'
+import { requireAdminStaff } from '@/lib/adminAuth'
+import { parseJsonBody, uuidSchema } from '@/lib/validation'
 
 export const dynamic = 'force-dynamic'
 export const revalidate = 0
 
-const AUTHORIZED_ROLES = ['admin', 'warehouse_manager', 'store_manager', 'pos_cashier']
+const createOrderSchema = z.object({
+  orderData: z.record(z.string(), z.unknown()),
+  items: z.array(z.record(z.string(), z.unknown())).min(1, 'At least one order item is required'),
+})
 
-async function verifyStaffSession(supabase: any) {
-  const {
-    data: { user },
-    error: authError,
-  } = await supabase.auth.getUser()
-
-  if (authError || !user) {
-    return {
-      authorized: false,
-      response: NextResponse.json(
-        { error: 'Unauthorized: Valid staff session required' },
-        { status: 401 }
-      ),
-    }
-  }
-
-  const { data: profile } = await supabase
-    .from('users')
-    .select('role')
-    .eq('id', user.id)
-    .single()
-
-  const role = profile?.role || user.app_metadata?.role
-
-  if (!role || !AUTHORIZED_ROLES.includes(role)) {
-    return {
-      authorized: false,
-      response: NextResponse.json(
-        { error: 'Forbidden: Omnichannel staff privileges required' },
-        { status: 403 }
-      ),
-    }
-  }
-
-  return { authorized: true, user, role }
-}
+const patchOrderSchema = z
+  .object({
+    orderId: uuidSchema,
+    status: z.string().trim().min(1).max(64).optional(),
+    courierId: z.union([uuidSchema, z.literal('unassigned'), z.null()]).optional(),
+    deliveryNotes: z.string().trim().max(1000).nullable().optional(),
+  })
+  .refine((d) => d.status !== undefined || d.courierId !== undefined, {
+    message: 'Either status or courierId must be provided',
+  })
 
 export async function GET() {
   try {
-    const supabase = await createServerSupabaseClient()
-    const auth = await verifyStaffSession(supabase)
-    if (!auth.authorized && process.env.NODE_ENV === 'production') {
-      return auth.response
-    }
+    const auth = await requireAdminStaff()
+    if (!auth.ok) return auth.response
 
     const adminClient = createServiceRoleClient()
     const orders = (await getAllOrders(adminClient)) as any[]
@@ -72,24 +49,16 @@ export async function GET() {
 
 export async function POST(req: NextRequest) {
   try {
-    const supabase = await createServerSupabaseClient()
-    const auth = await verifyStaffSession(supabase)
-    if (!auth.authorized && process.env.NODE_ENV === 'production') {
-      return auth.response
-    }
+    const auth = await requireAdminStaff()
+    if (!auth.ok) return auth.response
 
-    const body = await req.json()
-    const { orderData, items } = body
+    const parsed = await parseJsonBody(req, createOrderSchema)
+    if (!parsed.ok) return parsed.response
 
-    if (!orderData || !items || !Array.isArray(items)) {
-      return NextResponse.json(
-        { error: 'Invalid payload: orderData and items array required' },
-        { status: 400 }
-      )
-    }
+    const { orderData, items } = parsed.data
 
     const adminClient = createServiceRoleClient()
-    const result = await createOrderWithItems(adminClient, orderData, items)
+    const result = await createOrderWithItems(adminClient, orderData as any, items as any)
 
     if (!result.data) {
       return NextResponse.json(
@@ -116,21 +85,13 @@ export async function POST(req: NextRequest) {
 
 export async function PATCH(req: NextRequest) {
   try {
-    const supabase = await createServerSupabaseClient()
-    const auth = await verifyStaffSession(supabase)
-    if (!auth.authorized && process.env.NODE_ENV === 'production') {
-      return auth.response
-    }
+    const auth = await requireAdminStaff()
+    if (!auth.ok) return auth.response
 
-    const body = await req.json()
-    const { orderId, status, courierId, deliveryNotes } = body
+    const parsed = await parseJsonBody(req, patchOrderSchema)
+    if (!parsed.ok) return parsed.response
 
-    if (!orderId) {
-      return NextResponse.json(
-        { error: 'orderId is required' },
-        { status: 400 }
-      )
-    }
+    const { orderId, status, courierId, deliveryNotes } = parsed.data
 
     // Elevated service role client bypasses RLS and guarantees update persists in PostgreSQL
     const adminClient = createServiceRoleClient()
@@ -154,7 +115,7 @@ export async function PATCH(req: NextRequest) {
         adminClient,
         orderId,
         status as OrderStatus,
-        deliveryNotes
+        deliveryNotes ?? undefined
       )
       if (!res.success) {
         return NextResponse.json(

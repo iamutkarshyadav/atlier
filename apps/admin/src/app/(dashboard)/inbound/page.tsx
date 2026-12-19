@@ -29,12 +29,14 @@ import {
   INBOUND_CSV_TEMPLATE,
   parseInboundCsvRows,
   type InboundLineItemPayload,
+  type PurchaseOrder,
+  type PutawaySuggestion,
   type StoreLocation,
   type Supplier,
 } from '@repo/supabase/utils'
 import { useLocation } from '@/context/LocationContext'
 import { SlideOverDrawer } from '@/components/ui/SlideOverDrawer'
-import { PurchaseOrdersWorkbench } from '@/components/inbound/PurchaseOrdersWorkbench'
+import { PurchaseOrdersWorkbench, type LaunchGrnFromAsn } from '@/components/inbound/PurchaseOrdersWorkbench'
 
 interface InboundShelfOption {
   id: string
@@ -103,7 +105,30 @@ interface InboundShipmentRow {
   }>
 }
 
-type InboundTab = 'intake' | 'receipts' | 'po'
+type InboundTab = 'intake' | 'receipts' | 'po' | 'asn'
+
+interface AsnRow {
+  id: string
+  asn_number: string | null
+  inbound_number: string
+  purchase_order_id: string | null
+  supplier_id: string
+  location_id: string
+  receiving_mode: string
+  asn_status: string
+  expected_arrival_at: string | null
+  dock_arrived_at: string | null
+  carrier_name: string | null
+  tracking_number: string | null
+  freight_cost: number
+  duty_cost: number
+  other_landed_cost: number
+  created_at: string
+  supplier?: { id: string; name: string; vendor_code: string } | null
+  location?: { id: string; code: string; name: string } | null
+  purchase_order?: { id: string; po_number: string; status: string } | null
+  items?: Array<{ id: string; sku: string; size: string; expected_qty: number }>
+}
 
 function createBlankRow(defaultShelfId?: string): DraftRow {
   return {
@@ -129,12 +154,18 @@ function InboundPageContent() {
 
   const initialTabParam = searchParams?.get('tab')
   const [activeTab, setActiveTab] = useState<InboundTab>(
-    initialTabParam === 'po' ? 'po' : initialTabParam === 'receipts' ? 'receipts' : 'intake'
+    initialTabParam === 'po'
+      ? 'po'
+      : initialTabParam === 'receipts'
+        ? 'receipts'
+        : initialTabParam === 'asn'
+          ? 'asn'
+          : 'intake'
   )
 
   useEffect(() => {
     const param = searchParams?.get('tab')
-    if (param === 'po' || param === 'receipts' || param === 'intake') {
+    if (param === 'po' || param === 'receipts' || param === 'intake' || param === 'asn') {
       setActiveTab(param)
     }
   }, [searchParams])
@@ -150,7 +181,27 @@ function InboundPageContent() {
   const [shelves, setShelves] = useState<InboundShelfOption[]>([])
   const [catalogVariants, setCatalogVariants] = useState<CatalogVariantOption[]>([])
   const [shipments, setShipments] = useState<InboundShipmentRow[]>([])
+  const [asns, setAsns] = useState<AsnRow[]>([])
+  const [purchaseOrders, setPurchaseOrders] = useState<PurchaseOrder[]>([])
   const [isLoading, setIsLoading] = useState(true)
+
+  // ASN Registration & Dock Controls
+  const [asnDrawerOpen, setAsnDrawerOpen] = useState(false)
+  const [asnMode, setAsnMode] = useState<'po_asn' | 'blind'>('po_asn')
+  const [asnPoId, setAsnPoId] = useState('')
+  const [asnSupplierId, setAsnSupplierId] = useState('')
+  const [asnLocationId, setAsnLocationId] = useState('')
+  const [asnCarrier, setAsnCarrier] = useState('')
+  const [asnTracking, setAsnTracking] = useState('')
+  const [asnEta, setAsnEta] = useState('')
+  const [asnFreight, setAsnFreight] = useState('0')
+  const [asnDuty, setAsnDuty] = useState('0')
+  const [asnOtherCost, setAsnOtherCost] = useState('0')
+  const [asnBlindVariantId, setAsnBlindVariantId] = useState('')
+  const [asnBlindQty, setAsnBlindQty] = useState('10')
+  const [isSavingAsn, setIsSavingAsn] = useState(false)
+  const [updatingAsnId, setUpdatingAsnId] = useState<string | null>(null)
+  const [launchGrnFromAsn, setLaunchGrnFromAsn] = useState<LaunchGrnFromAsn | null>(null)
 
   // Intake Form Header
   const [selectedSupplierId, setSelectedSupplierId] = useState('')
@@ -179,6 +230,8 @@ function InboundPageContent() {
 
   // Catalog Restock Picker
   const [restockQuery, setRestockQuery] = useState('')
+  const [putawaySuggestions, setPutawaySuggestions] = useState<Record<string, PutawaySuggestion[]>>({})
+  const inFlightSuggestionsRef = useRef<Set<string>>(new Set())
 
   // Receipts Registry Filters & Inline Edit Drawer
   const [receiptSearch, setReceiptSearch] = useState('')
@@ -196,29 +249,131 @@ function InboundPageContent() {
   const loadInboundWorkspace = useCallback(async () => {
     setIsLoading(true)
     try {
-      const res = await fetch('/api/admin/inbound', { cache: 'no-store' })
-      const json = await res.json()
-      if (json.success) {
-        const sups: Supplier[] = json.suppliers || []
-        const locs: StoreLocation[] = json.locations || []
-        const shvs: InboundShelfOption[] = json.shelves || []
-        setSuppliers(sups)
-        setLocations(locs)
-        setShelves(shvs)
-        setCatalogVariants(json.catalogVariants || [])
-        setShipments(json.shipments || [])
-
-        setSelectedSupplierId((prev) => prev || sups[0]?.id || '')
-        const preferredLoc =
-          locs.find((l) => l.id === activeLocationId)?.id || locs[0]?.id || ''
-        setReceivingLocationId((prev) => prev || preferredLoc)
+      const [res, asnRes, poRes] = await Promise.all([
+        fetch('/api/admin/inbound', { cache: 'no-store' }),
+        fetch('/api/admin/inbound/asn', { cache: 'no-store' }).catch(() => null),
+        fetch('/api/admin/purchase-orders', { cache: 'no-store' }).catch(() => null),
+      ])
+      const json = await res.json().catch(() => ({}))
+      if (!res.ok || !json.success) {
+        throw new Error(json?.error || 'Failed to load inbound workspace')
       }
-    } catch {
-      // Fail safely
+      const asnJson = asnRes ? await asnRes.json().catch(() => ({})) : {}
+      const poJson = poRes ? await poRes.json().catch(() => ({})) : {}
+
+      const sups: Supplier[] = json.suppliers || []
+      const locs: StoreLocation[] = json.locations || []
+      const shvs: InboundShelfOption[] = json.shelves || []
+      setSuppliers(sups)
+      setLocations(locs)
+      setShelves(shvs)
+      setCatalogVariants(json.catalogVariants || [])
+      setShipments(json.shipments || [])
+      setAsns(Array.isArray(asnJson?.asns) ? asnJson.asns : [])
+      setPurchaseOrders(Array.isArray(poJson?.purchaseOrders) ? poJson.purchaseOrders : [])
+
+      setSelectedSupplierId((prev) => prev || sups[0]?.id || '')
+      setAsnSupplierId((prev) => prev || sups[0]?.id || '')
+      const preferredLoc =
+        locs.find((l) => l.id === activeLocationId)?.id || locs[0]?.id || ''
+      setReceivingLocationId((prev) => prev || preferredLoc)
+      setAsnLocationId((prev) => prev || preferredLoc)
+    } catch (err: any) {
+      setFeedback({
+        type: 'error',
+        message: err?.message || 'Unable to load inbound workspace data. Please retry.',
+      })
     } finally {
       setIsLoading(false)
     }
   }, [activeLocationId])
+
+  const handleCreateAsn = async (e: React.FormEvent) => {
+    e.preventDefault()
+    setIsSavingAsn(true)
+    setFeedback(null)
+    try {
+      const payload =
+        asnMode === 'po_asn'
+          ? {
+              receivingMode: 'po_asn',
+              purchaseOrderId: asnPoId,
+              locationId: asnLocationId || undefined,
+              carrierName: asnCarrier || null,
+              trackingNumber: asnTracking || null,
+              expectedArrivalAt: asnEta ? new Date(asnEta).toISOString() : null,
+              freightCost: parseFloat(asnFreight) || 0,
+              dutyCost: parseFloat(asnDuty) || 0,
+              otherLandedCost: parseFloat(asnOtherCost) || 0,
+            }
+          : {
+              receivingMode: 'blind',
+              supplierId: asnSupplierId,
+              locationId: asnLocationId,
+              carrierName: asnCarrier || null,
+              trackingNumber: asnTracking || null,
+              expectedArrivalAt: asnEta ? new Date(asnEta).toISOString() : null,
+              freightCost: parseFloat(asnFreight) || 0,
+              dutyCost: parseFloat(asnDuty) || 0,
+              otherLandedCost: parseFloat(asnOtherCost) || 0,
+              items: [
+                {
+                  variantId: asnBlindVariantId,
+                  expectedQty: Math.max(1, parseInt(asnBlindQty, 10) || 1),
+                },
+              ],
+            }
+
+      const res = await fetch('/api/admin/inbound/asn', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Idempotency-Key':
+            typeof crypto !== 'undefined' && crypto.randomUUID
+              ? crypto.randomUUID()
+              : `${Date.now()}-${Math.random()}`,
+        },
+        body: JSON.stringify(payload),
+      })
+      const json = await res.json().catch(() => ({}))
+      if (!res.ok || !json.success) {
+        throw new Error(json?.error || 'Failed to register ASN')
+      }
+      setAsnDrawerOpen(false)
+      setFeedback({
+        type: 'success',
+        message: `Registered ASN ${json.asn?.asn_number || ''} in dock schedule.`,
+      })
+      await loadInboundWorkspace()
+    } catch (err: any) {
+      setFeedback({
+        type: 'error',
+        message: err?.message || 'ASN registration failed',
+      })
+    } finally {
+      setIsSavingAsn(false)
+    }
+  }
+
+  const handleUpdateAsnStatus = async (asnId: string, asnStatus: string) => {
+    setUpdatingAsnId(asnId)
+    try {
+      const res = await fetch('/api/admin/inbound/asn', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: asnId, asnStatus }),
+      })
+      const json = await res.json().catch(() => ({}))
+      if (!res.ok || !json.success) {
+        throw new Error(json?.error || 'Failed to update ASN status')
+      }
+      await loadInboundWorkspace()
+    } catch (err: any) {
+      setFeedback({ type: 'error', message: err?.message || 'ASN status update failed' })
+    } finally {
+      setUpdatingAsnId(null)
+    }
+  }
 
   useEffect(() => {
     loadInboundWorkspace()
@@ -249,6 +404,42 @@ function InboundPageContent() {
     }
     return map
   }, [catalogVariants])
+
+  const fetchPutawaySuggestion = useCallback(
+    async (locationId: string, variantId: string, quantity: number) => {
+      if (!locationId || !variantId) return
+      const key = `${locationId}:${variantId}`
+      if (inFlightSuggestionsRef.current.has(key)) return
+      inFlightSuggestionsRef.current.add(key)
+      try {
+        const res = await fetch(
+          `/api/admin/shelves/suggest-putaway?locationId=${encodeURIComponent(locationId)}&variantId=${encodeURIComponent(variantId)}&quantity=${Math.max(1, quantity)}`,
+          { cache: 'no-store' }
+        )
+        const json = await res.json().catch(() => ({}))
+        if (res.ok && json?.success && Array.isArray(json.suggestions)) {
+          setPutawaySuggestions((prev) => ({ ...prev, [key]: json.suggestions }))
+        }
+      } finally {
+        inFlightSuggestionsRef.current.delete(key)
+      }
+    },
+    []
+  )
+
+  useEffect(() => {
+    if (!receivingLocationId) return
+    for (const r of rows) {
+      const skuKey = r.sku.trim().toUpperCase()
+      if (!skuKey) continue
+      const matched = variantBySku.get(skuKey)
+      if (!matched?.id) continue
+      const cacheKey = `${receivingLocationId}:${matched.id}`
+      if (putawaySuggestions[cacheKey] === undefined) {
+        void fetchPutawaySuggestion(receivingLocationId, matched.id, r.quantity || 1)
+      }
+    }
+  }, [receivingLocationId, rows, variantBySku, putawaySuggestions, fetchPutawaySuggestion])
 
   const filteredRestockVariants = useMemo(() => {
     const q = restockQuery.trim().toLowerCase()
@@ -537,6 +728,11 @@ function InboundPageContent() {
       <div className="flex items-center gap-1 border-b border-chrome-800">
         {[
           { id: 'intake' as const, label: 'Vendor Direct Intake', icon: Plus },
+          {
+            id: 'asn' as const,
+            label: `ASN Dock Schedule (${asns.filter((a) => a.asn_status !== 'putaway_complete' && a.asn_status !== 'cancelled').length})`,
+            icon: Warehouse,
+          },
           {
             id: 'receipts' as const,
             label: `Inbound Receipts (${shipments.length})`,
@@ -876,17 +1072,43 @@ function InboundPageContent() {
                         />
                       </td>
                       <td className="p-2">
-                        <select
-                          value={r.target_shelf_id || defaultShelfId}
-                          onChange={(e) => updateRow(r.rowKey, { target_shelf_id: e.target.value })}
-                          className="w-36 h-8 bg-chrome-950 border border-chrome-800 px-2 text-2xs text-zinc-200 focus:outline-none focus:border-emerald-500"
-                        >
-                          {locationShelves.map((sh) => (
-                            <option key={sh.id} value={sh.id}>
-                              {sh.coordinate}
-                            </option>
-                          ))}
-                        </select>
+                        <div className="space-y-1">
+                          <select
+                            value={r.target_shelf_id || defaultShelfId}
+                            onChange={(e) => updateRow(r.rowKey, { target_shelf_id: e.target.value })}
+                            className="w-36 h-8 bg-chrome-950 border border-chrome-800 px-2 text-2xs text-zinc-200 focus:outline-none focus:border-emerald-500"
+                          >
+                            {locationShelves.map((sh) => (
+                              <option key={sh.id} value={sh.id}>
+                                {sh.coordinate}
+                              </option>
+                            ))}
+                          </select>
+                          {matched && (() => {
+                            const suggs = putawaySuggestions[`${receivingLocationId}:${matched.id}`] || []
+                            const topSugg = suggs[0]
+                            if (!topSugg) return null
+                            const activeShelf = r.target_shelf_id || defaultShelfId
+                            const isSelected = activeShelf === topSugg.shelf_id
+                            return (
+                              <button
+                                type="button"
+                                onClick={() => updateRow(r.rowKey, { target_shelf_id: topSugg.shelf_id })}
+                                title={`${topSugg.reason} (Available capacity: ${topSugg.available_capacity} units, Score ${topSugg.score})`}
+                                className={`w-36 px-1.5 py-0.5 text-3xs border flex items-center gap-1 truncate transition-colors ${
+                                  isSelected
+                                    ? 'bg-emerald-950/60 text-emerald-300 border-emerald-700/70'
+                                    : 'bg-amber-950/40 text-amber-300 border-amber-700/60 hover:bg-amber-950/70'
+                                }`}
+                              >
+                                <Sparkles className="w-2.5 h-2.5 shrink-0" />
+                                <span className="truncate">
+                                  {isSelected ? `✓ ${topSugg.coordinate}` : `Use ${topSugg.coordinate}`}
+                                </span>
+                              </button>
+                            )
+                          })()}
+                        </div>
                       </td>
                       <td className="p-2 text-2xs">
                         {matched ? (
@@ -1118,8 +1340,366 @@ function InboundPageContent() {
         </div>
       )}
 
+      {/* TAB 2B: ASN DOCK-TO-STOCK SCHEDULE */}
+      {activeTab === 'asn' && (
+        <div className="space-y-4">
+          <div className="p-3 bg-chrome-900 border border-chrome-800 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div>
+              <h2 className="text-xs font-semibold text-zinc-100 uppercase tracking-wider">
+                Advanced Shipping Notices (ASN) — Dock-to-Stock Schedule
+              </h2>
+              <p className="text-2xs text-zinc-400">
+                Track incoming PO &amp; blind supplier deliveries, check in trucks at dock, and launch Landed-Cost Split-GRN putaway.
+              </p>
+            </div>
+            <Button
+              type="button"
+              size="sm"
+              onClick={() => setAsnDrawerOpen(true)}
+              className="h-8 px-3 text-2xs bg-zinc-100 hover:bg-white text-zinc-950 font-semibold rounded-none flex items-center gap-1.5"
+            >
+              <Plus className="w-3.5 h-3.5" /> Register ASN
+            </Button>
+          </div>
+
+          <div className="bg-chrome-900 border border-chrome-800 overflow-x-auto">
+            <table className="w-full text-left text-xs border-collapse">
+              <thead>
+                <tr className="border-b border-chrome-800 bg-chrome-950 text-3xs uppercase tracking-wider text-zinc-400">
+                  <th className="py-2.5 px-3">ASN # / Mode</th>
+                  <th className="py-2.5 px-3">PO / Supplier</th>
+                  <th className="py-2.5 px-3">Receiving Hub</th>
+                  <th className="py-2.5 px-3">Carrier &amp; ETA</th>
+                  <th className="py-2.5 px-3 text-right">Landed Costs</th>
+                  <th className="py-2.5 px-3">Dock Status</th>
+                  <th className="py-2.5 px-3 text-right">Actions</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-chrome-800">
+                {asns.map((asn) => {
+                  const totalLanded =
+                    (Number(asn.freight_cost) || 0) +
+                    (Number(asn.duty_cost) || 0) +
+                    (Number(asn.other_landed_cost) || 0)
+                  const totalExpected = (asn.items || []).reduce((s, it) => s + (it.expected_qty || 0), 0)
+                  return (
+                    <tr key={asn.id} className="hover:bg-chrome-850/40">
+                      <td className="py-2.5 px-3">
+                        <span className="font-bold text-zinc-100 block">{asn.asn_number || asn.inbound_number}</span>
+                        <span className="text-3xs uppercase text-cyan-400">
+                          {asn.receiving_mode === 'blind' ? 'Blind ASN' : 'PO-Linked ASN'} &bull; {totalExpected}u
+                        </span>
+                      </td>
+                      <td className="py-2.5 px-3 text-2xs">
+                        <span className="text-zinc-200 font-semibold block">
+                          {asn.purchase_order?.po_number || 'Blind / Direct'}
+                        </span>
+                        <span className="text-zinc-500">{asn.supplier?.name || 'Supplier'}</span>
+                      </td>
+                      <td className="py-2.5 px-3 text-2xs text-zinc-300">
+                        {asn.location?.code || 'HUB'}
+                      </td>
+                      <td className="py-2.5 px-3 text-2xs text-zinc-400">
+                        <span className="block text-zinc-200">{asn.carrier_name || 'Unassigned Carrier'}</span>
+                        <span>{asn.tracking_number || (asn.expected_arrival_at ? new Date(asn.expected_arrival_at).toLocaleDateString() : 'No ETA')}</span>
+                      </td>
+                      <td className="py-2.5 px-3 text-right tabular-nums text-2xs text-zinc-200">
+                        ₹{totalLanded.toLocaleString()}
+                      </td>
+                      <td className="py-2.5 px-3">
+                        <span
+                          className={`px-1.5 py-0.5 text-3xs uppercase border font-semibold ${
+                            asn.asn_status === 'putaway_complete'
+                              ? 'bg-emerald-950/60 text-emerald-300 border-emerald-700/70'
+                              : asn.asn_status === 'dock_arrived' || asn.asn_status === 'inspecting'
+                                ? 'bg-amber-950/60 text-amber-300 border-amber-700/70'
+                                : 'bg-chrome-950 text-zinc-300 border-chrome-700'
+                          }`}
+                        >
+                          {asn.asn_status.replace('_', ' ')}
+                        </span>
+                      </td>
+                      <td className="py-2.5 px-3 text-right">
+                        <div className="flex items-center justify-end gap-1.5">
+                          {asn.asn_status === 'expected' && (
+                            <Button
+                              type="button"
+                              variant="terminal"
+                              size="sm"
+                              isLoading={updatingAsnId === asn.id}
+                              onClick={() => handleUpdateAsnStatus(asn.id, 'dock_arrived')}
+                              className="h-6 px-2 text-3xs border-amber-700/70 text-amber-300"
+                            >
+                              Mark Arrived
+                            </Button>
+                          )}
+                          {asn.asn_status === 'dock_arrived' && (
+                            <Button
+                              type="button"
+                              variant="terminal"
+                              size="sm"
+                              isLoading={updatingAsnId === asn.id}
+                              onClick={() => handleUpdateAsnStatus(asn.id, 'inspecting')}
+                              className="h-6 px-2 text-3xs border-cyan-700/70 text-cyan-300"
+                            >
+                              Inspect at Dock
+                            </Button>
+                          )}
+                          {asn.purchase_order_id &&
+                            asn.asn_status !== 'putaway_complete' &&
+                            asn.asn_status !== 'cancelled' && (
+                              <Button
+                                type="button"
+                                size="sm"
+                                onClick={() => {
+                                  setLaunchGrnFromAsn({
+                                    poId: asn.purchase_order_id!,
+                                    asnId: asn.id,
+                                    challanNo: asn.asn_number || asn.inbound_number,
+                                    freightCost: Number(asn.freight_cost) || 0,
+                                    dutyCost: Number(asn.duty_cost) || 0,
+                                    otherLandedCost: Number(asn.other_landed_cost) || 0,
+                                  })
+                                  switchTab('po')
+                                }}
+                                className="h-6 px-2.5 text-3xs bg-emerald-500 hover:bg-emerald-400 text-zinc-950 font-semibold rounded-none"
+                              >
+                                Launch Split-GRN
+                              </Button>
+                            )}
+                        </div>
+                      </td>
+                    </tr>
+                  )
+                })}
+                {asns.length === 0 && (
+                  <tr>
+                    <td colSpan={7} className="py-12 text-center text-xs text-zinc-500">
+                      No Advanced Shipping Notices registered yet. Click &quot;Register ASN&quot; to schedule an inbound shipment.
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
       {/* TAB 3: PURCHASE ORDERS & SPLIT-GRN */}
-      {activeTab === 'po' && <PurchaseOrdersWorkbench />}
+      {activeTab === 'po' && (
+        <PurchaseOrdersWorkbench
+          launchGrnFromAsn={launchGrnFromAsn}
+          onAsnGrnLaunched={() => setLaunchGrnFromAsn(null)}
+        />
+      )}
+
+      {/* Register ASN Drawer */}
+      <SlideOverDrawer
+        isOpen={asnDrawerOpen}
+        onClose={() => setAsnDrawerOpen(false)}
+        title="Register Inbound ASN"
+        description="Schedule a PO-linked or blind dock shipment with estimated freight and duty costs."
+        width="max-w-lg"
+      >
+        <form onSubmit={handleCreateAsn} className="space-y-3 text-xs">
+          <div className="grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              onClick={() => setAsnMode('po_asn')}
+              className={`py-1.5 border text-2xs font-semibold ${
+                asnMode === 'po_asn'
+                  ? 'bg-emerald-950/60 border-emerald-600 text-emerald-300'
+                  : 'bg-chrome-950 border-chrome-800 text-zinc-400'
+              }`}
+            >
+              PO-Linked ASN
+            </button>
+            <button
+              type="button"
+              onClick={() => setAsnMode('blind')}
+              className={`py-1.5 border text-2xs font-semibold ${
+                asnMode === 'blind'
+                  ? 'bg-cyan-950/60 border-cyan-600 text-cyan-300'
+                  : 'bg-chrome-950 border-chrome-800 text-zinc-400'
+              }`}
+            >
+              Blind ASN
+            </button>
+          </div>
+
+          {asnMode === 'po_asn' ? (
+            <div>
+              <label className="text-3xs uppercase text-zinc-400 block mb-1">Open Purchase Order *</label>
+              <select
+                value={asnPoId}
+                onChange={(e) => setAsnPoId(e.target.value)}
+                required
+                className="w-full h-9 bg-chrome-950 border border-chrome-800 px-2.5 text-xs text-white"
+              >
+                <option value="">Select Purchase Order...</option>
+                {purchaseOrders
+                  .filter((p) => p.status === 'issued' || p.status === 'partially_received')
+                  .map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.po_number} ({p.status})
+                    </option>
+                  ))}
+              </select>
+            </div>
+          ) : (
+            <div className="space-y-3">
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="text-3xs uppercase text-zinc-400 block mb-1">Supplier *</label>
+                  <select
+                    value={asnSupplierId}
+                    onChange={(e) => setAsnSupplierId(e.target.value)}
+                    required
+                    className="w-full h-9 bg-chrome-950 border border-chrome-800 px-2.5 text-xs text-white"
+                  >
+                    {suppliers.map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {s.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="text-3xs uppercase text-zinc-400 block mb-1">Receiving Hub *</label>
+                  <select
+                    value={asnLocationId}
+                    onChange={(e) => setAsnLocationId(e.target.value)}
+                    required
+                    className="w-full h-9 bg-chrome-950 border border-chrome-800 px-2.5 text-xs text-white"
+                  >
+                    {locations.map((l) => (
+                      <option key={l.id} value={l.id}>
+                        {l.code} — {l.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+              <div className="grid grid-cols-3 gap-2">
+                <div className="col-span-2">
+                  <label className="text-3xs uppercase text-zinc-400 block mb-1">Expected SKU *</label>
+                  <select
+                    value={asnBlindVariantId}
+                    onChange={(e) => setAsnBlindVariantId(e.target.value)}
+                    required
+                    className="w-full h-9 bg-chrome-950 border border-chrome-800 px-2.5 text-xs text-white"
+                  >
+                    <option value="">Select Variant...</option>
+                    {catalogVariants.map((v) => (
+                      <option key={v.id} value={v.id}>
+                        {v.sku} ({v.size}) — {v.product?.title || 'Garment'}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="text-3xs uppercase text-zinc-400 block mb-1">Expected Qty *</label>
+                  <input
+                    type="number"
+                    min="1"
+                    value={asnBlindQty}
+                    onChange={(e) => setAsnBlindQty(e.target.value)}
+                    required
+                    className="w-full h-9 bg-chrome-950 border border-chrome-800 px-2.5 text-xs text-white tabular-nums"
+                  />
+                </div>
+              </div>
+            </div>
+          )}
+
+          <div className="grid grid-cols-3 gap-2">
+            <div>
+              <label className="text-3xs uppercase text-zinc-400 block mb-1">Carrier</label>
+              <input
+                type="text"
+                value={asnCarrier}
+                onChange={(e) => setAsnCarrier(e.target.value)}
+                placeholder="BlueDart Cargo"
+                className="w-full h-8 bg-chrome-950 border border-chrome-800 px-2.5 text-xs text-white"
+              />
+            </div>
+            <div>
+              <label className="text-3xs uppercase text-zinc-400 block mb-1">AWB / LR #</label>
+              <input
+                type="text"
+                value={asnTracking}
+                onChange={(e) => setAsnTracking(e.target.value)}
+                placeholder="LR-88291"
+                className="w-full h-8 bg-chrome-950 border border-chrome-800 px-2.5 text-xs text-white"
+              />
+            </div>
+            <div>
+              <label className="text-3xs uppercase text-zinc-400 block mb-1">Expected ETA</label>
+              <input
+                type="date"
+                value={asnEta}
+                onChange={(e) => setAsnEta(e.target.value)}
+                className="w-full h-8 bg-chrome-950 border border-chrome-800 px-2 text-xs text-white"
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-3 gap-2">
+            <div>
+              <label className="text-3xs uppercase text-zinc-400 block mb-1">Est. Freight (₹)</label>
+              <input
+                type="number"
+                min="0"
+                step="0.01"
+                value={asnFreight}
+                onChange={(e) => setAsnFreight(e.target.value)}
+                className="w-full h-8 bg-chrome-950 border border-chrome-800 px-2.5 text-xs text-white tabular-nums"
+              />
+            </div>
+            <div>
+              <label className="text-3xs uppercase text-zinc-400 block mb-1">Customs Duty (₹)</label>
+              <input
+                type="number"
+                min="0"
+                step="0.01"
+                value={asnDuty}
+                onChange={(e) => setAsnDuty(e.target.value)}
+                className="w-full h-8 bg-chrome-950 border border-chrome-800 px-2.5 text-xs text-white tabular-nums"
+              />
+            </div>
+            <div>
+              <label className="text-3xs uppercase text-zinc-400 block mb-1">Handling (₹)</label>
+              <input
+                type="number"
+                min="0"
+                step="0.01"
+                value={asnOtherCost}
+                onChange={(e) => setAsnOtherCost(e.target.value)}
+                className="w-full h-8 bg-chrome-950 border border-chrome-800 px-2.5 text-xs text-white tabular-nums"
+              />
+            </div>
+          </div>
+
+          <div className="pt-3 flex justify-end gap-2 border-t border-chrome-800">
+            <Button
+              type="button"
+              variant="terminal"
+              size="sm"
+              onClick={() => setAsnDrawerOpen(false)}
+            >
+              Cancel
+            </Button>
+            <Button
+              type="submit"
+              size="sm"
+              isLoading={isSavingAsn}
+              className="bg-zinc-100 hover:bg-white text-zinc-950 font-semibold rounded-none"
+            >
+              Schedule ASN
+            </Button>
+          </div>
+        </form>
+      </SlideOverDrawer>
 
       {/* Size Run Generator Drawer */}
       <SlideOverDrawer
@@ -1127,7 +1707,7 @@ function InboundPageContent() {
         onClose={() => setSizeRunOpen(false)}
         title="Add Vendor Size Run (S–XL)"
         description="Auto-generate 4 SKU lines grouped into one staged garment batch."
-        width="md"
+        width="max-w-md"
       >
         <div className="space-y-3 text-xs">
           <div>
@@ -1212,7 +1792,7 @@ function InboundPageContent() {
         onClose={() => setEditingItem(null)}
         title="Edit Inbound Line Item"
         description={editingItem ? editingItem.title : undefined}
-        width="sm"
+        width="max-w-sm"
       >
         {editingItem && (
           <div className="space-y-4 text-xs">

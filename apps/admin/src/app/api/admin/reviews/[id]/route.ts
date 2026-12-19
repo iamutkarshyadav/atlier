@@ -1,31 +1,47 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createServiceRoleClient } from '@repo/supabase/server'
 import { updateProductReviewModeration, type ReviewStatus } from '@repo/supabase'
+import { z } from 'zod'
 import { triggerStorefrontRevalidation } from '@/lib/revalidate'
+import { requireAdminStaff } from '@/lib/adminAuth'
+import { optionalUuidSchema, parseJsonBody, uuidSchema } from '@/lib/validation'
 
 export const dynamic = 'force-dynamic'
+
+const patchReviewSchema = z.object({
+  status: z.enum(['pending', 'approved', 'rejected', 'hidden']).optional(),
+  rejectionReason: z.string().trim().max(1000).nullable().optional(),
+  adminReply: z.string().trim().max(2000).nullable().optional(),
+  adminRepliedBy: optionalUuidSchema,
+  moderatedBy: optionalUuidSchema,
+})
 
 export async function PATCH(
   request: NextRequest,
   { params }: { params: { id: string } }
 ) {
   try {
-    const supabase = createServiceRoleClient()
-    const reviewId = params.id
+    const auth = await requireAdminStaff()
+    if (!auth.ok) return auth.response
 
-    if (!reviewId) {
-      return NextResponse.json({ success: false, error: 'Review ID is required' }, { status: 400 })
+    const parsedId = uuidSchema.safeParse(params.id)
+    if (!parsedId.success) {
+      return NextResponse.json({ success: false, error: 'Invalid Review ID' }, { status: 400 })
     }
 
-    const body = await request.json()
-    const { status, rejectionReason, adminReply, adminRepliedBy, moderatedBy } = body
+    const parsed = await parseJsonBody(request, patchReviewSchema)
+    if (!parsed.ok) return parsed.response
+
+    const supabase = createServiceRoleClient()
+    const reviewId = parsedId.data
+    const { status, rejectionReason, adminReply, adminRepliedBy, moderatedBy } = parsed.data
 
     const result = await updateProductReviewModeration(supabase, reviewId, {
       status: status as ReviewStatus,
-      rejectionReason,
-      adminReply,
-      adminRepliedBy,
-      moderatedBy,
+      rejectionReason: rejectionReason ?? undefined,
+      adminReply: adminReply ?? undefined,
+      adminRepliedBy: adminRepliedBy ?? auth.staff.userId ?? undefined,
+      moderatedBy: moderatedBy ?? auth.staff.userId ?? undefined,
     })
 
     if (!result.success || !result.review) {
@@ -59,12 +75,16 @@ export async function DELETE(
   { params }: { params: { id: string } }
 ) {
   try {
-    const supabase = createServiceRoleClient()
-    const reviewId = params.id
+    const auth = await requireAdminStaff()
+    if (!auth.ok) return auth.response
 
-    if (!reviewId) {
-      return NextResponse.json({ success: false, error: 'Review ID is required' }, { status: 400 })
+    const parsedId = uuidSchema.safeParse(params.id)
+    if (!parsedId.success) {
+      return NextResponse.json({ success: false, error: 'Invalid Review ID' }, { status: 400 })
     }
+
+    const supabase = createServiceRoleClient()
+    const reviewId = parsedId.data
 
     // Fetch review to get product_id before deleting
     const { data: review } = await supabase

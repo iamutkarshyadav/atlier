@@ -1,8 +1,9 @@
 'use client'
 
-import React, { useState, useEffect, useMemo } from 'react'
+import React, { Suspense, useState, useEffect, useMemo } from 'react'
 import Link from 'next/link'
 import Image from 'next/image'
+import { useSearchParams } from 'next/navigation'
 import {
   Table,
   TableHeader,
@@ -44,6 +45,7 @@ import {
   type UserProfile,
   type OrderStatus,
 } from '@repo/supabase/utils'
+import { ConfirmModal } from '@/components/ui/ConfirmModal'
 
 type ChannelType = 'all' | 'online_direct' | 'bolt_tryon' | 'pos' | 'endless_aisle'
 
@@ -68,14 +70,39 @@ function getOrderLocation(ord: OrderWithItems): string {
 }
 
 export default function LuxuryAdminOrdersPage() {
+  return (
+    <Suspense
+      fallback={
+        <div className="p-8 text-xs font-mono text-zinc-500">
+          Loading omnichannel order manifest...
+        </div>
+      }
+    >
+      <LuxuryAdminOrdersContent />
+    </Suspense>
+  )
+}
+
+function LuxuryAdminOrdersContent() {
+  const searchParams = useSearchParams()
+  const initialSearchParam = searchParams?.get('search') || ''
+
   const [orders, setOrders] = useState<OrderWithItems[]>([])
   const [couriers, setCouriers] = useState<UserProfile[]>([])
   const [isLoading, setIsLoading] = useState(true)
   const [updatingOrderId, setUpdatingOrderId] = useState<string | null>(null)
+  const [pendingCancelOrder, setPendingCancelOrder] = useState<{ id: string; orderNumber: string } | null>(null)
   const [feedback, setFeedback] = useState<string | null>(null)
   const [expandedOrderId, setExpandedOrderId] = useState<string | null>(null)
   const [selectedChannel, setSelectedChannel] = useState<ChannelType>('all')
-  const [searchQuery, setSearchQuery] = useState('')
+  const [searchQuery, setSearchQuery] = useState(initialSearchParam)
+
+  useEffect(() => {
+    const param = searchParams?.get('search') || ''
+    if (param) {
+      setSearchQuery(param)
+    }
+  }, [searchParams])
 
   const [newOrderAlert, setNewOrderAlert] = useState<string | null>(null)
   const prevCountRef = React.useRef<number>(0)
@@ -152,10 +179,10 @@ export default function LuxuryAdminOrdersPage() {
                       ...ord,
                       status: updatedRow.status || ord.status,
                       payment_status: updatedRow.payment_status || (ord as any).payment_status,
-                      delivery_courier_id:
-                        updatedRow.delivery_courier_id !== undefined
-                          ? updatedRow.delivery_courier_id
-                          : (ord as any).delivery_courier_id,
+                      delivery_partner_id:
+                        updatedRow.delivery_partner_id !== undefined
+                          ? updatedRow.delivery_partner_id
+                          : ord.delivery_partner_id,
                       try_on_status: updatedRow.try_on_status || ord.try_on_status,
                       updated_at: updatedRow.updated_at || new Date().toISOString(),
                     }
@@ -175,7 +202,7 @@ export default function LuxuryAdminOrdersPage() {
     }
   }, [])
 
-  const handleStatusChange = async (id: string, newStatus: OrderStatus) => {
+  const executeStatusChange = async (id: string, newStatus: OrderStatus) => {
     setUpdatingOrderId(id)
     const prevOrders = [...orders]
 
@@ -210,6 +237,18 @@ export default function LuxuryAdminOrdersPage() {
     } finally {
       setUpdatingOrderId(null)
     }
+  }
+
+  const handleStatusChange = async (id: string, newStatus: OrderStatus) => {
+    if (newStatus === 'cancelled') {
+      const targetOrder = orders.find((o) => o.id === id)
+      setPendingCancelOrder({
+        id,
+        orderNumber: targetOrder?.order_number || id.slice(0, 8).toUpperCase(),
+      })
+      return
+    }
+    await executeStatusChange(id, newStatus)
   }
 
   const handleAssignCourier = async (orderId: string, courierId: string) => {
@@ -848,6 +887,22 @@ export default function LuxuryAdminOrdersPage() {
           </TableBody>
         </Table>
       </div>
+
+      <ConfirmModal
+        isOpen={Boolean(pendingCancelOrder)}
+        title="Cancel Order & Release Stock"
+        description={`Cancel order ${pendingCancelOrder?.orderNumber || ''}? Reserved or picked inventory will be returned to stock.`}
+        confirmLabel="Cancel Order"
+        variant="danger"
+        isLoading={Boolean(pendingCancelOrder && updatingOrderId === pendingCancelOrder.id)}
+        onConfirm={async () => {
+          if (!pendingCancelOrder) return
+          const targetId = pendingCancelOrder.id
+          setPendingCancelOrder(null)
+          await executeStatusChange(targetId, 'cancelled')
+        }}
+        onCancel={() => setPendingCancelOrder(null)}
+      />
     </div>
   )
 }

@@ -1,10 +1,14 @@
 import { NextResponse } from 'next/server'
 import { createServiceRoleClient } from '@repo/supabase/server'
+import { requireAdminStaff } from '@/lib/adminAuth'
 
 export const dynamic = 'force-dynamic'
 
 export async function GET() {
   try {
+    const auth = await requireAdminStaff()
+    if (!auth.ok) return auth.response
+
     const supabase = createServiceRoleClient()
 
     const [

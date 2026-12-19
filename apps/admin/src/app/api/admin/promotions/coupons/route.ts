@@ -1,20 +1,35 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createServiceRoleClient } from '@repo/supabase/server'
 import crypto from 'crypto'
+import { z } from 'zod'
+import { requireAdminStaff } from '@/lib/adminAuth'
+import { parseJsonBody, parseSearchParams, uuidSchema } from '@/lib/validation'
 
 export const dynamic = 'force-dynamic'
 
+const couponsQuerySchema = z.object({
+  promotion_id: uuidSchema,
+})
+
+const createCouponSchema = z.object({
+  promotion_id: uuidSchema,
+  code: z.string().trim().min(1).max(64).optional(),
+  prefix: z.string().trim().min(1).max(24).default('VIP'),
+  count: z.coerce.number().int().min(1).max(100).default(1),
+  is_single_use: z.boolean().optional(),
+  max_uses: z.coerce.number().int().min(1).nullable().optional(),
+  assigned_customer_email: z.string().trim().email().nullable().optional(),
+})
+
 export async function GET(req: NextRequest) {
   try {
-    const { searchParams } = new URL(req.url)
-    const promotionId = searchParams.get('promotion_id')
+    const auth = await requireAdminStaff()
+    if (!auth.ok) return auth.response
 
-    if (!promotionId) {
-      return NextResponse.json(
-        { error: 'promotion_id query parameter is required' },
-        { status: 400 }
-      )
-    }
+    const query = parseSearchParams(req.url, couponsQuerySchema)
+    if (!query.ok) return query.response
+
+    const promotionId = query.data.promotion_id
 
     const supabase = createServiceRoleClient()
     const { data, error } = await supabase
@@ -38,29 +53,27 @@ export async function GET(req: NextRequest) {
 
 export async function POST(req: NextRequest) {
   try {
-    const body = await req.json()
+    const auth = await requireAdminStaff()
+    if (!auth.ok) return auth.response
+
+    const parsed = await parseJsonBody(req, createCouponSchema)
+    if (!parsed.ok) return parsed.response
+
     const {
       promotion_id,
       code,
-      prefix = 'VIP',
-      count = 1,
-      is_single_use = false,
+      prefix,
+      count,
+      is_single_use,
       max_uses = null,
       assigned_customer_email = null,
-    } = body
-
-    if (!promotion_id) {
-      return NextResponse.json(
-        { error: 'promotion_id is required' },
-        { status: 400 }
-      )
-    }
+    } = parsed.data
 
     const supabase = createServiceRoleClient()
 
     // 1. Single Custom Code
-    if (code && typeof code === 'string') {
-      const cleanCode = code.trim().toUpperCase()
+    if (code) {
+      const cleanCode = code.toUpperCase()
       const { data, error } = await supabase
         .from('promotion_coupons')
         .insert({
@@ -68,7 +81,7 @@ export async function POST(req: NextRequest) {
           code: cleanCode,
           is_single_use: is_single_use ?? (max_uses === 1),
           max_uses: max_uses || (is_single_use ? 1 : null),
-          assigned_customer_email: assigned_customer_email ? assigned_customer_email.trim().toLowerCase() : null,
+          assigned_customer_email: assigned_customer_email ? assigned_customer_email.toLowerCase() : null,
           is_active: true,
         })
         .select('*')

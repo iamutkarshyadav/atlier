@@ -1,50 +1,29 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@repo/supabase'
-import { createServerSupabaseClient } from '@repo/supabase/server'
 import type { Database } from '@repo/supabase/types'
+import { z } from 'zod'
+import { requireAdminStaff } from '@/lib/adminAuth'
+import { parseJsonBody } from '@/lib/validation'
 
 export const dynamic = 'force-dynamic'
+
+const createCourierSchema = z.object({
+  name: z.string().trim().min(1, 'Courier name is required').max(150),
+  email: z.string().trim().email('Valid email is required'),
+  password: z.string().min(6, 'Password must be at least 6 characters').max(200),
+})
 
 export async function POST(req: NextRequest) {
   try {
     // 1. Authoritative admin session verification
-    const serverSupabase = await createServerSupabaseClient()
-    const {
-      data: { user: adminUser },
-      error: authErr,
-    } = await serverSupabase.auth.getUser()
-
-    if (authErr || !adminUser) {
-      return NextResponse.json(
-        { error: 'Unauthorized: Valid administrator session required' },
-        { status: 401 }
-      )
-    }
-
-    const { data: profile } = await serverSupabase
-      .from('users')
-      .select('role')
-      .eq('id', adminUser.id)
-      .single()
-
-    const role = profile?.role || adminUser.app_metadata?.role
-    if (role !== 'admin') {
-      return NextResponse.json(
-        { error: 'Forbidden: Sovereign administrator privileges required' },
-        { status: 403 }
-      )
-    }
+    const auth = await requireAdminStaff({ allowedRoles: ['admin'], enforceInDev: true })
+    if (!auth.ok) return auth.response
 
     // 2. Parse request payload
-    const body = await req.json()
-    const { name, email, password } = body
+    const parsed = await parseJsonBody(req, createCourierSchema)
+    if (!parsed.ok) return parsed.response
 
-    if (!email || !email.includes('@') || !name || !password) {
-      return NextResponse.json(
-        { error: 'Courier name, valid email, and initial password are required' },
-        { status: 400 }
-      )
-    }
+    const { name, email, password } = parsed.data
 
     const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL?.replace(/"/g, '')
     const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY?.replace(/"/g, '')

@@ -1,17 +1,42 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createServiceRoleClient } from '@repo/supabase/server'
 import { releaseQuarantineStock, writeOffQuarantineStock } from '@repo/supabase/utils'
-import { resolveAdminStaffContext } from '@/lib/adminAuth'
+import { z } from 'zod'
+import { requireAdminStaff } from '@/lib/adminAuth'
+import { withIdempotency } from '@/lib/idempotency'
 import { triggerStorefrontRevalidation } from '@/lib/revalidate'
+import { parseJsonBody, uuidSchema } from '@/lib/validation'
 
 export const dynamic = 'force-dynamic'
 
+const quarantineReleaseSchema = z.object({
+  action: z.literal('release'),
+  locationId: uuidSchema,
+  quarantineShelfId: uuidSchema,
+  targetShelfId: uuidSchema,
+  variantId: uuidSchema,
+  quantity: z.coerce.number().int().positive('Release quantity must be at least 1'),
+  notes: z.string().trim().max(500).optional().nullable(),
+})
+
+const quarantineWriteOffSchema = z.object({
+  action: z.literal('write_off'),
+  locationId: uuidSchema,
+  quarantineShelfId: uuidSchema,
+  variantId: uuidSchema,
+  quantity: z.coerce.number().int().positive('Write-off quantity must be at least 1'),
+  notes: z.string().trim().max(500).optional().nullable(),
+})
+
+const quarantinePostSchema = z.discriminatedUnion('action', [
+  quarantineReleaseSchema,
+  quarantineWriteOffSchema,
+])
+
 export async function GET(req: NextRequest) {
   try {
-    const auth = await resolveAdminStaffContext()
-    if (!auth.authorized && process.env.NODE_ENV === 'production') {
-      return NextResponse.json({ error: 'Unauthorized: Staff session required' }, { status: 401 })
-    }
+    const auth = await requireAdminStaff()
+    if (!auth.ok) return auth.response
 
     const { searchParams } = new URL(req.url)
     const locationId = searchParams.get('locationId')
@@ -102,99 +127,79 @@ export async function GET(req: NextRequest) {
 
 export async function POST(req: NextRequest) {
   try {
-    const auth = await resolveAdminStaffContext()
-    if (!auth.authorized && process.env.NODE_ENV === 'production') {
-      return NextResponse.json({ error: 'Unauthorized: Staff session required' }, { status: 401 })
-    }
+    const auth = await requireAdminStaff()
+    if (!auth.ok) return auth.response
 
-    const body = await req.json()
-    const {
-      action,
-      locationId,
-      quarantineShelfId,
-      targetShelfId,
-      variantId,
-      quantity,
-      notes,
-    } = body as {
-      action: 'release' | 'write_off'
-      locationId: string
-      quarantineShelfId: string
-      targetShelfId?: string
-      variantId: string
-      quantity: number
-      notes?: string
-    }
+    const parsed = await parseJsonBody(req, quarantinePostSchema)
+    if (!parsed.ok) return parsed.response
 
-    if (!action || !locationId || !quarantineShelfId || !variantId || !quantity) {
-      return NextResponse.json(
-        { error: 'Missing required fields for quarantine action' },
-        { status: 400 }
-      )
-    }
-
+    const payload = parsed.data
     const adminClient = createServiceRoleClient()
 
-    if (action === 'release') {
-      if (!targetShelfId) {
-        return NextResponse.json(
-          { error: 'targetShelfId is required when releasing stock to sellable shelves' },
-          { status: 400 }
-        )
+    return withIdempotency(
+      adminClient,
+      req,
+      '/api/admin/quarantine',
+      auth.staff.userId,
+      async () => {
+        if (payload.action === 'release') {
+          const res = await releaseQuarantineStock(adminClient, {
+            locationId: payload.locationId,
+            quarantineShelfId: payload.quarantineShelfId,
+            targetShelfId: payload.targetShelfId,
+            variantId: payload.variantId,
+            quantity: payload.quantity,
+            operatorId: auth.staff.userId || null,
+            notes: payload.notes || null,
+          })
+
+          if (!res.success) {
+            return NextResponse.json(
+              { error: res.error || 'Quarantine release failed' },
+              { status: 422 }
+            )
+          }
+
+          await Promise.all([
+            triggerStorefrontRevalidation({ path: '/' }),
+            triggerStorefrontRevalidation({ path: '/shop' }),
+            res.productId
+              ? triggerStorefrontRevalidation({ path: `/product/${res.productId}` })
+              : Promise.resolve(),
+          ])
+
+          return NextResponse.json({
+            success: true,
+            action: 'release',
+            quantityReleased: res.quantityReleased,
+            newVariantStock: res.newVariantStock,
+          })
+        }
+
+        // action === 'write_off'
+        const res = await writeOffQuarantineStock(adminClient, {
+          locationId: payload.locationId,
+          quarantineShelfId: payload.quarantineShelfId,
+          variantId: payload.variantId,
+          quantity: payload.quantity,
+          operatorId: auth.staff.userId || null,
+          notes: payload.notes || null,
+        })
+
+        if (!res.success) {
+          return NextResponse.json(
+            { error: res.error || 'Quarantine write-off failed' },
+            { status: 422 }
+          )
+        }
+
+        return NextResponse.json({
+          success: true,
+          action: 'write_off',
+          quantityWrittenOff: res.quantityWrittenOff,
+        })
       }
-
-      const res = await releaseQuarantineStock(adminClient, {
-        locationId,
-        quarantineShelfId,
-        targetShelfId,
-        variantId,
-        quantity: Number(quantity),
-        operatorId: auth.userId || null,
-        notes: notes || null,
-      })
-
-      if (!res.success) {
-        return NextResponse.json({ error: res.error || 'Quarantine release failed' }, { status: 422 })
-      }
-
-      await Promise.all([
-        triggerStorefrontRevalidation({ path: '/' }),
-        triggerStorefrontRevalidation({ path: '/shop' }),
-        res.productId
-          ? triggerStorefrontRevalidation({ path: `/product/${res.productId}` })
-          : Promise.resolve(),
-      ])
-
-      return NextResponse.json({
-        success: true,
-        action: 'release',
-        quantityReleased: res.quantityReleased,
-        newVariantStock: res.newVariantStock,
-      })
-    }
-
-    if (action === 'write_off') {
-      const res = await writeOffQuarantineStock(adminClient, {
-        locationId,
-        quarantineShelfId,
-        variantId,
-        quantity: Number(quantity),
-        operatorId: auth.userId || null,
-        notes: notes || null,
-      })
-
-      if (!res.success) {
-        return NextResponse.json({ error: res.error || 'Quarantine write-off failed' }, { status: 422 })
-      }
-
-      return NextResponse.json({
-        success: true,
-        action: 'write_off',
-        quantityWrittenOff: res.quantityWrittenOff,
-      })
-    }
-
-    return NextResponse.json({ error: 'Invalid quarantine action' }, { status: 400 })
+    )
   } catch (err: any) {
     return NextResponse.json(
       { error: err?.message || 'Quarantine action failed' },

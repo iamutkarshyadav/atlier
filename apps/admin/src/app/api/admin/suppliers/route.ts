@@ -1,10 +1,35 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createServiceRoleClient } from '@repo/supabase/server'
+import { z } from 'zod'
+import { requireAdminStaff } from '@/lib/adminAuth'
+import { optionalUuidSchema, parseJsonBody, UUID_REGEX } from '@/lib/validation'
 
 export const dynamic = 'force-dynamic'
 
+const supplierSchema = z.object({
+  id: optionalUuidSchema,
+  isUpdate: z.boolean().optional(),
+  vendor_code: z.string().trim().min(1, 'vendor_code is required').max(20),
+  name: z.string().trim().min(1, 'Supplier name is required').max(200),
+  gstin: z.string().trim().min(1, 'GSTIN is required').max(15),
+  contact_person: z.string().trim().max(100).optional().nullable(),
+  email: z.string().trim().email('Valid email is required').max(100),
+  phone: z.string().trim().min(5, 'Phone is required').max(20),
+  address_line1: z.string().trim().min(1, 'Address is required').max(300),
+  city: z.string().trim().min(1, 'City is required').max(100),
+  state: z.string().trim().min(1, 'State is required').max(100),
+  state_code: z.string().trim().min(1, 'State code is required').max(5),
+  pincode: z.string().trim().min(4, 'Pincode is required').max(10),
+  lead_time_days: z.coerce.number().int().min(0).max(365).optional().default(14),
+  payment_terms: z.string().trim().max(50).optional().default('Net 30'),
+  is_active: z.boolean().optional().default(true),
+})
+
 export async function GET() {
   try {
+    const auth = await requireAdminStaff()
+    if (!auth.ok) return auth.response
+
     const supabase = createServiceRoleClient()
     const { data, error } = await supabase
       .from('suppliers')
@@ -22,10 +47,13 @@ export async function GET() {
 
 export async function POST(req: NextRequest) {
   try {
-    const body = await req.json()
-    const { id, isUpdate, ...payload } = body
+    const auth = await requireAdminStaff()
+    if (!auth.ok) return auth.response
 
-    // Elevated service role client has full bypass of Row Level Security
+    const parsed = await parseJsonBody(req, supplierSchema)
+    if (!parsed.ok) return parsed.response
+
+    const { id, isUpdate, ...payload } = parsed.data
     const supabase = createServiceRoleClient()
 
     if (isUpdate && id) {
@@ -67,10 +95,13 @@ export async function POST(req: NextRequest) {
 
 export async function DELETE(req: NextRequest) {
   try {
+    const auth = await requireAdminStaff()
+    if (!auth.ok) return auth.response
+
     const { searchParams } = new URL(req.url)
     const id = searchParams.get('id')
-    if (!id) {
-      return NextResponse.json({ error: 'Supplier ID is required' }, { status: 400 })
+    if (!id || !UUID_REGEX.test(id)) {
+      return NextResponse.json({ error: 'Valid Supplier ID is required' }, { status: 400 })
     }
 
     const supabase = createServiceRoleClient()

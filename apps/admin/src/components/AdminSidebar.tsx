@@ -1,6 +1,6 @@
 'use client'
 
-import React, { useState } from 'react'
+import React, { useEffect, useMemo, useState } from 'react'
 import Link from 'next/link'
 import { usePathname, useRouter } from 'next/navigation'
 import {
@@ -178,9 +178,49 @@ export function AdminSidebar() {
   const pathname = usePathname()
   const router = useRouter()
   const [collapsed, setCollapsed] = useState(false)
+  const [userRole, setUserRole] = useState<string | null>(null)
 
   const { toggleTheme, isLight } = useTheme()
   const { metrics } = useAdminMetrics()
+
+  useEffect(() => {
+    let active = true
+    async function resolveRole() {
+      try {
+        const supabase = createBrowserClient()
+        const {
+          data: { user },
+        } = await supabase.auth.getUser()
+        if (!user || !active) return
+
+        const { data: profile } = await supabase
+          .from('users')
+          .select('role')
+          .eq('id', user.id)
+          .maybeSingle()
+
+        if (!active) return
+        setUserRole((profile?.role || user.app_metadata?.role || null) as string | null)
+      } catch {
+        // Keep full sidebar in dev bypass or transient auth failure
+      }
+    }
+    resolveRole()
+    return () => {
+      active = false
+    }
+  }, [])
+
+  const visibleNavGroups = useMemo(() => {
+    if (userRole !== 'pos_cashier') return NAV_GROUPS
+    const CASHIER_ALLOWED_PREFIXES = ['/pos', '/orders', '/storefront-inventory']
+    return NAV_GROUPS.map((group) => ({
+      ...group,
+      items: group.items.filter((item) =>
+        CASHIER_ALLOWED_PREFIXES.some((prefix) => item.href.startsWith(prefix))
+      ),
+    })).filter((group) => group.items.length > 0)
+  }, [userRole])
 
   const handleLogout = async () => {
     try {
@@ -203,7 +243,7 @@ export function AdminSidebar() {
         {/* Brand & Header */}
         <div className="h-12 px-3.5 flex items-center justify-between border-b border-chrome-800 shrink-0">
           {!collapsed ? (
-            <Link href="/dashboard" className="flex items-center gap-2">
+            <Link href={userRole === 'pos_cashier' ? '/pos' : '/dashboard'} className="flex items-center gap-2">
               <span className="text-sm font-bold tracking-widest text-zinc-100 font-mono">
                 MAISON TG
               </span>
@@ -227,7 +267,7 @@ export function AdminSidebar() {
 
         {/* Grouped Navigation */}
         <nav className="p-2 space-y-4">
-          {NAV_GROUPS.map((group) => (
+          {visibleNavGroups.map((group) => (
             <div key={group.label} className="space-y-0.5">
               {!collapsed && (
                 <div className="px-2 pt-1 pb-1 text-3xs font-mono uppercase tracking-widest text-zinc-500 font-bold">

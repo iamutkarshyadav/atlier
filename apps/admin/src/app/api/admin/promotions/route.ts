@@ -2,15 +2,67 @@ import { NextRequest, NextResponse } from 'next/server'
 import { createServiceRoleClient } from '@repo/supabase/server'
 import { createPromotionWithRules, getLocalPromotions, extractBannerImageUrl, cleanPromotionDescription } from '@repo/supabase/utils'
 import { saveStorefrontPopup } from '@repo/supabase'
+import { z } from 'zod'
 import { triggerStorefrontRevalidation } from '@/lib/revalidate'
+import { requireAdminStaff } from '@/lib/adminAuth'
+import { parseJsonBody, parseSearchParams } from '@/lib/validation'
 
 export const dynamic = 'force-dynamic'
 
+const promotionsQuerySchema = z.object({
+  status: z.enum(['active', 'inactive', 'all']).optional(),
+  type: z.string().trim().max(64).optional(),
+})
+
+const ruleTargetTypeSchema = z.enum([
+  'entire_order',
+  'category',
+  'subcategory',
+  'collection',
+  'product',
+  'variant',
+  'try_on_eligible',
+  'specific_sku',
+  'delivery_mode',
+  'customer_tier',
+])
+
+const promotionRuleInputSchema = z.object({
+  target_type: ruleTargetTypeSchema.default('entire_order'),
+  match_operator: z.enum(['include', 'exclude']).default('include'),
+  target_id: z.string().trim().max(200).nullable().optional(),
+  target_values: z.array(z.string().trim().max(200)).optional().default([]),
+  rule_group_id: z
+    .union([
+      z.string().trim().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i),
+      z.null(),
+    ])
+    .optional()
+    .default(null),
+  min_quantity: z.coerce.number().int().min(1).nullable().optional(),
+})
+
+const createPromotionSchema = z.object({
+  promotion: z
+    .object({
+      name: z.string().trim().min(1, 'Promotion name is required').max(200),
+      slug: z.string().trim().min(1, 'Promotion slug is required').max(200),
+    })
+    .passthrough(),
+  rules: z.array(promotionRuleInputSchema).optional().default([]),
+  coupons: z.array(z.record(z.string(), z.unknown())).optional().default([]),
+  nudgeCampaign: z.record(z.string(), z.unknown()).nullable().optional(),
+})
+
 export async function GET(req: NextRequest) {
   try {
-    const { searchParams } = new URL(req.url)
-    const status = searchParams.get('status')
-    const type = searchParams.get('type')
+    const auth = await requireAdminStaff()
+    if (!auth.ok) return auth.response
+
+    const queryParsed = parseSearchParams(req.url, promotionsQuerySchema)
+    if (!queryParsed.ok) return queryParsed.response
+
+    const { status, type } = queryParsed.data
 
     const supabase = createServiceRoleClient()
 
@@ -20,7 +72,7 @@ export async function GET(req: NextRequest) {
         *,
         rules:promotion_rules(*),
         coupons:promotion_coupons(id, code, is_single_use, max_uses, times_used, is_active, assigned_customer_email),
-        redemptions:promotion_redemptions(count)
+        redemptions:promotion_redemptions(id, discount_applied, margin_clamped, status)
       `)
       .order('priority', { ascending: false })
       .order('created_at', { ascending: false })
@@ -45,11 +97,25 @@ export async function GET(req: NextRequest) {
       return NextResponse.json({ error: error.message }, { status: 400 })
     }
 
-    const normalized = (data || []).map((p: any) => ({
-      ...p,
-      banner_image_url: extractBannerImageUrl(p),
-      description: cleanPromotionDescription(p.description),
-    }))
+    const normalized = (data || []).map((p: any) => {
+      const activeRedemptions = Array.isArray(p.redemptions)
+        ? p.redemptions.filter((r: any) => r.status !== 'voided')
+        : []
+      const totalDiscountApplied = activeRedemptions.reduce(
+        (sum: number, r: any) => sum + (Number(r.discount_applied) || 0),
+        0
+      )
+      const marginClampedCount = activeRedemptions.filter((r: any) => Boolean(r.margin_clamped)).length
+
+      return {
+        ...p,
+        banner_image_url: extractBannerImageUrl(p),
+        description: cleanPromotionDescription(p.description),
+        total_redemptions_count: activeRedemptions.length,
+        total_discount_applied: totalDiscountApplied,
+        margin_clamped_count: marginClampedCount,
+      }
+    })
 
     return NextResponse.json({ promotions: normalized }, { status: 200 })
   } catch (err: any) {
@@ -62,23 +128,21 @@ export async function GET(req: NextRequest) {
 
 export async function POST(req: NextRequest) {
   try {
-    const body = await req.json()
-    const { promotion, rules = [], coupons = [] } = body
+    const auth = await requireAdminStaff()
+    if (!auth.ok) return auth.response
 
-    if (!promotion || !promotion.name || !promotion.slug) {
-      return NextResponse.json(
-        { error: 'Promotion name and slug are required' },
-        { status: 400 }
-      )
-    }
+    const parsed = await parseJsonBody(req, createPromotionSchema)
+    if (!parsed.ok) return parsed.response
+
+    const { promotion, rules, coupons, nudgeCampaign } = parsed.data
 
     const supabase = createServiceRoleClient()
 
     const result = await createPromotionWithRules(
       supabase,
-      promotion,
-      rules,
-      coupons
+      promotion as any,
+      rules as any,
+      coupons as any
     )
 
     if (!result.success || !result.promotion) {
@@ -89,16 +153,16 @@ export async function POST(req: NextRequest) {
     }
 
     // Auto-generate linked Storefront Nudge if requested
-    if (body.nudgeCampaign) {
+    if (nudgeCampaign) {
       try {
         await saveStorefrontPopup(supabase, {
-          ...body.nudgeCampaign,
+          ...nudgeCampaign,
           promotion_id: result.promotion.id,
           type: 'sale',
           is_active: result.promotion.is_active ?? true,
           start_at: result.promotion.starts_at,
           end_at: result.promotion.ends_at,
-        })
+        } as any)
       } catch (nudgeErr) {
         console.warn('Failed to auto-generate linked popup nudge:', nudgeErr)
       }

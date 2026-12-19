@@ -1,22 +1,17 @@
 'use client'
 
-import React, { useEffect, useState } from 'react'
+import React, { useCallback, useEffect, useMemo, useState } from 'react'
 import Link from 'next/link'
 import {
-  TrendingUp,
   ShoppingBag,
   AlertTriangle,
   RefreshCw,
   ArrowRight,
   Store,
   Warehouse,
-  ExternalLink,
 } from 'lucide-react'
 import { Button } from '@repo/ui'
-import { createBrowserClient } from '@repo/supabase/browser'
 import {
-  getAllOrders,
-  getAllProductsAdmin,
   formatINR,
   type Order,
   type Product,
@@ -25,48 +20,78 @@ import { useLocation } from '@/context/LocationContext'
 import { StatusBadge } from '@/components/ui/StatusBadge'
 
 export default function DashboardOverviewPage() {
-  const { activeLocationCode } = useLocation()
+  const { activeLocationCode, activeLocationId, locations } = useLocation()
   const [orders, setOrders] = useState<Order[]>([])
-  const [products, setProducts] = useState<Product[]>([])
+  const [products, setProducts] = useState<Array<Product & { primary_shelf_coordinate?: string | null }>>([])
+  const [primaryBinByProductId, setPrimaryBinByProductId] = useState<Record<string, string>>({})
   const [isLoading, setIsLoading] = useState(true)
+  const [loadError, setLoadError] = useState<string | null>(null)
 
-  const loadData = async () => {
+  const loadData = useCallback(async () => {
     setIsLoading(true)
+    setLoadError(null)
     try {
-      let fetchedOrders: Order[] = []
-      try {
-        const res = await fetch('/api/orders')
-        const data = await res.json()
-        if (data.success && Array.isArray(data.orders)) {
-          fetchedOrders = data.orders
-        }
-      } catch { }
+      const invUrl = activeLocationId
+        ? `/api/admin/storefront-inventory?locationId=${encodeURIComponent(activeLocationId)}`
+        : '/api/admin/storefront-inventory'
 
-      const supabase = createBrowserClient()
-      const [allOrders, invJson] = await Promise.all([
-        fetchedOrders.length > 0 ? Promise.resolve(fetchedOrders) : getAllOrders(supabase),
-        fetch('/api/admin/storefront-inventory', { cache: 'no-store' })
-          .then((r) => (r.ok ? r.json() : null))
-          .catch(() => null),
+      const [ordersRes, invRes] = await Promise.all([
+        fetch('/api/orders', { cache: 'no-store' }),
+        fetch(invUrl, { cache: 'no-store' }),
       ])
-      const allProds: Product[] = Array.isArray(invJson?.products) ? invJson.products : []
-      setOrders(allOrders)
-      setProducts(allProds)
+
+      const ordersJson = await ordersRes.json().catch(() => ({}))
+      if (!ordersRes.ok || !ordersJson.success) {
+        throw new Error(ordersJson?.error || 'Failed to load orders feed')
+      }
+
+      const invJson = await invRes.json().catch(() => ({}))
+      if (!invRes.ok || !invJson.success) {
+        throw new Error(invJson?.error || 'Failed to load inventory catalog')
+      }
+
+      const fetchedOrders: Order[] = Array.isArray(ordersJson.orders) ? ordersJson.orders : []
+      const fetchedProducts: any[] = Array.isArray(invJson.products) ? invJson.products : []
+
+      const binMap: Record<string, string> = {}
+      for (const p of fetchedProducts) {
+        const firstCoord = (p.variants || []).find((v: any) => v.primary_shelf_coordinate)?.primary_shelf_coordinate
+        if (firstCoord) binMap[p.id] = firstCoord
+      }
+
+      setOrders(fetchedOrders)
+      setProducts(fetchedProducts)
+      setPrimaryBinByProductId(binMap)
+    } catch (err: any) {
+      setLoadError(err?.message || 'Failed to refresh omnichannel dashboard telemetry')
     } finally {
       setIsLoading(false)
     }
-  }
+  }, [activeLocationId])
 
   useEffect(() => {
     loadData()
-  }, [])
+  }, [loadData])
 
-  // Derived metrics
-  const grossRevenue = orders.reduce((sum, ord) => sum + (Number(ord.total) || 0), 0)
-  const openOrdersCount = orders.filter(
+  const scopedOrders = useMemo(() => {
+    if (!activeLocationId) return orders
+    return orders.filter(
+      (o) => o.source_location_id === activeLocationId || o.fulfillment_location_id === activeLocationId
+    )
+  }, [orders, activeLocationId])
+
+  // Derived metrics (exclude cancelled orders from realized gross revenue)
+  const grossRevenue = scopedOrders
+    .filter((ord) => ord.status !== 'cancelled')
+    .reduce((sum, ord) => sum + (Number(ord.total) || 0), 0)
+  const openOrdersCount = scopedOrders.filter(
     (o) => o.status === 'pending' || o.status === 'processing' || o.status === 'out_for_delivery'
   ).length
-  const lowStockItems = products.filter((p) => p.stock <= 5)
+  const lowStockItems = products.filter((p) => {
+    const qty = typeof (p as any).local_stock === 'number' ? (p as any).local_stock : p.stock
+    return qty <= 5
+  })
+  const activeNodesCount = locations.filter((l) => l.is_active !== false).length
 
   return (
     <div className="space-y-4 font-mono">
@@ -115,6 +140,19 @@ export default function DashboardOverviewPage() {
         </div>
       </div>
 
+      {/* Error Banner */}
+      {loadError && (
+        <div className="p-3 bg-rose-950/60 border border-rose-800/80 text-rose-300 text-xs flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <AlertTriangle className="w-4 h-4 shrink-0" />
+            <span>{loadError}</span>
+          </div>
+          <Button variant="terminal" size="sm" onClick={loadData} className="h-6 px-2 text-3xs">
+            Retry
+          </Button>
+        </div>
+      )}
+
       {/* Dense 44px Horizontal Operational Metric Ribbon */}
       <div className="h-11 bg-chrome-900 border border-chrome-800 grid grid-cols-2 lg:grid-cols-4 divide-x divide-chrome-800 items-center px-1">
         {/* Metric 1: Realized Revenue */}
@@ -136,7 +174,7 @@ export default function DashboardOverviewPage() {
             <span className="text-sm font-semibold text-amber-400 tabular-nums">
               {openOrdersCount}
             </span>
-            <span className="text-3xs text-zinc-500">/ {orders.length} total</span>
+            <span className="text-3xs text-zinc-500">/ {scopedOrders.length} total</span>
           </div>
         </div>
 
@@ -156,7 +194,7 @@ export default function DashboardOverviewPage() {
             Operational Nodes
           </span>
           <span className="text-sm font-semibold text-cyan-400 tabular-nums">
-            3 Active
+            {activeNodesCount} Active
           </span>
         </div>
       </div>
@@ -179,7 +217,7 @@ export default function DashboardOverviewPage() {
           </div>
 
           <div className="divide-y divide-chrome-800 flex-1 overflow-y-auto max-h-[460px]">
-            {orders.slice(0, 8).map((ord) => {
+            {scopedOrders.slice(0, 8).map((ord) => {
               const isPOS = ord.order_number?.startsWith('POS-')
               return (
                 <div
@@ -213,7 +251,7 @@ export default function DashboardOverviewPage() {
               )
             })}
 
-            {orders.length === 0 && !isLoading && (
+            {scopedOrders.length === 0 && !isLoading && (
               <div className="p-8 text-center text-xs text-zinc-500">
                 No active orders recorded. Checkouts from POS or Storefront will populate here.
               </div>
@@ -252,13 +290,15 @@ export default function DashboardOverviewPage() {
                     </div>
                     <div className="flex items-center gap-2 text-2xs text-zinc-500">
                       <span>Primary Bin:</span>
-                      <span className="text-zinc-300 font-semibold">BLK-A-01-A1</span>
+                      <span className="text-zinc-300 font-semibold">
+                        {primaryBinByProductId[prod.id] || 'Unassigned'}
+                      </span>
                     </div>
                   </div>
 
                   <div className="text-right space-y-1">
                     <span className="inline-block px-1.5 py-0.5 text-2xs font-semibold tabular-nums bg-rose-950/40 text-rose-400 border border-rose-800/60">
-                      {prod.stock} units remaining
+                      {typeof (prod as any).local_stock === 'number' ? (prod as any).local_stock : prod.stock} units remaining
                     </span>
                     <Link
                       href={`/transfers?product=${prod.id}`}

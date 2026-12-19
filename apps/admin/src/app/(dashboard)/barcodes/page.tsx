@@ -534,7 +534,7 @@ export default function BarcodeStudioPage() {
             <div className="p-3 bg-chrome-950 border border-chrome-800 space-y-2 text-2xs">
               <div className="flex justify-between">
                 <span className="text-zinc-500">Rack Coordinate:</span>
-                <span className="font-bold text-zinc-200">{selectedShelf?.coordinate || 'BLK-A-01-A1'}</span>
+                <span className="font-bold text-zinc-200">{selectedShelf?.coordinate || 'UNASSIGNED'}</span>
               </div>
               <div className="flex justify-between">
                 <span className="text-zinc-500">Max Unit Capacity:</span>
@@ -542,15 +542,18 @@ export default function BarcodeStudioPage() {
               </div>
               <div className="flex justify-between">
                 <span className="text-zinc-500">Encoded Barcode:</span>
-                <span className="font-mono text-cyan-300">LOC-{selectedShelf?.coordinate || 'BLK-A-01-A1'}</span>
+                <span className="font-mono text-cyan-300">
+                  {selectedShelf?.coordinate ? `LOC-${selectedShelf.coordinate}` : 'SELECT-BIN'}
+                </span>
               </div>
             </div>
 
             <Button
               variant="default"
               size="sm"
+              disabled={!selectedShelf}
               onClick={() => window.print()}
-              className="w-full bg-cyan-500 hover:bg-cyan-400 text-zinc-950 font-bold rounded-none flex items-center justify-center gap-1.5"
+              className="w-full bg-cyan-500 hover:bg-cyan-400 text-zinc-950 font-bold rounded-none flex items-center justify-center gap-1.5 disabled:opacity-50"
             >
               <Printer className="w-3.5 h-3.5" /> Print 75x50mm Thermal Rack Label
             </Button>
@@ -576,7 +579,7 @@ export default function BarcodeStudioPage() {
               {/* Giant Coordinate */}
               <div className="py-2">
                 <div className="text-3xl font-black tracking-tight text-black">
-                  {selectedShelf?.coordinate || 'BLK-A-01-A1'}
+                  {selectedShelf?.coordinate || 'SELECT-BIN'}
                 </div>
                 <div className="text-[9px] uppercase font-bold tracking-wider text-zinc-700">
                   STORAGE ZONE BIN LOCATION
@@ -586,14 +589,14 @@ export default function BarcodeStudioPage() {
               {/* Barcode */}
               <div className="flex flex-col items-center justify-center bg-white pt-1">
                 <Barcode
-                  value={`LOC-${selectedShelf?.coordinate || 'BLK-A-01-A1'}`}
+                  value={selectedShelf?.coordinate ? `LOC-${selectedShelf.coordinate}` : 'SELECT-BIN'}
                   height={38}
                   width={2.2}
                   theme="print"
                   displayValue={false}
                 />
                 <span className="text-[10px] font-black tracking-widest mt-0.5">
-                  LOC-{selectedShelf?.coordinate || 'BLK-A-01-A1'}
+                  {selectedShelf?.coordinate ? `LOC-${selectedShelf.coordinate}` : 'SELECT-BIN'}
                 </span>
               </div>
             </div>

@@ -127,15 +127,21 @@ export default function AdminCategoriesPage() {
     setIsLoading(true)
     try {
       const res = await fetch('/api/admin/categories', { cache: 'no-store' })
-      const json = await res.json()
-      if (json.success && json.categories) {
+      const json = await res.json().catch(() => ({}))
+      if (!res.ok || !json.success) {
+        throw new Error(json?.error || 'Failed to load categories')
+      }
+      if (json.categories) {
         setCategories(json.categories)
       }
-      if (json.success && json.productCountsByCategoryId) {
+      if (json.productCountsByCategoryId) {
         setProductCountsByCategoryId(json.productCountsByCategoryId)
       }
-    } catch {
-      // Fallback
+    } catch (err: any) {
+      setFeedback({
+        type: 'error',
+        message: err?.message || 'Failed to load catalog categories.',
+      })
     } finally {
       setIsLoading(false)
     }

@@ -75,15 +75,15 @@ export default function EditPromotionPage() {
   interface CustomRule {
     id: string
     match_operator: 'include' | 'exclude'
-    rule_target_type: 'entire_order' | 'category' | 'subcategory' | 'collection' | 'try_on_eligible' | 'specific_sku'
+    target_type: 'entire_order' | 'category' | 'subcategory' | 'collection' | 'try_on_eligible' | 'specific_sku'
     target_values: string[]
   }
 
   const [rulesList, setRulesList] = useState<CustomRule[]>([
-    { id: 'rule_1', match_operator: 'include', rule_target_type: 'entire_order', target_values: [] },
+    { id: 'rule_1', match_operator: 'include', target_type: 'entire_order', target_values: [] },
   ])
   const [newRuleOperator, setNewRuleOperator] = useState<'include' | 'exclude'>('include')
-  const [newRuleTargetType, setNewRuleTargetType] = useState<CustomRule['rule_target_type']>('category')
+  const [newRuleTargetType, setNewRuleTargetType] = useState<CustomRule['target_type']>('category')
   const [newRuleValue, setNewRuleValue] = useState<string>('')
   const [categories, setCategories] = useState<any[]>([])
   const [collections, setCollections] = useState<any[]>([])
@@ -108,7 +108,7 @@ export default function EditPromotionPage() {
       {
         id: `rule_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
         match_operator: newRuleOperator,
-        rule_target_type: newRuleTargetType,
+        target_type: newRuleTargetType,
         target_values: vals,
       },
     ])
@@ -176,7 +176,7 @@ export default function EditPromotionPage() {
             p.rules.map((r: any, idx: number) => ({
               id: r.id || `rule_${idx + 1}`,
               match_operator: r.match_operator || 'include',
-              rule_target_type: r.rule_target_type || r.target_type || 'entire_order',
+              target_type: r.target_type || 'entire_order',
               target_values: r.target_values && r.target_values.length > 0 ? r.target_values : (r.target_id ? [r.target_id] : []),
             }))
           )
@@ -232,18 +232,20 @@ export default function EditPromotionPage() {
 
     setIsSubmitting(true)
     try {
-      const rules = rulesList.map((r, index) => ({
-        target_type: r.rule_target_type,
-        rule_target_type: r.rule_target_type,
+      const rules = rulesList.map((r) => ({
+        target_type: r.target_type,
         target_id: r.target_values[0] || null,
         target_values: r.target_values,
         match_operator: r.match_operator,
-        rule_group_id: `group_${index + 1}`,
+        rule_group_id:
+          typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+            ? crypto.randomUUID()
+            : null,
       }))
 
       // Infer routes from rules for nudge
       const inferredRoutes: string[] = ['*']
-      const catRule = rulesList.find((r) => r.rule_target_type === 'category' && r.match_operator === 'include')
+      const catRule = rulesList.find((r) => r.target_type === 'category' && r.match_operator === 'include')
       if (catRule && catRule.target_values[0]) {
         const foundCat = categories.find((c) => c.id === catRule.target_values[0])
         if (foundCat?.slug) {
@@ -786,17 +788,17 @@ export default function EditPromotionPage() {
           <div className="space-y-2">
             {rulesList.map((rule) => {
               let targetLabel = 'All Garments'
-              if (rule.rule_target_type === 'category' && rule.target_values[0]) {
+              if (rule.target_type === 'category' && rule.target_values[0]) {
                 const c = categories.find((cat) => cat.id === rule.target_values[0])
                 targetLabel = c ? `Category: ${c.name}` : `Category: ${rule.target_values[0]}`
-              } else if (rule.rule_target_type === 'collection' && rule.target_values[0]) {
+              } else if (rule.target_type === 'collection' && rule.target_values[0]) {
                 const col = collections.find((coll) => coll.id === rule.target_values[0])
-                targetLabel = col ? `Collection: ${col.title}` : `Collection: ${rule.target_values[0]}`
-              } else if (rule.rule_target_type === 'subcategory') {
+                targetLabel = col ? `Collection: ${col.name}` : `Collection: ${rule.target_values[0]}`
+              } else if (rule.target_type === 'subcategory') {
                 targetLabel = `Subcategory: ${rule.target_values.join(', ')}`
-              } else if (rule.rule_target_type === 'try_on_eligible') {
+              } else if (rule.target_type === 'try_on_eligible') {
                 targetLabel = '⚡ Bolt 45-Min Try-On Eligible Garments Only'
-              } else if (rule.rule_target_type === 'specific_sku') {
+              } else if (rule.target_type === 'specific_sku') {
                 targetLabel = `SKUs: ${rule.target_values.join(', ')}`
               }
 
@@ -903,7 +905,7 @@ export default function EditPromotionPage() {
                     <option value="">-- Choose Collection --</option>
                     {collections.map((col) => (
                       <option key={col.id} value={col.id}>
-                        {col.title}
+                        {col.name}
                       </option>
                     ))}
                   </select>

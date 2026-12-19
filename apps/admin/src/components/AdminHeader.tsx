@@ -82,11 +82,13 @@ export function AdminHeader() {
   const [shelfDrawerOpen, setShelfDrawerOpen] = useState(false)
   const [scannedShelfCoordinate, setScannedShelfCoordinate] = useState('')
   const [scannedShelfData, setScannedShelfData] = useState<any>(null)
+  const [shelfLookupError, setShelfLookupError] = useState<string | null>(null)
   const [shelfLoading, setShelfLoading] = useState(false)
 
   const [orderDrawerOpen, setOrderDrawerOpen] = useState(false)
   const [scannedOrderNumber, setScannedOrderNumber] = useState('')
   const [scannedOrderData, setScannedOrderData] = useState<any>(null)
+  const [orderLookupError, setOrderLookupError] = useState<string | null>(null)
   const [orderLoading, setOrderLoading] = useState(false)
 
   // Initialize and persist custom font family
@@ -211,16 +213,23 @@ export function AdminHeader() {
   const handleOpenShelfDrawer = async (code: string) => {
     const rawCoord = code.replace(/^LOC-/, '').trim().toUpperCase()
     setScannedShelfCoordinate(rawCoord)
+    setScannedShelfData(null)
+    setShelfLookupError(null)
     setShelfDrawerOpen(true)
     setShelfLoading(true)
 
     try {
       const supabase = createBrowserClient()
-      const { data: shelf } = await supabase
+      const { data: shelf, error: shelfErr } = await supabase
         .from('shelves')
         .select('*, zone:location_zones(name, type, location:locations(name, code))')
         .or(`coordinate.eq.${rawCoord},barcode.eq.${code},barcode.eq.LOC-${rawCoord}`)
         .maybeSingle()
+
+      if (shelfErr) {
+        setShelfLookupError(shelfErr.message || 'Shelf lookup failed')
+        return
+      }
 
       if (shelf) {
         const { data: inv } = await supabase
@@ -233,28 +242,10 @@ export function AdminHeader() {
           items: inv || [],
         })
       } else {
-        setScannedShelfData({
-          id: 'sh-active',
-          coordinate: rawCoord,
-          barcode: `LOC-${rawCoord}`,
-          max_unit_capacity: 50,
-          current_occupancy: 12,
-          zone: { name: 'Bulk Storage Bay', type: 'bulk_storage', location: { name: 'Bengaluru Fulfillment Hub', code: 'BLR-WH01' } },
-          items: [
-            {
-              quantity: 12,
-              variant: {
-                sku: 'HD-BOX-BLK-M',
-                barcode: '8901001001035',
-                size: 'M',
-                product: { title: 'Heavyweight Boxy Hoodie', price: 4800 },
-              },
-            },
-          ],
-        })
+        setShelfLookupError(`No matching shelf or bin found for "${rawCoord}".`)
       }
-    } catch {
-      // Fallback
+    } catch (err: any) {
+      setShelfLookupError(err?.message || 'Unable to query shelf coordinate')
     } finally {
       setShelfLoading(false)
     }
@@ -263,41 +254,37 @@ export function AdminHeader() {
   const handleOpenOrderDrawer = async (code: string) => {
     const cleanNum = code.trim().toUpperCase()
     setScannedOrderNumber(cleanNum)
+    setScannedOrderData(null)
+    setOrderLookupError(null)
     setOrderDrawerOpen(true)
     setOrderLoading(true)
 
     try {
       const supabase = createBrowserClient()
-      const { data: order } = await supabase
+      const isUuid =
+        /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(cleanNum)
+      const filterExpr = isUuid
+        ? `order_number.eq.${cleanNum},invoice_number.eq.${cleanNum},id.eq.${cleanNum}`
+        : `order_number.eq.${cleanNum},invoice_number.eq.${cleanNum},tracking_barcode.eq.${cleanNum}`
+
+      const { data: order, error: orderErr } = await supabase
         .from('orders')
         .select('*, order_items(*, product:products(title))')
-        .or(`order_number.eq.${cleanNum},invoice_number.eq.${cleanNum},id.eq.${cleanNum}`)
+        .or(filterExpr)
         .maybeSingle()
+
+      if (orderErr) {
+        setOrderLookupError(orderErr.message || 'Order lookup failed')
+        return
+      }
 
       if (order) {
         setScannedOrderData(order)
       } else {
-        setScannedOrderData({
-          id: 'ord-mock',
-          order_number: cleanNum,
-          status: 'processing',
-          payment_status: 'paid',
-          delivery_mode: 'try_on',
-          total: 18500,
-          shipping_address: 'No. 42, 12th Main Road, Indiranagar, Bengaluru 560038',
-          order_items: [
-            {
-              id: 'oi-1',
-              quantity: 1,
-              unit_price: 18500,
-              size: 'M',
-              product: { title: 'Architectural Selvedge Linen Smock' },
-            },
-          ],
-        })
+        setOrderLookupError(`No matching order or invoice found for "${cleanNum}".`)
       }
-    } catch {
-      // Fallback
+    } catch (err: any) {
+      setOrderLookupError(err?.message || 'Unable to look up order reference')
     } finally {
       setOrderLoading(false)
     }
@@ -858,11 +845,19 @@ export function AdminHeader() {
                     </div>
                   </div>
                 </div>
-              ) : null}
+              ) : (
+                <div className="p-4 bg-rose-950/30 border border-rose-800/60 text-rose-300 text-xs space-y-1">
+                  <p className="font-semibold uppercase tracking-wider text-2xs">No matching shelf or order found</p>
+                  <p className="text-2xs text-rose-200/80">
+                    {shelfLookupError || `No matching shelf or bin found for "${scannedShelfCoordinate}".`}
+                  </p>
+                </div>
+              )}
             </div>
 
             {/* Shelf Actions */}
-            <div className="pt-4 border-t border-chrome-800 space-y-2">
+            {scannedShelfData && (
+              <div className="pt-4 border-t border-chrome-800 space-y-2">
               <button
                 onClick={() => {
                   setShelfDrawerOpen(false)
@@ -884,6 +879,7 @@ export function AdminHeader() {
                 <span>Go to Dispatch Pick Wave</span>
               </button>
             </div>
+            )}
           </div>
         </div>
       )}
@@ -990,11 +986,19 @@ export function AdminHeader() {
                     </span>
                   </div>
                 </div>
-              ) : null}
+              ) : (
+                <div className="p-4 bg-rose-950/30 border border-rose-800/60 text-rose-300 text-xs space-y-1">
+                  <p className="font-semibold uppercase tracking-wider text-2xs">No matching shelf or order found</p>
+                  <p className="text-2xs text-rose-200/80">
+                    {orderLookupError || `No matching order or invoice found for "${scannedOrderNumber}".`}
+                  </p>
+                </div>
+              )}
             </div>
 
             {/* Order Actions */}
-            <div className="pt-4 border-t border-chrome-800 space-y-2">
+            {scannedOrderData && (
+              <div className="pt-4 border-t border-chrome-800 space-y-2">
               <button
                 onClick={() => {
                   setOrderDrawerOpen(false)
@@ -1016,6 +1020,7 @@ export function AdminHeader() {
                 <span>Open Dispatch & Pick Station</span>
               </button>
             </div>
+            )}
           </div>
         </div>
       )}

@@ -19,10 +19,12 @@ import {
   ShieldCheck,
   Trash2,
   Truck,
+  Zap,
 } from 'lucide-react'
 import { Button } from '@repo/ui'
-import type { QcStatus, Shelf } from '@repo/supabase/utils'
+import type { PickWaveType, QcStatus, Shelf } from '@repo/supabase/utils'
 import { StatusBadge } from '@/components/ui/StatusBadge'
+import { ConfirmModal } from '@/components/ui/ConfirmModal'
 import { useLocation } from '@/context/LocationContext'
 import { ShippingLabelModal, type ShippingLabelData } from '@/components/ui/PrintTemplates'
 
@@ -31,14 +33,24 @@ interface CandidateBin {
   coordinate: string
   barcode: string
   zone_name: string
+  bin_role?: string
+  pick_sequence?: number
+  aisle?: string | null
+  rack?: string | null
+  level?: string | null
   quantity: number
 }
 
 interface PickTask {
   id: string
+  waveTaskId?: string
+  waveId?: string
   orderId: string
   orderNumber: string
   orderStatus: string
+  deliveryMode?: string | null
+  tryOnWindowStart?: string | null
+  orderCreatedAt?: string | null
   orderItemId: string
   productTitle: string
   variantId: string
@@ -46,14 +58,110 @@ interface PickTask {
   size: string
   sku: string
   quantity: number
+  quantityPicked?: number
   shelfId: string
   shelfCoordinate: string
   shelfBarcode: string
   zoneName: string
+  binRole?: string
+  pickSequence: number
+  aisle?: string | null
+  rack?: string | null
+  level?: string | null
   availableBins: CandidateBin[]
   toteId: string | null
   pickedAt: string | null
   isPicked: boolean
+}
+
+interface PickWaveGroup {
+  id: string
+  wave_number: string
+  location_id: string
+  wave_type: PickWaveType
+  zone_filter: string | null
+  status: string
+  started_at: string | null
+  completed_at: string | null
+  created_at: string
+  tasks: Array<{
+    id: string
+    wave_id: string
+    order_id: string
+    order_item_id: string
+    variant_id: string
+    from_shelf_id: string
+    pick_sequence: number
+    quantity_required: number
+    quantity_picked: number
+    status: string
+    picked_at: string | null
+    zoneCode?: string
+    variant?: {
+      id: string
+      sku: string
+      barcode: string | null
+      size: string
+      color: string | null
+      product?: { id: string; title: string } | null
+    } | null
+    shelf?: {
+      id: string
+      coordinate: string
+      barcode: string
+      bin_role: string
+      aisle: string | null
+      rack: string | null
+      level: string | null
+      pick_sequence: number
+      zone_id: string
+    } | null
+    order?: {
+      id: string
+      order_number: string | null
+      status: string
+      delivery_mode: string
+      try_on_window_start: string | null
+      created_at: string
+    } | null
+  }>
+}
+
+function getBoltSlaBadge(
+  deliveryMode: string | null | undefined,
+  tryOnWindowStart: string | null | undefined,
+  orderCreatedAt: string | null | undefined,
+  nowMs: number
+): { label: string; style: string } | null {
+  if (deliveryMode !== 'try_on') return null
+  const deadlineMs = tryOnWindowStart
+    ? new Date(tryOnWindowStart).getTime()
+    : orderCreatedAt
+      ? new Date(orderCreatedAt).getTime() + 45 * 60 * 1000
+      : null
+  if (!deadlineMs || Number.isNaN(deadlineMs)) {
+    return {
+      label: 'BOLT 45M',
+      style: 'bg-cyan-950/60 text-cyan-300 border-cyan-700/70',
+    }
+  }
+  const diffMins = Math.round((deadlineMs - nowMs) / 60000)
+  if (diffMins <= 0) {
+    return {
+      label: `BREACHING (${Math.abs(diffMins)}m over)`,
+      style: 'bg-rose-950/70 text-rose-300 border-rose-700/80',
+    }
+  }
+  if (diffMins <= 20) {
+    return {
+      label: `URGENT ${diffMins}m`,
+      style: 'bg-amber-950/70 text-amber-300 border-amber-700/80',
+    }
+  }
+  return {
+    label: `ON TRACK ${diffMins}m`,
+    style: 'bg-emerald-950/60 text-emerald-300 border-emerald-700/70',
+  }
 }
 
 interface BoltReturnRow {
@@ -117,14 +225,45 @@ interface QuarantineRow {
   actionNotes: string
 }
 
+type DispatchTab = 'pick_waves' | 'packing_station' | 'unified_returns' | 'quarantine'
+
+function resolveDispatchTab(rawTab: string | null): DispatchTab {
+  switch (rawTab) {
+    case 'packing':
+    case 'packing_station':
+      return 'packing_station'
+    case 'returns':
+    case 'unified_returns':
+      return 'unified_returns'
+    case 'quarantine':
+      return 'quarantine'
+    case 'pick_waves':
+    default:
+      return 'pick_waves'
+  }
+}
+
 function OutboundDispatchWorkbench() {
   const searchParams = useSearchParams()
   const urlOrderId = searchParams.get('orderId')
-  const { activeLocationCode, activeLocationId } = useLocation()
+  const urlTab = searchParams.get('tab')
+  const { activeLocationCode, activeLocationId, defaultLocationId } = useLocation()
 
-  const [activeTab, setActiveTab] = useState<
-    'pick_waves' | 'packing_station' | 'unified_returns' | 'quarantine'
-  >('pick_waves')
+  const [activeTab, setActiveTab] = useState<DispatchTab>(() => resolveDispatchTab(urlTab))
+  const [focusedOrderId, setFocusedOrderId] = useState<string | null>(urlOrderId)
+
+  useEffect(() => {
+    if (urlTab) {
+      setActiveTab(resolveDispatchTab(urlTab))
+    }
+  }, [urlTab])
+
+  useEffect(() => {
+    setFocusedOrderId(urlOrderId)
+    if (urlOrderId) {
+      setSelectedPackingOrderId(urlOrderId)
+    }
+  }, [urlOrderId])
 
   const [orders, setOrders] = useState<any[]>([])
   const [pickTasks, setPickTasks] = useState<PickTask[]>([])
@@ -141,6 +280,20 @@ function OutboundDispatchWorkbench() {
   const [toast, setToast] = useState<{ kind: 'info' | 'error'; message: string } | null>(null)
 
   // Pick Wave Controls
+  const [pickWaves, setPickWaves] = useState<PickWaveGroup[]>([])
+  const [availableZones, setAvailableZones] = useState<string[]>([])
+  const [selectedWaveId, setSelectedWaveId] = useState<string>('ALL')
+  const [selectedZoneFilter, setSelectedZoneFilter] = useState<string>('')
+  const [isReleasingWave, setIsReleasingWave] = useState<PickWaveType | null>(null)
+  const [activeScanSession, setActiveScanSession] = useState<{
+    taskId: string
+    binBarcode: string
+    binCoordinate: string
+    expectedSku: string
+    expectedBarcode: string
+  } | null>(null)
+  const [nowMs, setNowMs] = useState(() => Date.now())
+
   const [currentToteId, setCurrentToteId] = useState('TOTE-042')
   const [scannedBarcode, setScannedBarcode] = useState('')
   const [pickFilter, setPickFilter] = useState<'all' | 'pending' | 'picked'>('all')
@@ -149,8 +302,12 @@ function OutboundDispatchWorkbench() {
   const [pickingTaskId, setPickingTaskId] = useState<string | null>(null)
   const [batchPickingOrderId, setBatchPickingOrderId] = useState<string | null>(null)
 
-  // Packing Station State
+  // Packing Station State + Scan-to-Verify
   const [selectedPackingOrderId, setSelectedPackingOrderId] = useState<string | null>(urlOrderId)
+  const [verifiedCountsByOrder, setVerifiedCountsByOrder] = useState<Record<string, Record<string, number>>>({})
+  const [packScanInput, setPackScanInput] = useState('')
+  const [supervisorOverrideOrders, setSupervisorOverrideOrders] = useState<Record<string, boolean>>({})
+  const [pendingPackOverrideOrderId, setPendingPackOverrideOrderId] = useState<string | null>(null)
   const [packageWeightKg, setPackageWeightKg] = useState('1.25')
   const [packageDimensions, setPackageDimensions] = useState('32 x 24 x 10 cm')
   const [carrierName, setCarrierName] = useState('Bluedart Express')
@@ -160,9 +317,11 @@ function OutboundDispatchWorkbench() {
   const [isShippingLabelOpen, setIsShippingLabelOpen] = useState(false)
   const [shippingLabelData, setShippingLabelData] = useState<ShippingLabelData | null>(null)
 
-  // Returns & Quarantine State
+  // Returns & Quarantine State + Destructive Confirmations
   const [processingReturnId, setProcessingReturnId] = useState<string | null>(null)
   const [processingQrnKey, setProcessingQrnKey] = useState<string | null>(null)
+  const [pendingRejectReturn, setPendingRejectReturn] = useState<StorefrontReturnRow | null>(null)
+  const [pendingWriteOffRow, setPendingWriteOffRow] = useState<QuarantineRow | null>(null)
 
   const showToast = (kind: 'info' | 'error', message: string) => {
     setToast({ kind, message })
@@ -186,6 +345,10 @@ function OutboundDispatchWorkbench() {
 
       setOrders(loadedOrders)
       setPickTasks(Array.isArray(dispatchRes?.pickTasks) ? dispatchRes.pickTasks : [])
+      setPickWaves(Array.isArray(dispatchRes?.pickWaves) ? dispatchRes.pickWaves : [])
+      const zonesList: string[] = Array.isArray(dispatchRes?.availableZones) ? dispatchRes.availableZones : []
+      setAvailableZones(zonesList)
+      setSelectedZoneFilter((prev) => prev || zonesList[0] || '')
       setSellableShelves(loadedShelves)
       setQuarantineShelf(dispatchRes?.quarantineShelf || null)
       setCouriers(Array.isArray(dispatchRes?.couriers) ? dispatchRes.couriers : [])
@@ -229,6 +392,80 @@ function OutboundDispatchWorkbench() {
     loadData()
   }, [loadData])
 
+  useEffect(() => {
+    const timer = setInterval(() => setNowMs(Date.now()), 30000)
+    return () => clearInterval(timer)
+  }, [])
+
+  const activeWave = useMemo(
+    () => (selectedWaveId !== 'ALL' ? pickWaves.find((w) => w.id === selectedWaveId) || null : null),
+    [pickWaves, selectedWaveId]
+  )
+
+  const displayedPickTasks: PickTask[] = useMemo(() => {
+    if (!activeWave) {
+      return [...pickTasks].sort((a, b) => {
+        if (a.isPicked !== b.isPicked) return a.isPicked ? 1 : -1
+        return (a.pickSequence ?? 1000) - (b.pickSequence ?? 1000) ||
+          a.shelfCoordinate.localeCompare(b.shelfCoordinate)
+      })
+    }
+
+    return [...(activeWave.tasks || [])]
+      .map((wt): PickTask => ({
+        id: wt.id,
+        waveTaskId: wt.id,
+        waveId: wt.wave_id,
+        orderId: wt.order_id,
+        orderNumber: wt.order?.order_number || `ORD-${wt.order_id.slice(0, 8).toUpperCase()}`,
+        orderStatus: wt.order?.status || 'pending',
+        deliveryMode: wt.order?.delivery_mode || null,
+        tryOnWindowStart: wt.order?.try_on_window_start || null,
+        orderCreatedAt: wt.order?.created_at || null,
+        orderItemId: wt.order_item_id,
+        productTitle: wt.variant?.product?.title || 'Atelier Garment',
+        variantId: wt.variant_id,
+        variantBarcode: wt.variant?.barcode || '',
+        size: wt.variant?.size || 'OS',
+        sku: wt.variant?.sku || 'SKU',
+        quantity: wt.quantity_required,
+        quantityPicked: wt.quantity_picked,
+        shelfId: wt.from_shelf_id,
+        shelfCoordinate: wt.shelf?.coordinate || 'UNASSIGNED',
+        shelfBarcode: wt.shelf?.barcode || wt.shelf?.coordinate || '',
+        zoneName: wt.zoneCode || 'GEN',
+        binRole: wt.shelf?.bin_role || 'pick_face',
+        pickSequence: wt.pick_sequence ?? wt.shelf?.pick_sequence ?? 1000,
+        aisle: wt.shelf?.aisle || null,
+        rack: wt.shelf?.rack || null,
+        level: wt.shelf?.level || null,
+        availableBins: wt.shelf
+          ? [
+              {
+                shelf_id: wt.shelf.id,
+                coordinate: wt.shelf.coordinate,
+                barcode: wt.shelf.barcode,
+                zone_name: wt.zoneCode || 'GEN',
+                bin_role: wt.shelf.bin_role,
+                pick_sequence: wt.pick_sequence,
+                aisle: wt.shelf.aisle,
+                rack: wt.shelf.rack,
+                level: wt.shelf.level,
+                quantity: wt.quantity_required,
+              },
+            ]
+          : [],
+        toteId: activeWave.wave_number,
+        pickedAt: wt.picked_at,
+        isPicked: wt.status === 'picked',
+      }))
+      .sort((a, b) => {
+        if (a.isPicked !== b.isPicked) return a.isPicked ? 1 : -1
+        return (a.pickSequence ?? 1000) - (b.pickSequence ?? 1000) ||
+          a.shelfCoordinate.localeCompare(b.shelfCoordinate)
+      })
+  }, [activeWave, pickTasks])
+
   // Sync packing fields when selecting an order
   const activePackingOrder = useMemo(() => {
     if (selectedPackingOrderId) {
@@ -237,6 +474,81 @@ function OutboundDispatchWorkbench() {
     }
     return orders.find((o) => o.status === 'processing') || orders[0] || null
   }, [orders, selectedPackingOrderId])
+
+  const activeOrderPackProgress = useMemo(() => {
+    if (!activePackingOrder) {
+      return { allPicked: false, allVerified: false, canSeal: false, verifiedCount: 0, totalUnits: 0 }
+    }
+    const items = activePackingOrder.order_items || []
+    const orderVerified = verifiedCountsByOrder[activePackingOrder.id] || {}
+    const isOverridden = Boolean(supervisorOverrideOrders[activePackingOrder.id])
+    let totalUnits = 0
+    let verifiedUnits = 0
+    let allPicked = items.length > 0
+
+    for (const it of items) {
+      const req = Number(it.quantity) || 1
+      totalUnits += req
+      if (!it.picked_from_shelf_id) allPicked = false
+      const verified = isOverridden ? req : Math.min(req, orderVerified[it.id] || 0)
+      verifiedUnits += verified
+    }
+    const allVerified = totalUnits > 0 && verifiedUnits >= totalUnits
+    return {
+      allPicked,
+      allVerified,
+      canSeal: allPicked && allVerified,
+      verifiedCount: verifiedUnits,
+      totalUnits,
+    }
+  }, [activePackingOrder, verifiedCountsByOrder, supervisorOverrideOrders])
+
+  const handleReleaseWave = async (waveType: PickWaveType) => {
+    const targetLocationId = activeLocationId || defaultLocationId
+    if (!targetLocationId) {
+      showToast('error', 'No active fulfillment location selected to release a pick wave.')
+      return
+    }
+    if (waveType === 'zone' && !selectedZoneFilter) {
+      showToast('error', 'Select a warehouse zone code before releasing a Zone Wave.')
+      return
+    }
+
+    setIsReleasingWave(waveType)
+    try {
+      const res = await fetch('/api/admin/dispatch/waves', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Idempotency-Key':
+            typeof crypto !== 'undefined' && crypto.randomUUID
+              ? crypto.randomUUID()
+              : `${Date.now()}-${Math.random()}`,
+        },
+        body: JSON.stringify({
+          locationId: targetLocationId,
+          waveType,
+          zoneFilter: waveType === 'zone' ? selectedZoneFilter : null,
+          maxOrders: 15,
+        }),
+      })
+      const json = await res.json().catch(() => ({}))
+      if (!res.ok || !json.success) {
+        showToast('error', json?.error || `Failed to release ${waveType} pick wave`)
+        return
+      }
+      const createdWaveId = json?.wave?.wave_id
+      if (createdWaveId) setSelectedWaveId(createdWaveId)
+      setActiveScanSession(null)
+      showToast(
+        'info',
+        `Released ${json.wave?.wave_number || waveType}: ${json.wave?.task_count || 0} task(s) across ${json.wave?.order_count || 0} order(s).`
+      )
+      await loadData()
+    } finally {
+      setIsReleasingWave(null)
+    }
+  }
 
   useEffect(() => {
     if (!activePackingOrder) return
@@ -253,12 +565,16 @@ function OutboundDispatchWorkbench() {
     setAssignedCourierId(activePackingOrder.delivery_partner_id || 'unassigned')
   }, [activePackingOrder])
 
-  // Way 1 & Way 2: Confirm Individual Pick (Barcode Scan OR Alternate Shelf Dropdown)
-  const handleConfirmPick = async (task: PickTask, overrideBarcode?: string) => {
+  // Confirm Individual Pick (Formal Wave RPC OR Ad-Hoc Shelf Pick)
+  const handleConfirmPick = async (
+    task: PickTask,
+    overrideBinBarcode?: string,
+    scannedItemBarcode?: string
+  ) => {
     setPickingTaskId(task.id)
     try {
       const shelfToScan =
-        overrideBarcode?.trim() ||
+        overrideBinBarcode?.trim() ||
         manualShelfInput[task.id]?.trim() ||
         selectedBinByTask[task.id] ||
         task.shelfBarcode ||
@@ -269,14 +585,51 @@ function OutboundDispatchWorkbench() {
         return
       }
 
+      const idempKey =
+        typeof crypto !== 'undefined' && crypto.randomUUID
+          ? crypto.randomUUID()
+          : `${Date.now()}-${Math.random()}`
+
+      if (task.waveTaskId) {
+        const res = await fetch('/api/admin/dispatch/waves/pick', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'Idempotency-Key': idempKey,
+          },
+          body: JSON.stringify({
+            pickTaskId: task.waveTaskId,
+            scannedBinBarcode: shelfToScan,
+            scannedItemBarcode: scannedItemBarcode || null,
+          }),
+        })
+
+        const data = await res.json().catch(() => ({}))
+        if (!res.ok || !data.success) {
+          showToast('error', data?.error || 'Wave pick confirmation failed')
+          return
+        }
+
+        setActiveScanSession(null)
+        showToast(
+          'info',
+          `Wave pick verified: ${task.sku} from ${task.shelfCoordinate} (${data.result?.wave_status || 'updated'})`
+        )
+        await loadData()
+        return
+      }
+
       const res = await fetch('/api/admin/dispatch', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          'Idempotency-Key': idempKey,
+        },
         body: JSON.stringify({
           action: 'pick_item',
           orderItemId: task.orderItemId,
           scannedShelfBarcode: shelfToScan,
-          scannedVariantBarcode: task.variantBarcode || null,
+          scannedVariantBarcode: scannedItemBarcode || task.variantBarcode || null,
           toteId: currentToteId,
         }),
       })
@@ -287,6 +640,7 @@ function OutboundDispatchWorkbench() {
         return
       }
 
+      setActiveScanSession(null)
       showToast('info', `Pick verified: ${task.sku} into ${currentToteId}`)
       await loadData()
     } finally {
@@ -294,34 +648,142 @@ function OutboundDispatchWorkbench() {
     }
   }
 
-  // Way 1: Hardware Barcode Wedge Scan Submit
+  // Sequential 2-Step Scanner: Bin Barcode -> Garment SKU/Barcode
   const handleBarcodeScanSubmit = (e: React.FormEvent) => {
     e.preventDefault()
     const raw = scannedBarcode.trim().toUpperCase()
     if (!raw) return
+    setScannedBarcode('')
 
-    const match = pickTasks.find(
+    const pendingPool = displayedPickTasks.filter((t) => !t.isPicked)
+
+    // Step 2: Bin already verified -> validate Garment SKU / Barcode
+    if (activeScanSession) {
+      const targetTask = pendingPool.find((t) => t.id === activeScanSession.taskId)
+      if (targetTask) {
+        const expectedSku = targetTask.sku.toUpperCase()
+        const expectedBc = (targetTask.variantBarcode || '').toUpperCase()
+        if (raw === expectedSku || (expectedBc && raw === expectedBc)) {
+          void handleConfirmPick(targetTask, activeScanSession.binBarcode, raw)
+          return
+        }
+        // Allow switching to another bin barcode if operator scanned a different bin
+        const otherBinTask = pendingPool.find(
+          (t) =>
+            t.shelfBarcode.toUpperCase() === raw ||
+            t.shelfCoordinate.toUpperCase() === raw
+        )
+        if (!otherBinTask) {
+          showToast(
+            'error',
+            `SKU Mismatch for ${activeScanSession.binCoordinate}: expected ${targetTask.sku}${targetTask.variantBarcode ? ` (${targetTask.variantBarcode})` : ''}, scanned "${raw}".`
+          )
+          return
+        }
+      }
+    }
+
+    // Step 1: Try matching Bin Barcode / Coordinate first to initiate 2-step verification
+    const binMatch = pendingPool.find(
       (t) =>
-        !t.isPicked &&
-        (t.shelfBarcode.toUpperCase() === raw ||
-          t.shelfCoordinate.toUpperCase() === raw ||
-          (t.variantBarcode && t.variantBarcode.toUpperCase() === raw) ||
-          t.sku.toUpperCase() === raw ||
-          t.orderNumber.toUpperCase() === raw ||
-          t.availableBins.some(
-            (b) => b.barcode.toUpperCase() === raw || b.coordinate.toUpperCase() === raw
-          ))
+        t.shelfBarcode.toUpperCase() === raw ||
+        t.shelfCoordinate.toUpperCase() === raw ||
+        t.availableBins.some(
+          (b) => b.barcode.toUpperCase() === raw || b.coordinate.toUpperCase() === raw
+        )
     )
 
-    if (match) {
-      const matchedBin = match.availableBins.find(
-        (b) => b.barcode.toUpperCase() === raw || b.coordinate.toUpperCase() === raw
+    if (binMatch) {
+      const matchedBin =
+        binMatch.availableBins.find(
+          (b) => b.barcode.toUpperCase() === raw || b.coordinate.toUpperCase() === raw
+        ) || null
+      setActiveScanSession({
+        taskId: binMatch.id,
+        binBarcode: matchedBin?.barcode || binMatch.shelfBarcode || raw,
+        binCoordinate: matchedBin?.coordinate || binMatch.shelfCoordinate,
+        expectedSku: binMatch.sku,
+        expectedBarcode: binMatch.variantBarcode || '',
+      })
+      showToast(
+        'info',
+        `Step 1 Bin Verified (${matchedBin?.coordinate || binMatch.shelfCoordinate}). Now scan Garment SKU/Barcode: ${binMatch.sku}.`
       )
-      handleConfirmPick(match, matchedBin?.barcode || match.shelfBarcode || raw)
-      setScannedBarcode('')
+      return
+    }
+
+    // Direct SKU / Order scan fallback
+    const itemMatch = pendingPool.find(
+      (t) =>
+        (t.variantBarcode && t.variantBarcode.toUpperCase() === raw) ||
+        t.sku.toUpperCase() === raw ||
+        t.orderNumber.toUpperCase() === raw
+    )
+
+    if (itemMatch) {
+      void handleConfirmPick(
+        itemMatch,
+        itemMatch.shelfBarcode || itemMatch.shelfCoordinate,
+        raw
+      )
     } else {
       showToast('error', `No pending pick task matched scan "${raw}".`)
     }
+  }
+
+  const handlePackItemScan = (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!activePackingOrder) return
+    const raw = packScanInput.trim().toUpperCase()
+    if (!raw) return
+    setPackScanInput('')
+
+    const items = activePackingOrder.order_items || []
+    const orderVerified = verifiedCountsByOrder[activePackingOrder.id] || {}
+
+    const targetItem = items.find((it: any) => {
+      const sku = (it.variant?.sku || '').toUpperCase()
+      const bc = (it.variant?.barcode || '').toUpperCase()
+      const current = orderVerified[it.id] || 0
+      return (sku === raw || (bc && bc === raw)) && current < (it.quantity || 1)
+    })
+
+    if (!targetItem) {
+      showToast(
+        'error',
+        `No unverified item in ${activePackingOrder.order_number || 'order'} matched scan "${raw}".`
+      )
+      return
+    }
+
+    const nextCount = Math.min(targetItem.quantity || 1, (orderVerified[targetItem.id] || 0) + 1)
+    setVerifiedCountsByOrder((prev) => ({
+      ...prev,
+      [activePackingOrder.id]: {
+        ...(prev[activePackingOrder.id] || {}),
+        [targetItem.id]: nextCount,
+      },
+    }))
+    showToast(
+      'info',
+      `Verified pack scan: ${targetItem.variant?.sku || 'Item'} (${nextCount}/${targetItem.quantity || 1})`
+    )
+  }
+
+  const incrementManualPackVerify = (orderId: string, item: any) => {
+    const req = Number(item.quantity) || 1
+    setVerifiedCountsByOrder((prev) => {
+      const currentOrderMap = prev[orderId] || {}
+      const curr = currentOrderMap[item.id] || 0
+      const next = curr >= req ? 0 : curr + 1
+      return {
+        ...prev,
+        [orderId]: {
+          ...currentOrderMap,
+          [item.id]: next,
+        },
+      }
+    })
   }
 
   // Way 3: One-Click Batch Pick Whole Order
@@ -518,13 +980,16 @@ function OutboundDispatchWorkbench() {
   }
 
   const filteredPickTasks = useMemo(() => {
-    if (pickFilter === 'pending') return pickTasks.filter((t) => !t.isPicked)
-    if (pickFilter === 'picked') return pickTasks.filter((t) => t.isPicked)
-    return pickTasks
-  }, [pickTasks, pickFilter])
+    const base = focusedOrderId
+      ? displayedPickTasks.filter((t) => t.orderId === focusedOrderId)
+      : displayedPickTasks
+    if (pickFilter === 'pending') return base.filter((t) => !t.isPicked)
+    if (pickFilter === 'picked') return base.filter((t) => t.isPicked)
+    return base
+  }, [displayedPickTasks, pickFilter, focusedOrderId])
 
-  const pickedCount = pickTasks.filter((t) => t.isPicked).length
-  const totalCount = pickTasks.length
+  const pickedCount = displayedPickTasks.filter((t) => t.isPicked).length
+  const totalCount = displayedPickTasks.length
   const pickPercentage = totalCount > 0 ? Math.round((pickedCount / totalCount) * 100) : 0
 
   const pendingReturnsCount =
@@ -533,7 +998,7 @@ function OutboundDispatchWorkbench() {
 
   const pendingOrdersWithUnpicked = useMemo(() => {
     const map = new Map<string, { orderId: string; orderNumber: string; pendingItems: number }>()
-    for (const t of pickTasks) {
+    for (const t of displayedPickTasks) {
       if (t.isPicked) continue
       const prev = map.get(t.orderId) || {
         orderId: t.orderId,
@@ -544,7 +1009,7 @@ function OutboundDispatchWorkbench() {
       map.set(t.orderId, prev)
     }
     return Array.from(map.values())
-  }, [pickTasks])
+  }, [displayedPickTasks])
 
   return (
     <div className="space-y-4 font-mono pb-16">
@@ -583,6 +1048,21 @@ function OutboundDispatchWorkbench() {
           <span className="font-semibold">{toast.message}</span>
           <button onClick={() => setToast(null)} className="text-zinc-400 hover:text-white ml-4">
             ×
+          </button>
+        </div>
+      )}
+
+      {focusedOrderId && (
+        <div className="p-2.5 bg-cyan-950/30 border border-cyan-800/70 text-cyan-200 text-2xs flex items-center justify-between gap-2">
+          <span>
+            Focused on Order ID: <strong className="font-mono">{focusedOrderId}</strong>
+          </span>
+          <button
+            type="button"
+            onClick={() => setFocusedOrderId(null)}
+            className="text-3xs underline text-cyan-300 hover:text-white"
+          >
+            Show All Orders
           </button>
         </div>
       )}
@@ -643,6 +1123,143 @@ function OutboundDispatchWorkbench() {
       {/* ========================================================= */}
       {activeTab === 'pick_waves' && (
         <div className="space-y-4">
+          {/* Release Pick Wave Command Bar */}
+          <div className="p-3 bg-chrome-900 border border-chrome-800 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-2xs">
+                <Zap className="w-3.5 h-3.5 text-amber-400" />
+                <span className="font-bold uppercase tracking-wider text-zinc-200">
+                  Release Fulfillment Pick Wave
+                </span>
+                <span className="text-zinc-500">
+                  Serpentine pick-path ordered automatically by shelf sequence
+                </span>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <Button
+                  type="button"
+                  variant="default"
+                  size="sm"
+                  isLoading={isReleasingWave === 'bolt_sla'}
+                  onClick={() => handleReleaseWave('bolt_sla')}
+                  className="h-7 px-2.5 text-2xs bg-amber-400 hover:bg-amber-300 text-zinc-950 font-bold rounded-none"
+                >
+                  Bolt 45m SLA Wave
+                </Button>
+                <Button
+                  type="button"
+                  variant="terminal"
+                  size="sm"
+                  isLoading={isReleasingWave === 'batch'}
+                  onClick={() => handleReleaseWave('batch')}
+                  className="h-7 px-2.5 text-2xs border-cyan-700/70 text-cyan-300"
+                >
+                  Batch Wave
+                </Button>
+                <Button
+                  type="button"
+                  variant="terminal"
+                  size="sm"
+                  isLoading={isReleasingWave === 'cluster'}
+                  onClick={() => handleReleaseWave('cluster')}
+                  className="h-7 px-2.5 text-2xs"
+                >
+                  Cluster Wave
+                </Button>
+                <div className="flex items-center gap-1">
+                  <select
+                    value={selectedZoneFilter}
+                    onChange={(e) => setSelectedZoneFilter(e.target.value)}
+                    className="h-7 bg-chrome-950 border border-chrome-700 px-2 text-2xs text-zinc-200"
+                  >
+                    {availableZones.length === 0 && <option value="">Zone...</option>}
+                    {availableZones.map((zc) => (
+                      <option key={zc} value={zc}>
+                        Zone {zc}
+                      </option>
+                    ))}
+                  </select>
+                  <Button
+                    type="button"
+                    variant="terminal"
+                    size="sm"
+                    isLoading={isReleasingWave === 'zone'}
+                    onClick={() => handleReleaseWave('zone')}
+                    className="h-7 px-2.5 text-2xs"
+                  >
+                    Zone Wave
+                  </Button>
+                </div>
+              </div>
+            </div>
+
+            {/* Active Wave Selector Pills */}
+            <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-chrome-850 text-2xs">
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedWaveId('ALL')
+                  setActiveScanSession(null)
+                }}
+                className={`px-2.5 py-1 border ${
+                  selectedWaveId === 'ALL'
+                    ? 'bg-cyan-950/50 border-cyan-500 text-cyan-300 font-bold'
+                    : 'bg-chrome-950 border-chrome-800 text-zinc-400 hover:text-zinc-200'
+                }`}
+              >
+                All Pending / Ad-Hoc ({pickTasks.length})
+              </button>
+              {pickWaves.map((w) => {
+                const doneCount = (w.tasks || []).filter((t) => t.status === 'picked').length
+                const totalWaveCount = (w.tasks || []).length
+                const isSelected = selectedWaveId === w.id
+                return (
+                  <button
+                    key={w.id}
+                    type="button"
+                    onClick={() => {
+                      setSelectedWaveId(w.id)
+                      setActiveScanSession(null)
+                    }}
+                    className={`px-2.5 py-1 border flex items-center gap-1.5 ${
+                      isSelected
+                        ? 'bg-cyan-950/50 border-cyan-500 text-cyan-200 font-bold'
+                        : 'bg-chrome-950 border-chrome-800 text-zinc-400 hover:text-zinc-200'
+                    }`}
+                  >
+                    <span className="uppercase text-[10px] px-1 bg-chrome-800 text-zinc-300">
+                      {w.wave_type.replace('_', ' ')}
+                    </span>
+                    <span>{w.wave_number}</span>
+                    <span className="tabular-nums text-[10px] text-emerald-400">
+                      {doneCount}/{totalWaveCount}
+                    </span>
+                  </button>
+                )
+              })}
+            </div>
+          </div>
+
+          {activeScanSession && (
+            <div className="p-2.5 bg-emerald-950/35 border border-emerald-700/70 text-emerald-200 text-2xs flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Scan className="w-4 h-4 text-emerald-400 shrink-0" />
+                <span>
+                  Step 1 Bin Verified: <strong>{activeScanSession.binCoordinate}</strong> · Now scan garment SKU/barcode{' '}
+                  <strong className="text-amber-300">{activeScanSession.expectedSku}</strong>
+                  {activeScanSession.expectedBarcode ? ` (${activeScanSession.expectedBarcode})` : ''} to complete pick.
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setActiveScanSession(null)}
+                className="text-3xs underline text-zinc-400 hover:text-white"
+              >
+                Reset Scan Step
+              </button>
+            </div>
+          )}
+
           <div className="grid grid-cols-1 md:grid-cols-12 gap-3 p-3 bg-chrome-900 border border-chrome-800 items-center">
             <div className="md:col-span-3 flex items-center gap-2">
               <span className="text-2xs text-zinc-400 uppercase font-semibold">Carrier Tote:</span>
@@ -658,13 +1275,17 @@ function OutboundDispatchWorkbench() {
               <Scan className="w-4 h-4 text-emerald-400 shrink-0" />
               <input
                 type="text"
-                placeholder="Scan Shelf Barcode, SKU, or Order # to Confirm Pick..."
+                placeholder={
+                  activeScanSession
+                    ? `Step 2: Scan Garment SKU/Barcode (${activeScanSession.expectedSku})...`
+                    : 'Step 1: Scan Shelf Bin Barcode (or Garment SKU) to Verify Pick...'
+                }
                 value={scannedBarcode}
                 onChange={(e) => setScannedBarcode(e.target.value)}
                 className="w-full bg-chrome-950 border border-chrome-700 px-3 py-1 text-xs text-zinc-100 placeholder:text-zinc-600 focus:outline-none focus:border-cyan-400 font-mono"
               />
               <Button type="submit" variant="terminal" size="sm" className="h-7 text-3xs shrink-0">
-                Match Scan
+                {activeScanSession ? 'Verify Garment' : 'Verify Bin'}
               </Button>
             </form>
 
@@ -724,10 +1345,11 @@ function OutboundDispatchWorkbench() {
             <table className="w-full text-left text-xs border-collapse">
               <thead>
                 <tr className="border-b border-chrome-800 bg-chrome-950 text-3xs uppercase tracking-wider text-zinc-400">
-                  <th className="py-2 px-3 font-semibold text-cyan-400">Shelf Bin / Override</th>
+                  <th className="py-2 px-3 font-semibold">Seq</th>
+                  <th className="py-2 px-3 font-semibold text-cyan-400">Shelf Bin / Role</th>
                   <th className="py-2 px-3 font-semibold">Garment Piece</th>
                   <th className="py-2 px-3 font-semibold">Size &amp; SKU</th>
-                  <th className="py-2 px-3 font-semibold">Order Ref</th>
+                  <th className="py-2 px-3 font-semibold">Order Ref / SLA</th>
                   <th className="py-2 px-3 font-semibold text-center">Tote</th>
                   <th className="py-2 px-3 font-semibold">Status</th>
                   <th className="py-2 px-3 font-semibold text-right">Pick Action</th>
@@ -736,43 +1358,74 @@ function OutboundDispatchWorkbench() {
               <tbody className="divide-y divide-chrome-800">
                 {filteredPickTasks.map((task) => {
                   const chosenBin = selectedBinByTask[task.id] ?? task.shelfBarcode
+                  const slaBadge = getBoltSlaBadge(
+                    task.deliveryMode,
+                    task.tryOnWindowStart,
+                    task.orderCreatedAt,
+                    nowMs
+                  )
+                  const isScanTarget = activeScanSession?.taskId === task.id
                   return (
                     <tr
                       key={task.id}
                       className={`hover:bg-chrome-850 transition-colors ${
-                        task.isPicked ? 'bg-chrome-950/60 opacity-75' : ''
+                        isScanTarget
+                          ? 'bg-emerald-950/25 border-l-2 border-emerald-400'
+                          : task.isPicked
+                            ? 'bg-chrome-950/60 opacity-75'
+                            : ''
                       }`}
                     >
+                      <td className="py-2.5 px-3 font-mono text-2xs text-zinc-400 tabular-nums">
+                        <span className="px-1.5 py-0.5 bg-chrome-950 border border-chrome-800">
+                          #{task.pickSequence}
+                        </span>
+                      </td>
+
                       <td className="py-2.5 px-3">
-                        {task.isPicked ? (
-                          <div className="flex items-center gap-1.5">
-                            <MapPin className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                            <span className="font-bold text-emerald-300 text-xs tabular-nums">
-                              {task.shelfCoordinate}
+                        <div className="space-y-1">
+                          {task.isPicked || task.waveTaskId ? (
+                            <div className="flex items-center gap-1.5">
+                              <MapPin className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                              <span className="font-bold text-emerald-300 text-xs tabular-nums">
+                                {task.shelfCoordinate}
+                              </span>
+                            </div>
+                          ) : task.availableBins.length > 0 ? (
+                            <select
+                              value={chosenBin}
+                              onChange={(e) =>
+                                setSelectedBinByTask((prev) => ({
+                                  ...prev,
+                                  [task.id]: e.target.value,
+                                }))
+                              }
+                              className="bg-chrome-950 border border-chrome-700 px-2 py-1 text-2xs text-cyan-300 font-mono focus:outline-none"
+                            >
+                              {task.availableBins.map((b) => (
+                                <option key={b.shelf_id} value={b.barcode}>
+                                  {b.coordinate} ({b.quantity}u)
+                                </option>
+                              ))}
+                            </select>
+                          ) : (
+                            <span className="text-3xs text-rose-400 font-semibold">
+                              No Sellable Bin Stock
                             </span>
+                          )}
+                          <div className="flex items-center gap-1 text-[10px]">
+                            <span className="px-1 py-0.5 bg-chrome-950 border border-chrome-800 text-zinc-400 uppercase">
+                              {(task.binRole || 'pick_face').replace('_', ' ')}
+                            </span>
+                            {(task.aisle || task.rack || task.level) && (
+                              <span className="text-zinc-500">
+                                {[task.aisle && `A:${task.aisle}`, task.rack && `R:${task.rack}`, task.level && `L:${task.level}`]
+                                  .filter(Boolean)
+                                  .join(' ')}
+                              </span>
+                            )}
                           </div>
-                        ) : task.availableBins.length > 0 ? (
-                          <select
-                            value={chosenBin}
-                            onChange={(e) =>
-                              setSelectedBinByTask((prev) => ({
-                                ...prev,
-                                [task.id]: e.target.value,
-                              }))
-                            }
-                            className="bg-chrome-950 border border-chrome-700 px-2 py-1 text-2xs text-cyan-300 font-mono focus:outline-none"
-                          >
-                            {task.availableBins.map((b) => (
-                              <option key={b.shelf_id} value={b.barcode}>
-                                {b.coordinate} ({b.quantity}u)
-                              </option>
-                            ))}
-                          </select>
-                        ) : (
-                          <span className="text-3xs text-rose-400 font-semibold">
-                            No Sellable Bin Stock
-                          </span>
-                        )}
+                        </div>
                       </td>
 
                       <td className="py-2.5 px-3 font-semibold text-zinc-200">
@@ -787,16 +1440,23 @@ function OutboundDispatchWorkbench() {
                       </td>
 
                       <td className="py-2.5 px-3 text-2xs text-zinc-300 font-mono">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setSelectedPackingOrderId(task.orderId)
-                            setActiveTab('packing_station')
-                          }}
-                          className="hover:text-cyan-300 underline underline-offset-2"
-                        >
-                          {task.orderNumber}
-                        </button>
+                        <div className="space-y-1">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSelectedPackingOrderId(task.orderId)
+                              setActiveTab('packing_station')
+                            }}
+                            className="hover:text-cyan-300 underline underline-offset-2 block"
+                          >
+                            {task.orderNumber}
+                          </button>
+                          {slaBadge && (
+                            <span className={`inline-block px-1.5 py-0.5 text-[10px] border font-semibold ${slaBadge.style}`}>
+                              {slaBadge.label}
+                            </span>
+                          )}
+                        </div>
                       </td>
 
                       <td className="py-2.5 px-3 text-center text-2xs">
@@ -852,7 +1512,7 @@ function OutboundDispatchWorkbench() {
 
                 {filteredPickTasks.length === 0 && (
                   <tr>
-                    <td colSpan={7} className="py-12 text-center text-xs text-zinc-500">
+                    <td colSpan={8} className="py-12 text-center text-xs text-zinc-500">
                       No pick tasks match this filter.
                     </td>
                   </tr>
@@ -933,47 +1593,96 @@ function OutboundDispatchWorkbench() {
                   </div>
                 </div>
 
-                {/* Items & Pick Status */}
+                {/* Items, Pick Status & Scan-to-Verify Packing Checklist */}
                 <div className="space-y-2">
-                  <div className="flex items-center justify-between">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="text-3xs uppercase text-zinc-400 font-semibold">
-                      Order Line Items Pick Status
+                      Scan-to-Verify Packing Checklist ({activeOrderPackProgress.verifiedCount}/
+                      {activeOrderPackProgress.totalUnits} units verified)
                     </span>
-                    {(activePackingOrder.order_items || []).some((it: any) => !it.picked_from_shelf_id) && (
-                      <button
-                        type="button"
-                        onClick={() => handleBatchPickOrder(activePackingOrder.id)}
-                        disabled={batchPickingOrderId === activePackingOrder.id}
-                        className="text-3xs px-2.5 py-1 bg-amber-950/40 border border-amber-700/70 text-amber-300 font-semibold hover:bg-amber-900/40"
-                      >
-                        {batchPickingOrderId === activePackingOrder.id
-                          ? 'Picking...'
-                          : 'Batch Pick Unpicked Items'}
-                      </button>
-                    )}
+                    <div className="flex items-center gap-2">
+                      {(activePackingOrder.order_items || []).some((it: any) => !it.picked_from_shelf_id) && (
+                        <button
+                          type="button"
+                          onClick={() => handleBatchPickOrder(activePackingOrder.id)}
+                          disabled={batchPickingOrderId === activePackingOrder.id}
+                          className="text-3xs px-2.5 py-1 bg-amber-950/40 border border-amber-700/70 text-amber-300 font-semibold hover:bg-amber-900/40"
+                        >
+                          {batchPickingOrderId === activePackingOrder.id
+                            ? 'Picking...'
+                            : 'Batch Pick Unpicked Items'}
+                        </button>
+                      )}
+                      {activeOrderPackProgress.allPicked && !activeOrderPackProgress.allVerified && (
+                        <button
+                          type="button"
+                          onClick={() => setPendingPackOverrideOrderId(activePackingOrder.id)}
+                          className="text-3xs px-2 py-1 bg-chrome-850 border border-zinc-700 text-zinc-300 hover:text-white"
+                        >
+                          Supervisor Override
+                        </button>
+                      )}
+                    </div>
                   </div>
 
+                  <form onSubmit={handlePackItemScan} className="flex items-center gap-2">
+                    <Scan className="w-4 h-4 text-cyan-400 shrink-0" />
+                    <input
+                      type="text"
+                      value={packScanInput}
+                      onChange={(e) => setPackScanInput(e.target.value)}
+                      placeholder="Scan item garment barcode or SKU at pack bench to verify..."
+                      className="w-full bg-chrome-950 border border-chrome-750 px-2.5 py-1.5 text-2xs text-zinc-100 placeholder:text-zinc-600 focus:outline-none focus:border-cyan-400"
+                    />
+                    <Button type="submit" variant="terminal" size="sm" className="h-7 px-3 text-3xs shrink-0">
+                      Verify Item
+                    </Button>
+                  </form>
+
                   <div className="border border-chrome-800 bg-chrome-950 p-2 space-y-1 text-2xs">
-                    {(activePackingOrder.order_items || []).map((it: any, idx: number) => (
-                      <div
-                        key={it.id || idx}
-                        className="flex justify-between items-center py-1 border-b border-chrome-850 last:border-0"
-                      >
-                        <div>
-                          <span className="font-semibold text-zinc-200">
-                            {it.product?.title || 'Garment'} (Size {it.size || 'OS'}) × {it.quantity}
-                          </span>
-                          <span className="block text-3xs text-zinc-500">
-                            {it.picked_from_shelf_id ? 'Picked & Verified' : 'Not yet picked from shelf'}
-                          </span>
+                    {(activePackingOrder.order_items || []).map((it: any, idx: number) => {
+                      const reqQty = Number(it.quantity) || 1
+                      const isOverridden = Boolean(supervisorOverrideOrders[activePackingOrder.id])
+                      const currentVerified = isOverridden
+                        ? reqQty
+                        : Math.min(reqQty, (verifiedCountsByOrder[activePackingOrder.id] || {})[it.id] || 0)
+                      const itemVerified = currentVerified >= reqQty
+                      return (
+                        <div
+                          key={it.id || idx}
+                          className="flex justify-between items-center gap-2 py-1.5 border-b border-chrome-850 last:border-0"
+                        >
+                          <div>
+                            <span className="font-semibold text-zinc-200">
+                              {it.product?.title || 'Garment'} (Size {it.size || 'OS'}) × {reqQty}
+                            </span>
+                            <span className="block text-3xs text-zinc-500">
+                              {it.variant?.sku || 'SKU'} ·{' '}
+                              {it.picked_from_shelf_id ? 'Picked from shelf' : 'Not yet picked from shelf'}
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-2 shrink-0">
+                            <button
+                              type="button"
+                              disabled={!it.picked_from_shelf_id || isOverridden}
+                              onClick={() => incrementManualPackVerify(activePackingOrder.id, it)}
+                              className={`px-2 py-0.5 text-3xs border tabular-nums transition-colors disabled:opacity-40 ${
+                                itemVerified
+                                  ? 'bg-emerald-950/60 text-emerald-300 border-emerald-700/70'
+                                  : 'bg-chrome-900 text-zinc-300 border-chrome-700 hover:border-cyan-500'
+                              }`}
+                            >
+                              {currentVerified}/{reqQty} {itemVerified ? 'Verified' : 'Verify +1'}
+                            </button>
+                            {it.picked_from_shelf_id && itemVerified ? (
+                              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                            ) : (
+                              <Clock className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                            )}
+                          </div>
                         </div>
-                        {it.picked_from_shelf_id ? (
-                          <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                        ) : (
-                          <Clock className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-                        )}
-                      </div>
-                    ))}
+                      )
+                    })}
                   </div>
                 </div>
 
@@ -1050,10 +1759,11 @@ function OutboundDispatchWorkbench() {
                     <Button
                       variant="terminal"
                       size="sm"
+                      disabled={!activeOrderPackProgress.canSeal}
                       onClick={handleOpenShippingLabel}
-                      className="h-7 px-3 text-2xs flex items-center gap-1.5 border-cyan-500/60 text-cyan-300"
+                      className="h-7 px-3 text-2xs flex items-center gap-1.5 border-cyan-500/60 text-cyan-300 disabled:opacity-40"
                     >
-                      <Printer className="w-3.5 h-3.5" /> Print 4x6&quot; Label
+                      <Printer className="w-3.5 h-3.5" /> Seal &amp; Print 4x6&quot; Label
                     </Button>
                     <Link
                       href={`/invoice/${activePackingOrder.id}?print=true`}
@@ -1065,13 +1775,22 @@ function OutboundDispatchWorkbench() {
                   </div>
                 </div>
 
+                {!activeOrderPackProgress.canSeal && (
+                  <p className="text-3xs text-amber-300">
+                    {!activeOrderPackProgress.allPicked
+                      ? 'Pick all order items from shelves before sealing and dispatching.'
+                      : 'Scan or verify every item unit on the pack bench to unlock 4x6 label & dispatch.'}
+                  </p>
+                )}
+
                 <div className="pt-1 flex justify-end">
                   <Button
                     variant="default"
                     size="sm"
+                    disabled={!activeOrderPackProgress.canSeal}
                     onClick={handleCompletePacking}
                     isLoading={isPackingSubmitting}
-                    className="bg-cyan-500 hover:bg-cyan-400 text-zinc-950 font-bold rounded-none flex items-center gap-1.5 px-4"
+                    className="bg-cyan-500 hover:bg-cyan-400 text-zinc-950 font-bold rounded-none flex items-center gap-1.5 px-4 disabled:opacity-40"
                   >
                     <ShieldCheck className="w-4 h-4" /> Persist Carrier &amp; Dispatch Order
                   </Button>
@@ -1225,7 +1944,7 @@ function OutboundDispatchWorkbench() {
                                 </button>
                               )}
                               <button
-                                onClick={() => handleProcessStorefrontReturn(row, 'reject')}
+                                onClick={() => setPendingRejectReturn(row)}
                                 disabled={processingReturnId === row.id}
                                 className="px-2 py-1 text-3xs bg-chrome-950 border border-chrome-750 text-zinc-400 hover:text-rose-300"
                               >
@@ -1530,7 +2249,7 @@ function OutboundDispatchWorkbench() {
                           <Button
                             variant="terminal"
                             size="sm"
-                            onClick={() => handleQuarantineAction(row, 'write_off')}
+                            onClick={() => setPendingWriteOffRow(row)}
                             disabled={isBusy}
                             className="h-6 px-2 text-3xs border-rose-700/70 text-rose-300 hover:bg-rose-950/40 inline-flex items-center gap-1"
                           >
@@ -1562,6 +2281,54 @@ function OutboundDispatchWorkbench() {
           data={shippingLabelData}
         />
       )}
+
+      <ConfirmModal
+        isOpen={Boolean(pendingRejectReturn)}
+        title="Reject Storefront Return Request"
+        description={`Reject return/exchange request for order ${pendingRejectReturn?.orderNumber || ''} (${pendingRejectReturn?.productTitle || ''})? The customer return will be closed as rejected without restocking.`}
+        confirmLabel="Reject Return"
+        variant="danger"
+        isLoading={Boolean(pendingRejectReturn && processingReturnId === pendingRejectReturn.id)}
+        onConfirm={async () => {
+          if (!pendingRejectReturn) return
+          const target = pendingRejectReturn
+          setPendingRejectReturn(null)
+          await handleProcessStorefrontReturn(target, 'reject')
+        }}
+        onCancel={() => setPendingRejectReturn(null)}
+      />
+
+      <ConfirmModal
+        isOpen={Boolean(pendingPackOverrideOrderId)}
+        title="Supervisor Scan Verification Override"
+        description="Bypass garment barcode scanning for this order at the pack bench? Shelf pick verification is still enforced by the database before dispatch."
+        confirmLabel="Approve Override"
+        variant="warning"
+        onConfirm={() => {
+          if (!pendingPackOverrideOrderId) return
+          const targetId = pendingPackOverrideOrderId
+          setPendingPackOverrideOrderId(null)
+          setSupervisorOverrideOrders((prev) => ({ ...prev, [targetId]: true }))
+          showToast('info', 'Supervisor override applied for pack verification.')
+        }}
+        onCancel={() => setPendingPackOverrideOrderId(null)}
+      />
+
+      <ConfirmModal
+        isOpen={Boolean(pendingWriteOffRow)}
+        title="Confirm Permanent Shrinkage Write-Off"
+        description={`Write off ${pendingWriteOffRow?.releaseQty || 0} unit(s) of ${pendingWriteOffRow?.sku || ''} from quarantine bin ${pendingWriteOffRow?.quarantineCoordinate || ''} as shrinkage_writeoff? This permanently removes stock from the ledger.`}
+        confirmLabel="Write Off Stock"
+        variant="danger"
+        isLoading={Boolean(pendingWriteOffRow && processingQrnKey === pendingWriteOffRow.id)}
+        onConfirm={async () => {
+          if (!pendingWriteOffRow) return
+          const target = pendingWriteOffRow
+          setPendingWriteOffRow(null)
+          await handleQuarantineAction(target, 'write_off')
+        }}
+        onCancel={() => setPendingWriteOffRow(null)}
+      />
     </div>
   )
 }

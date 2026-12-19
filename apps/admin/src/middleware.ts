@@ -108,6 +108,8 @@ export async function middleware(request: NextRequest) {
         pathname.startsWith('/orders') ||
         pathname.startsWith('/storefront-inventory') ||
         pathname.startsWith('/api/admin/storefront-inventory') ||
+        pathname.startsWith('/api/admin/pos') ||
+        pathname.startsWith('/api/admin/metrics') ||
         pathname.startsWith('/invoice') ||
         pathname.startsWith('/api/orders') ||
         pathname.startsWith('/api/invoice')

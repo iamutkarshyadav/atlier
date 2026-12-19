@@ -1,11 +1,31 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createServiceRoleClient } from '@repo/supabase/server'
 import { normalizeCategoryRow, partitionCategoryTree } from '@repo/supabase/utils'
+import { z } from 'zod'
+import { requireAdminStaff } from '@/lib/adminAuth'
+import { optionalUuidSchema, parseJsonBody, parseSearchParams, uuidSchema } from '@/lib/validation'
 
 export const dynamic = 'force-dynamic'
 
+const categoryMutationSchema = z.object({
+  id: optionalUuidSchema,
+  name: z.string().trim().min(1, 'Category name is required').max(150),
+  slug: z.string().trim().max(150).nullable().optional(),
+  parent_id: optionalUuidSchema,
+  description: z.string().trim().max(2000).nullable().optional(),
+  image_url: z.string().trim().max(2000).nullable().optional(),
+  display_order: z.coerce.number().int().min(0).max(10000).optional(),
+})
+
+const deleteCategoryQuerySchema = z.object({
+  id: uuidSchema,
+})
+
 export async function GET() {
   try {
+    const auth = await requireAdminStaff()
+    if (!auth.ok) return auth.response
+
     const supabase = createServiceRoleClient()
     const [categoriesRes, productsRes] = await Promise.all([
       supabase
@@ -78,19 +98,20 @@ export async function GET() {
 
 export async function POST(req: NextRequest) {
   try {
-    const supabase = createServiceRoleClient()
-    const body = await req.json()
-    const { id, name, slug, parent_id, description, image_url, display_order } = body
+    const auth = await requireAdminStaff()
+    if (!auth.ok) return auth.response
 
-    if (!name || typeof name !== 'string' || !name.trim()) {
-      return NextResponse.json({ success: false, error: 'Category name is required' }, { status: 400 })
-    }
+    const parsed = await parseJsonBody(req, categoryMutationSchema)
+    if (!parsed.ok) return parsed.response
+
+    const supabase = createServiceRoleClient()
+    const { id, name, slug, parent_id, description, image_url, display_order } = parsed.data
 
     const cleanSlug =
-      slug?.trim() ||
+      slug ||
       name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '')
 
-    const targetParentId = parent_id && typeof parent_id === 'string' && parent_id.trim() ? parent_id.trim() : null
+    const targetParentId = parent_id ?? null
     const cleanDesc = (description || '').replace(/<!--parent_id:[a-zA-Z0-9_-]+-->/g, '').trim()
 
     // If a parent_id is specified, embed it into description so remote Supabase
@@ -100,12 +121,12 @@ export async function POST(req: NextRequest) {
       : cleanDesc || null
 
     const payload: any = {
-      name: name.trim(),
+      name,
       slug: cleanSlug,
       parent_id: targetParentId,
       description: effectiveDescription,
-      image_url: image_url && image_url.trim() ? image_url.trim() : null,
-      display_order: typeof display_order === 'number' ? display_order : parseInt(display_order, 10) || 1,
+      image_url: image_url || null,
+      display_order: display_order ?? 1,
       updated_at: new Date().toISOString(),
     }
 
@@ -161,13 +182,14 @@ export async function POST(req: NextRequest) {
 
 export async function DELETE(req: NextRequest) {
   try {
-    const supabase = createServiceRoleClient()
-    const { searchParams } = new URL(req.url)
-    const id = searchParams.get('id')
+    const auth = await requireAdminStaff()
+    if (!auth.ok) return auth.response
 
-    if (!id) {
-      return NextResponse.json({ success: false, error: 'Category ID is required' }, { status: 400 })
-    }
+    const query = parseSearchParams(req.url, deleteCategoryQuerySchema)
+    if (!query.ok) return query.response
+
+    const supabase = createServiceRoleClient()
+    const { id } = query.data
 
     const { error } = await supabase.from('categories').delete().eq('id', id)
     if (error) {

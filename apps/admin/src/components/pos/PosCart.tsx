@@ -16,6 +16,7 @@ import {
 } from 'lucide-react'
 import { type CartItem, type ParkedCart } from './PosTypes'
 import { formatINR } from '@repo/supabase/utils'
+import { ConfirmModal } from '@/components/ui/ConfirmModal'
 
 interface PosCartProps {
   carts: ParkedCart[]
@@ -60,6 +61,7 @@ export function PosCart({
 }: PosCartProps) {
   const [showCustomerDetails, setShowCustomerDetails] = useState(false)
   const activeCart = carts[activeCartIndex] || carts[0]
+  const [confirmClearOpen, setConfirmClearOpen] = useState(false)
 
   return (
     <div className="flex flex-col bg-chrome-900 border border-chrome-800 rounded-lg overflow-hidden select-none">
@@ -112,7 +114,7 @@ export function PosCart({
         {activeCart && activeCart.items.length > 0 && (
           <button
             type="button"
-            onClick={() => onClearCart(activeCartIndex)}
+            onClick={() => setConfirmClearOpen(true)}
             className="text-3xs font-mono text-zinc-500 hover:text-rose-400 flex items-center gap-1 px-1.5 py-0.5 rounded hover:bg-rose-950/40 transition-colors"
             title="Clear Cart Items"
           >
@@ -342,6 +344,19 @@ export function PosCart({
           })
         )}
       </div>
+
+      <ConfirmModal
+        isOpen={confirmClearOpen}
+        title="Clear Active POS Cart"
+        description={`Remove all ${activeCart?.items.length || 0} item(s) and reset patron fields on "${activeCart?.name || 'Register'}"?`}
+        confirmLabel="Clear Cart"
+        variant="danger"
+        onConfirm={() => {
+          onClearCart(activeCartIndex)
+          setConfirmClearOpen(false)
+        }}
+        onCancel={() => setConfirmClearOpen(false)}
+      />
     </div>
   )
 }

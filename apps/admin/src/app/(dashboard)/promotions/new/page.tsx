@@ -86,15 +86,15 @@ export default function NewPromotionPage() {
   interface CustomRule {
     id: string
     match_operator: 'include' | 'exclude'
-    rule_target_type: 'entire_order' | 'category' | 'subcategory' | 'collection' | 'try_on_eligible' | 'specific_sku'
+    target_type: 'entire_order' | 'category' | 'subcategory' | 'collection' | 'try_on_eligible' | 'specific_sku'
     target_values: string[]
   }
 
   const [rulesList, setRulesList] = useState<CustomRule[]>([
-    { id: 'rule_1', match_operator: 'include', rule_target_type: 'entire_order', target_values: [] },
+    { id: 'rule_1', match_operator: 'include', target_type: 'entire_order', target_values: [] },
   ])
   const [newRuleOperator, setNewRuleOperator] = useState<'include' | 'exclude'>('include')
-  const [newRuleTargetType, setNewRuleTargetType] = useState<CustomRule['rule_target_type']>('category')
+  const [newRuleTargetType, setNewRuleTargetType] = useState<CustomRule['target_type']>('category')
   const [newRuleValue, setNewRuleValue] = useState<string>('')
 
   // Targeting Rules State (legacy helpers)
@@ -123,7 +123,7 @@ export default function NewPromotionPage() {
       {
         id: `rule_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
         match_operator: newRuleOperator,
-        rule_target_type: newRuleTargetType,
+        target_type: newRuleTargetType,
         target_values: vals,
       },
     ])
@@ -141,6 +141,7 @@ export default function NewPromotionPage() {
   // Simulation State
   const [isSimulating, setIsSimulating] = useState(false)
   const [simulation, setSimulation] = useState<SimulationResult | null>(null)
+  const [simError, setSimError] = useState<string | null>(null)
 
   useEffect(() => {
     // Load categories and collections for targeting dropdowns
@@ -205,6 +206,7 @@ export default function NewPromotionPage() {
   // Live Margin Simulation Trigger
   const runMarginSimulation = async () => {
     setIsSimulating(true)
+    setSimError(null)
     try {
       const res = await fetch('/api/admin/promotions/simulate', {
         method: 'POST',
@@ -216,14 +218,21 @@ export default function NewPromotionPage() {
           enforce_margin_floor: enforceMarginFloor,
           category_id: targetType === 'category' ? targetId : null,
           min_order_subtotal: minOrderSubtotal ? Number(minOrderSubtotal) : 0,
+          rules: rulesList.map((r) => ({
+            target_type: r.target_type,
+            match_operator: r.match_operator,
+            target_values: r.target_values,
+          })),
         }),
       })
       const data = await res.json()
       if (res.ok) {
         setSimulation(data)
+      } else {
+        setSimError(data?.error || 'Simulation failed')
       }
-    } catch (err) {
-      console.error('Failed simulation', err)
+    } catch (err: any) {
+      setSimError(err?.message || 'Simulation request failed')
     } finally {
       setIsSimulating(false)
     }
@@ -234,7 +243,7 @@ export default function NewPromotionPage() {
       runMarginSimulation()
     }, 600)
     return () => clearTimeout(timer)
-  }, [discountType, discountValue, maxDiscountAmount, enforceMarginFloor, targetType, targetId])
+  }, [discountType, discountValue, maxDiscountAmount, enforceMarginFloor, targetType, targetId, minOrderSubtotal, rulesList])
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -252,13 +261,15 @@ export default function NewPromotionPage() {
     setIsSubmitting(true)
 
     try {
-      const rules = rulesList.map((r, index) => ({
-        target_type: r.rule_target_type,
-        rule_target_type: r.rule_target_type,
+      const rules = rulesList.map((r) => ({
+        target_type: r.target_type,
         target_id: r.target_values[0] || null,
         target_values: r.target_values,
         match_operator: r.match_operator,
-        rule_group_id: `group_${index + 1}`,
+        rule_group_id:
+          typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+            ? crypto.randomUUID()
+            : null,
       }))
 
       const coupons = []
@@ -274,7 +285,7 @@ export default function NewPromotionPage() {
 
       // Infer routes from rules for nudge
       const inferredRoutes: string[] = ['*']
-      const catRule = rulesList.find((r) => r.rule_target_type === 'category' && r.match_operator === 'include')
+      const catRule = rulesList.find((r) => r.target_type === 'category' && r.match_operator === 'include')
       if (catRule && catRule.target_values[0]) {
         const foundCat = categories.find((c) => c.id === catRule.target_values[0])
         if (foundCat?.slug) {
@@ -754,17 +765,17 @@ export default function NewPromotionPage() {
             <div className="space-y-2">
               {rulesList.map((rule) => {
                 let targetLabel = 'All Garments'
-                if (rule.rule_target_type === 'category' && rule.target_values[0]) {
+                if (rule.target_type === 'category' && rule.target_values[0]) {
                   const c = categories.find((cat) => cat.id === rule.target_values[0])
                   targetLabel = c ? `Category: ${c.name}` : `Category: ${rule.target_values[0]}`
-                } else if (rule.rule_target_type === 'collection' && rule.target_values[0]) {
+                } else if (rule.target_type === 'collection' && rule.target_values[0]) {
                   const col = collections.find((coll) => coll.id === rule.target_values[0])
-                  targetLabel = col ? `Collection: ${col.title}` : `Collection: ${rule.target_values[0]}`
-                } else if (rule.rule_target_type === 'subcategory') {
+                  targetLabel = col ? `Collection: ${col.name}` : `Collection: ${rule.target_values[0]}`
+                } else if (rule.target_type === 'subcategory') {
                   targetLabel = `Subcategory: ${rule.target_values.join(', ')}`
-                } else if (rule.rule_target_type === 'try_on_eligible') {
+                } else if (rule.target_type === 'try_on_eligible') {
                   targetLabel = '⚡ Bolt 45-Min Try-On Eligible Garments Only'
-                } else if (rule.rule_target_type === 'specific_sku') {
+                } else if (rule.target_type === 'specific_sku') {
                   targetLabel = `SKUs: ${rule.target_values.join(', ')}`
                 }
 
@@ -871,7 +882,7 @@ export default function NewPromotionPage() {
                       <option value="">-- Choose Collection --</option>
                       {collections.map((col) => (
                         <option key={col.id} value={col.id}>
-                          {col.title}
+                          {col.name}
                         </option>
                       ))}
                     </select>
@@ -1189,6 +1200,12 @@ export default function NewPromotionPage() {
                 Simulate
               </Button>
             </div>
+
+            {simError && (
+              <div className="p-3 rounded border border-rose-500/30 bg-rose-500/10 text-rose-400 text-xs font-mono">
+                {simError}
+              </div>
+            )}
 
             {isSimulating && !simulation ? (
               <div className="p-8 text-center text-xs font-mono text-muted-foreground animate-pulse">

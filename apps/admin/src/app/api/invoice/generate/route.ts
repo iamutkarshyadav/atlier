@@ -1,24 +1,44 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { createServerSupabaseClient } from '@repo/supabase/server'
+import { createServiceRoleClient } from '@repo/supabase/server'
 import { getOrderById } from '@repo/supabase/utils'
+import { z } from 'zod'
 import { generateInvoicePdfBuffer } from '../../../../lib/invoicePdf'
+import { requireAdminStaff } from '@/lib/adminAuth'
+import { parseJsonBody, parseSearchParams } from '@/lib/validation'
 
 export const dynamic = 'force-dynamic'
 
+const invoiceQuerySchema = z
+  .object({
+    orderId: z.string().trim().min(1).max(128).optional(),
+    id: z.string().trim().min(1).max(128).optional(),
+    download: z.enum(['true', 'false']).optional(),
+  })
+  .refine((d) => Boolean(d.orderId || d.id), {
+    message: 'Missing required parameter: orderId or id',
+  })
+
+const invoicePostSchema = z
+  .object({
+    orderId: z.string().trim().min(1).max(128).optional(),
+    id: z.string().trim().min(1).max(128).optional(),
+  })
+  .refine((d) => Boolean(d.orderId || d.id), {
+    message: 'Missing required field: orderId in request body',
+  })
+
 export async function GET(req: NextRequest) {
   try {
-    const { searchParams } = new URL(req.url)
-    const orderId = searchParams.get('orderId') || searchParams.get('id')
-    const download = searchParams.get('download') === 'true'
+    const auth = await requireAdminStaff()
+    if (!auth.ok) return auth.response
 
-    if (!orderId) {
-      return NextResponse.json(
-        { error: 'Missing required parameter: orderId or id' },
-        { status: 400 }
-      )
-    }
+    const query = parseSearchParams(req.url, invoiceQuerySchema)
+    if (!query.ok) return query.response
 
-    const supabase = await createServerSupabaseClient()
+    const orderId = (query.data.orderId || query.data.id)!
+    const download = query.data.download === 'true'
+
+    const supabase = createServiceRoleClient()
     const order = await getOrderById(supabase, orderId)
 
     if (!order) {
@@ -80,17 +100,15 @@ export async function GET(req: NextRequest) {
 
 export async function POST(req: NextRequest) {
   try {
-    const body = await req.json().catch(() => ({}))
-    const orderId = body.orderId || body.id
+    const auth = await requireAdminStaff()
+    if (!auth.ok) return auth.response
 
-    if (!orderId) {
-      return NextResponse.json(
-        { error: 'Missing required field: orderId in request body' },
-        { status: 400 }
-      )
-    }
+    const parsed = await parseJsonBody(req, invoicePostSchema)
+    if (!parsed.ok) return parsed.response
 
-    const supabase = await createServerSupabaseClient()
+    const orderId = (parsed.data.orderId || parsed.data.id)!
+
+    const supabase = createServiceRoleClient()
     const order = await getOrderById(supabase, orderId)
 
     if (!order) {

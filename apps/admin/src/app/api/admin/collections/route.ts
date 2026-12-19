@@ -1,8 +1,59 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createServiceRoleClient } from '@repo/supabase/server'
-import { DEFAULT_COLLECTIONS } from '@repo/supabase/utils'
+import type { CollectionUpdate } from '@repo/supabase/types'
+import { z } from 'zod'
+import { requireAdminStaff } from '@/lib/adminAuth'
+import { parseJsonBody, parseSearchParams, uuidSchema } from '@/lib/validation'
 
 export const dynamic = 'force-dynamic'
+
+const collectionGroupTypeSchema = z.enum(['occasion', 'collection', 'season', 'capsule'])
+
+const collectionMutationSchema = z.object({
+  id: z.string().trim().min(1).max(128).nullable().optional(),
+  name: z.string().trim().min(1, 'Collection/Occasion name is required').max(150),
+  slug: z.string().trim().max(150).nullable().optional(),
+  group_type: collectionGroupTypeSchema.optional(),
+  description: z.string().trim().max(2000).nullable().optional(),
+  image_url: z.string().trim().max(2000).nullable().optional(),
+  display_order: z.coerce.number().int().min(0).max(10000).optional(),
+  is_active: z.boolean().optional(),
+  show_in_navbar: z.boolean().optional(),
+  show_on_home: z.boolean().optional(),
+  category_ids: z.array(uuidSchema).optional(),
+  product_ids: z.array(uuidSchema).optional(),
+})
+
+const collectionPatchSchema = z
+  .object({
+    id: z.string().trim().min(1, 'Collection ID is required').max(128),
+    name: z.string().trim().min(1).max(150).optional(),
+    slug: z.string().trim().min(1).max(150).optional(),
+    group_type: collectionGroupTypeSchema.optional(),
+    description: z.string().trim().max(2000).nullable().optional(),
+    image_url: z.string().trim().max(2000).nullable().optional(),
+    display_order: z.coerce.number().int().min(0).max(10000).optional(),
+    is_active: z.boolean().optional(),
+    show_in_navbar: z.boolean().optional(),
+    show_on_home: z.boolean().optional(),
+  })
+  .refine(
+    (d) =>
+      d.name !== undefined ||
+      d.slug !== undefined ||
+      d.group_type !== undefined ||
+      d.description !== undefined ||
+      d.image_url !== undefined ||
+      d.display_order !== undefined ||
+      d.is_active !== undefined ||
+      d.show_in_navbar !== undefined ||
+      d.show_on_home !== undefined,
+    { message: 'At least one field to update must be supplied' }
+  )
+
+const deleteCollectionQuerySchema = z.object({
+  id: z.string().trim().min(1, 'Collection ID is required').max(128),
+})
 
 async function loadCollectionsFromConfig(supabase: any) {
   try {
@@ -11,11 +62,11 @@ async function loadCollectionsFromConfig(supabase: any) {
       .select('value')
       .eq('key', 'collections')
       .maybeSingle()
-    if (data?.value && Array.isArray(data.value) && data.value.length > 0) {
+    if (data?.value && Array.isArray(data.value)) {
       return data.value
     }
   } catch {}
-  return DEFAULT_COLLECTIONS
+  return []
 }
 
 async function saveCollectionsToConfig(supabase: any, collections: any[]) {
@@ -34,19 +85,24 @@ async function saveCollectionsToConfig(supabase: any, collections: any[]) {
 
 export async function GET() {
   try {
+    const auth = await requireAdminStaff()
+    if (!auth.ok) return auth.response
+
     const supabase = createServiceRoleClient()
 
-    // 1. Fetch collections with relations or fallback from storefront_config
+    // 1. Fetch collections with relations (return [] when database is empty)
     let collections: any[] = []
     const { data: rawCols, error: collError } = await supabase
       .from('collections')
       .select('*, collection_categories(category_id), collection_products(product_id)')
       .order('display_order', { ascending: true })
 
-    if (!collError && rawCols && rawCols.length > 0) {
-      collections = rawCols
-    } else {
+    if (!collError) {
+      collections = rawCols || []
+    } else if (collError.code === 'PGRST205' || collError.message?.includes('schema cache')) {
       collections = await loadCollectionsFromConfig(supabase)
+    } else {
+      return NextResponse.json({ success: false, error: collError.message }, { status: 500 })
     }
 
     // 2. Fetch categories and products to compute live resolved product counts
@@ -128,8 +184,13 @@ export async function GET() {
 
 export async function POST(req: NextRequest) {
   try {
+    const auth = await requireAdminStaff()
+    if (!auth.ok) return auth.response
+
+    const parsed = await parseJsonBody(req, collectionMutationSchema)
+    if (!parsed.ok) return parsed.response
+
     const supabase = createServiceRoleClient()
-    const body = await req.json()
     const {
       id,
       name,
@@ -143,26 +204,19 @@ export async function POST(req: NextRequest) {
       show_on_home,
       category_ids,
       product_ids,
-    } = body
-
-    if (!name || typeof name !== 'string' || !name.trim()) {
-      return NextResponse.json(
-        { success: false, error: 'Collection/Occasion name is required' },
-        { status: 400 }
-      )
-    }
+    } = parsed.data
 
     const cleanSlug =
-      slug?.trim() ||
+      slug ||
       name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '')
 
     const payload: any = {
-      name: name.trim(),
+      name,
       slug: cleanSlug,
       group_type: group_type || 'occasion',
-      description: description?.trim() || null,
-      image_url: image_url?.trim() || null,
-      display_order: typeof display_order === 'number' ? display_order : parseInt(display_order, 10) || 1,
+      description: description || null,
+      image_url: image_url || null,
+      display_order: display_order ?? 1,
       is_active: is_active ?? true,
       show_in_navbar: show_in_navbar ?? true,
       show_on_home: show_on_home ?? true,
@@ -202,12 +256,13 @@ export async function POST(req: NextRequest) {
       }
 
       if (!tableSaveFailed && savedId) {
+        const collectionId: string = savedId
         // Synchronize category mappings (Many-to-Many)
         if (Array.isArray(category_ids)) {
-          await supabase.from('collection_categories').delete().eq('collection_id', savedId)
+          await supabase.from('collection_categories').delete().eq('collection_id', collectionId)
           if (category_ids.length > 0) {
             const catRows = category_ids.map((catId: string) => ({
-              collection_id: savedId,
+              collection_id: collectionId,
               category_id: catId,
             }))
             await supabase.from('collection_categories').insert(catRows)
@@ -216,10 +271,10 @@ export async function POST(req: NextRequest) {
 
         // Synchronize pinned product mappings
         if (Array.isArray(product_ids)) {
-          await supabase.from('collection_products').delete().eq('collection_id', savedId)
+          await supabase.from('collection_products').delete().eq('collection_id', collectionId)
           if (product_ids.length > 0) {
             const prodRows = product_ids.map((prodId: string, idx: number) => ({
-              collection_id: savedId,
+              collection_id: collectionId,
               product_id: prodId,
               display_order: idx + 1,
             }))
@@ -265,15 +320,75 @@ export async function POST(req: NextRequest) {
   }
 }
 
+export async function PATCH(req: NextRequest) {
+  try {
+    const auth = await requireAdminStaff()
+    if (!auth.ok) return auth.response
+
+    const parsed = await parseJsonBody(req, collectionPatchSchema)
+    if (!parsed.ok) return parsed.response
+
+    const supabase = createServiceRoleClient()
+    const { id, ...fields } = parsed.data
+
+    const partialUpdate: CollectionUpdate = {
+      updated_at: new Date().toISOString(),
+    }
+    if (fields.name !== undefined) partialUpdate.name = fields.name
+    if (fields.slug !== undefined) partialUpdate.slug = fields.slug
+    if (fields.group_type !== undefined) partialUpdate.group_type = fields.group_type
+    if (fields.description !== undefined) partialUpdate.description = fields.description
+    if (fields.image_url !== undefined) partialUpdate.image_url = fields.image_url
+    if (fields.display_order !== undefined) partialUpdate.display_order = fields.display_order
+    if (fields.is_active !== undefined) partialUpdate.is_active = fields.is_active
+    if (fields.show_in_navbar !== undefined) partialUpdate.show_in_navbar = fields.show_in_navbar
+    if (fields.show_on_home !== undefined) partialUpdate.show_on_home = fields.show_on_home
+
+    const { data, error } = await supabase
+      .from('collections')
+      .update(partialUpdate)
+      .eq('id', id)
+      .select()
+      .maybeSingle()
+
+    if (!error && data) {
+      return NextResponse.json({ success: true, collection: data })
+    }
+
+    if (error && (error.code === 'PGRST205' || error.message?.includes('schema cache'))) {
+      const currentCols = await loadCollectionsFromConfig(supabase)
+      const idx = currentCols.findIndex((c: any) => c.id === id)
+      if (idx === -1) {
+        return NextResponse.json({ success: false, error: 'Collection not found' }, { status: 404 })
+      }
+      currentCols[idx] = { ...currentCols[idx], ...partialUpdate }
+      await saveCollectionsToConfig(supabase, currentCols)
+      return NextResponse.json({ success: true, collection: currentCols[idx] })
+    }
+
+    if (error) {
+      return NextResponse.json({ success: false, error: error.message }, { status: 400 })
+    }
+
+    return NextResponse.json({ success: false, error: 'Collection not found' }, { status: 404 })
+  } catch (err: any) {
+    return NextResponse.json(
+      { success: false, error: err?.message || 'Failed to update collection' },
+      { status: 500 }
+    )
+  }
+}
+
 export async function DELETE(req: NextRequest) {
   try {
-    const supabase = createServiceRoleClient()
-    const { searchParams } = new URL(req.url)
-    const id = searchParams.get('id')
+    const auth = await requireAdminStaff()
+    if (!auth.ok) return auth.response
 
-    if (!id) {
-      return NextResponse.json({ success: false, error: 'Collection ID is required' }, { status: 400 })
-    }
+    const query = parseSearchParams(req.url, deleteCollectionQuerySchema)
+    if (!query.ok) return query.response
+
+    const supabase = createServiceRoleClient()
+    const { id } = query.data
 
     const { error } = await supabase.from('collections').delete().eq('id', id)
     if (error) {

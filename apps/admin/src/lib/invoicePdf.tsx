@@ -270,20 +270,54 @@ export function LuxuryInvoiceDocument({ order }: { order: OrderWithItems }) {
       })
     : new Date().toLocaleDateString('en-US')
 
-  const recipientName = order.user?.name || (order.shipping_address ? order.shipping_address.split(',')[0] : 'Valued Customer')
-  const recipientAddress = order.shipping_address || 'No. 42, 12th Main Road, Indiranagar, Bengaluru, Karnataka 560038'
+  const billingJson =
+    order.billing_address_json && typeof order.billing_address_json === 'object' && !Array.isArray(order.billing_address_json)
+      ? (order.billing_address_json as Record<string, any>)
+      : null
+  const loc = order.fulfillment_location || order.source_location
+  const entityName = 'ATELIER LUXURY RETAIL'
+  const entityAddress = loc
+    ? `${loc.address_line1}${loc.address_line2 ? `, ${loc.address_line2}` : ''}, ${loc.city}, ${loc.state} ${loc.pincode}`
+    : 'No. 42, 12th Main Road, Indiranagar, Bengaluru, Karnataka 560038'
+  const entityGstin = loc?.gstin || '29AAAAA0000A1Z5'
+  const entityPhone = loc?.phone || billingJson?.store_phone || ''
+  const entitySubtitle = loc
+    ? `${loc.name} • ${loc.city}, ${loc.state} • GSTIN: ${entityGstin}`
+    : `Haute Couture & Curated Wearable Works • Bengaluru Atelier • GSTIN: ${entityGstin}`
+
+  const recipientName =
+    order.user?.name ||
+    billingJson?.name ||
+    (order.shipping_address ? order.shipping_address.split(',')[0] : 'Valued Customer')
+  const recipientAddress =
+    order.shipping_address ||
+    (order.user?.street_address
+      ? `${order.user.street_address}, ${order.user.city || ''} ${order.user.postal_code || ''}`.trim()
+      : entityAddress)
+  const recipientPhone = order.user?.phone || billingJson?.phone || null
   const isTryOn = order.delivery_mode === 'try_on'
 
+  const realizedSubtotal = items.reduce((sum, item) => {
+    const isBillable = !isTryOn || item.is_kept !== false
+    if (!isBillable) return sum
+    const unitAmt = Number(item.final_unit_price ?? item.unit_price ?? 0)
+    return sum + unitAmt * (item.quantity || 1)
+  }, 0)
+
+  const displayGross = Number(order.original_total || realizedSubtotal || order.total || 0)
+  const displayTax = Number(order.tax_amount || 0)
+  const displayShipping = Number(order.shipping_fee || 0)
+  const displayTotal = Number(order.total || realizedSubtotal || 0)
+
   return (
-    <Document title={`Invoice-${invoiceNum}`} author="Atelier Luxury Retail">
+    <Document title={`Invoice-${invoiceNum}`} author={entityName}>
       <Page size="A4" style={styles.page}>
         {/* Brand Header */}
         <View style={styles.header}>
           <View>
-            <Text style={styles.brandTitle}>ATELIER LUXURY RETAIL</Text>
-            <Text style={styles.brandSubtitle}>
-              Haute Couture & Curated Wearable Works • Bengaluru Atelier
-            </Text>
+            <Text style={styles.brandTitle}>{entityName}</Text>
+            <Text style={styles.brandSubtitle}>{entitySubtitle}</Text>
+            <Text style={[styles.brandSubtitle, { marginTop: 2 }]}>{entityAddress}</Text>
           </View>
           <View style={styles.invoiceMeta}>
             <Text style={styles.invoiceTitle}>TAX INVOICE</Text>
@@ -308,8 +342,8 @@ export function LuxuryInvoiceDocument({ order }: { order: OrderWithItems }) {
             <Text style={styles.sectionTitle}>Billed & Delivered To</Text>
             <Text style={styles.addressName}>{recipientName}</Text>
             <Text style={styles.addressLine}>{recipientAddress}</Text>
-            {order.user?.phone && (
-              <Text style={styles.addressLine}>Tel: {order.user.phone}</Text>
+            {recipientPhone && (
+              <Text style={styles.addressLine}>Tel: {recipientPhone}</Text>
             )}
           </View>
 
@@ -333,17 +367,17 @@ export function LuxuryInvoiceDocument({ order }: { order: OrderWithItems }) {
             <Text style={[styles.tableHeaderCell, styles.colDescription]}>Garment Piece & Silhouette</Text>
             <Text style={[styles.tableHeaderCell, styles.colSize]}>Size / Qty</Text>
             <Text style={[styles.tableHeaderCell, styles.colPrice]}>Unit Price</Text>
-            <Text style={[styles.tableHeaderCell, styles.colOutcome]}>Try-On Disposition</Text>
+            <Text style={[styles.tableHeaderCell, styles.colOutcome]}>Disposition</Text>
             <Text style={[styles.tableHeaderCell, styles.colTotal]}>Realized</Text>
           </View>
 
           {items.map((item) => {
-            const isKept = item.is_kept === true
             const isReturned = item.is_kept === false
-            const isPending = item.is_kept === null
-            const lineSubtotal = isKept
-              ? Number(item.unit_price) * (item.quantity || 1)
-              : 0
+            const isBillable = !isTryOn || item.is_kept !== false
+            const isKept = item.is_kept === true || (!isTryOn && !isReturned)
+            const isPendingTryOn = isTryOn && item.is_kept === null
+            const unitPrice = Number(item.final_unit_price ?? item.unit_price ?? 0)
+            const lineSubtotal = isBillable ? unitPrice * (item.quantity || 1) : 0
 
             return (
               <View key={item.id} style={styles.tableRow}>
@@ -359,20 +393,24 @@ export function LuxuryInvoiceDocument({ order }: { order: OrderWithItems }) {
                 </View>
 
                 <View style={styles.colPrice}>
-                  <Text>₹{Number(item.unit_price).toLocaleString('en-IN', { minimumFractionDigits: 2 })}</Text>
+                  <Text>₹{unitPrice.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</Text>
                 </View>
 
                 <View style={styles.colOutcome}>
-                  {isKept && <Text style={styles.statusKept}>KEPT BY CUSTOMER</Text>}
-                  {isReturned && (
+                  {isReturned ? (
                     <View>
                       <Text style={styles.statusReturned}>RETURNED</Text>
                       {item.rejection_reason && (
                         <Text style={styles.itemSub}>{item.rejection_reason}</Text>
                       )}
                     </View>
+                  ) : isPendingTryOn ? (
+                    <Text style={styles.statusPending}>PENDING FITTING</Text>
+                  ) : (
+                    <Text style={styles.statusKept}>
+                      {isTryOn ? 'KEPT BY CUSTOMER' : 'CONFIRMED'}
+                    </Text>
                   )}
-                  {isPending && <Text style={styles.statusPending}>PENDING FITTING</Text>}
                 </View>
 
                 <View style={styles.colTotal}>
@@ -391,38 +429,38 @@ export function LuxuryInvoiceDocument({ order }: { order: OrderWithItems }) {
             <View style={styles.totalsRow}>
               <Text style={styles.totalsLabel}>Gross Order Value:</Text>
               <Text style={styles.totalsValue}>
-                ₹{Number(order.original_total || order.total).toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+                ₹{displayGross.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
               </Text>
             </View>
 
-            {order.original_total && order.original_total > order.total && (
+            {order.original_total && order.original_total > displayTotal && (
               <View style={styles.totalsRow}>
-                <Text style={styles.totalsLabel}>Returned Items Credit:</Text>
+                <Text style={styles.totalsLabel}>Returned / Discount Credit:</Text>
                 <Text style={[styles.totalsValue, { color: '#DC2626' }]}>
-                  -₹{(Number(order.original_total) - Number(order.total)).toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+                  -₹{(Number(order.original_total) - displayTotal).toLocaleString('en-IN', { minimumFractionDigits: 2 })}
                 </Text>
               </View>
             )}
 
             <View style={styles.totalsRow}>
-              <Text style={styles.totalsLabel}>GST (CGST 6% + SGST 6%):</Text>
+              <Text style={styles.totalsLabel}>GST (CGST + SGST / IGST):</Text>
               <Text style={styles.totalsValue}>
-                ₹{Number(order.tax_amount || 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+                ₹{displayTax.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
               </Text>
             </View>
 
             <View style={styles.totalsRow}>
               <Text style={styles.totalsLabel}>White-Glove Courier Logistics:</Text>
               <Text style={[styles.totalsValue, { color: '#059669' }]}>
-                {Number(order.shipping_fee) > 0
-                  ? `₹${Number(order.shipping_fee).toLocaleString('en-IN', { minimumFractionDigits: 2 })}`
+                {displayShipping > 0
+                  ? `₹${displayShipping.toLocaleString('en-IN', { minimumFractionDigits: 2 })}`
                   : 'Complimentary'}
               </Text>
             </View>
 
             <View style={styles.grandTotalRow}>
               <Text style={styles.grandTotalLabel}>Net Realized Total:</Text>
-              <Text style={styles.grandTotalValue}>₹{Number(order.total).toLocaleString('en-IN', { minimumFractionDigits: 2 })}</Text>
+              <Text style={styles.grandTotalValue}>₹{displayTotal.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</Text>
             </View>
           </View>
         </View>
@@ -436,7 +474,8 @@ export function LuxuryInvoiceDocument({ order }: { order: OrderWithItems }) {
         {/* Footer */}
         <View style={styles.footer}>
           <Text>
-            Atelier Luxury Retail Pvt Ltd • Indiranagar, Bengaluru, Karnataka 560038 • GSTIN: 29AAAAA0000A1Z5
+            Atelier Luxury Retail Pvt Ltd • {entityAddress} • GSTIN: {entityGstin}
+            {entityPhone ? ` • ${entityPhone}` : ''}
           </Text>
           <Text>Official Commercial Tax Invoice • Stored on Atelier Cloud</Text>
         </View>

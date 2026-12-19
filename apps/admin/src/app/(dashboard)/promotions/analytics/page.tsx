@@ -34,35 +34,41 @@ interface AnalyticsData {
 export default function PromotionsAnalyticsPage() {
   const [data, setData] = useState<AnalyticsData | null>(null)
   const [isLoading, setIsLoading] = useState(true)
+  const [loadError, setLoadError] = useState<string | null>(null)
 
   const loadAnalytics = async () => {
     setIsLoading(true)
+    setLoadError(null)
     try {
-      const res = await fetch('/api/admin/promotions')
-      const json = await res.json()
+      const res = await fetch('/api/admin/promotions', { cache: 'no-store' })
+      const json = await res.json().catch(() => ({}))
+      if (!res.ok) {
+        throw new Error(json?.error || 'Failed to load promotion analytics')
+      }
       const promos = json.promotions || []
 
       let totalRedemptions = 0
       let totalDiscountAmount = 0
       let marginProtectedCount = 0
+      let marginClampedTotal = 0
 
       const campaignBreakdown = promos.map((p: any) => {
-        const count = p.total_redemptions_count || 0
+        const count = Number(p.total_redemptions_count) || 0
+        const actualDiscount = Number(p.total_discount_applied) || 0
         totalRedemptions += count
-        // Estimated discount volume based on discount value and redemptions
-        const approxDiscount = count * (p.discount_type === 'fixed_amount' ? p.discount_value : 2500)
-        totalDiscountAmount += approxDiscount
+        totalDiscountAmount += actualDiscount
         if (p.enforce_margin_floor) {
           marginProtectedCount++
         }
+        marginClampedTotal += Number(p.margin_clamped_count) || 0
 
         return {
           id: p.id,
           name: p.name,
           type: p.promotion_type,
           redemptions: count,
-          totalDiscount: approxDiscount,
-          marginProtected: p.enforce_margin_floor,
+          totalDiscount: actualDiscount,
+          marginProtected: Boolean(p.enforce_margin_floor),
         }
       })
 
@@ -70,12 +76,13 @@ export default function PromotionsAnalyticsPage() {
         totalRedemptions,
         totalDiscountAmount,
         marginProtectedCount,
-        marginSavedAmount: totalRedemptions * 420, // Estimated margin headroom protected
-        averageDiscountValue: totalRedemptions > 0 ? Math.round(totalDiscountAmount / totalRedemptions) : 0,
+        marginSavedAmount: marginClampedTotal,
+        averageDiscountValue:
+          totalRedemptions > 0 ? Math.round(totalDiscountAmount / totalRedemptions) : 0,
         campaigns: campaignBreakdown,
       })
-    } catch (err) {
-      console.error('Failed to load analytics', err)
+    } catch (err: any) {
+      setLoadError(err?.message || 'Failed to load analytics')
     } finally {
       setIsLoading(false)
     }
@@ -114,6 +121,12 @@ export default function PromotionsAnalyticsPage() {
           Refresh
         </Button>
       </div>
+
+      {loadError && (
+        <div className="p-3 rounded-lg border border-rose-500/30 bg-rose-500/10 text-rose-400 text-xs font-mono">
+          {loadError}
+        </div>
+      )}
 
       {/* KPI Overview */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">

@@ -4,77 +4,18 @@ import React, { createContext, useContext, useState, useEffect, useCallback } fr
 import { createBrowserClient } from '@repo/supabase/browser'
 import { getLocations, type StoreLocation, type PosSession } from '@repo/supabase/utils'
 
-export const FALLBACK_LOCATIONS: StoreLocation[] = [
-  {
-    id: 'd1000000-0000-0000-0000-000000000001',
-    code: 'BLR-WH01',
-    name: 'Atelier Central Mother Hub (Bengaluru)',
-    type: 'warehouse',
-    gstin: '29AAAAA0000A1Z5',
-    state_code: '29',
-    address_line1: 'Phase 1, Electronic City Industrial Area',
-    address_line2: null,
-    city: 'Bengaluru',
-    state: 'Karnataka',
-    pincode: '560100',
-    phone: '+91 80 4000 1100',
-    email: 'hub.blr@atelier.com',
-    is_active: true,
-    online_fulfillment_priority: 10,
-    online_safety_buffer: 0,
-    created_at: new Date().toISOString(),
-    updated_at: new Date().toISOString(),
-  },
-  {
-    id: 'd1000000-0000-0000-0000-000000000002',
-    code: 'BLR-ST01',
-    name: 'Indiranagar Flagship Boutique (Bengaluru)',
-    type: 'boutique',
-    gstin: '29AAAAA0000A1Z5',
-    state_code: '29',
-    address_line1: '100 Feet Road, HAL 2nd Stage, Indiranagar',
-    address_line2: null,
-    city: 'Bengaluru',
-    state: 'Karnataka',
-    pincode: '560038',
-    phone: '+91 80 4000 2200',
-    email: 'indiranagar@atelier.com',
-    is_active: true,
-    online_fulfillment_priority: 20,
-    online_safety_buffer: 1,
-    created_at: new Date().toISOString(),
-    updated_at: new Date().toISOString(),
-  },
-  {
-    id: 'd1000000-0000-0000-0000-000000000003',
-    code: 'BOM-ST01',
-    name: 'Kala Ghoda Heritage Boutique (Mumbai)',
-    type: 'boutique',
-    gstin: '27AAAAA0000A1Z5',
-    state_code: '27',
-    address_line1: 'VB Gandhi Marg, Kala Ghoda, Fort',
-    address_line2: null,
-    city: 'Mumbai',
-    state: 'Maharashtra',
-    pincode: '400001',
-    phone: '+91 22 4000 3300',
-    email: 'mumbai@atelier.com',
-    is_active: true,
-    online_fulfillment_priority: 30,
-    online_safety_buffer: 1,
-    created_at: new Date().toISOString(),
-    updated_at: new Date().toISOString(),
-  },
-]
-
 interface LocationContextType {
   locations: StoreLocation[]
   activeLocation: 'ALL' | StoreLocation
+  /** Explicit selected hub UUID, or undefined when 'ALL' aggregate view is active. */
   activeLocationId?: string
+  /** Selected hub UUID if active, otherwise first operational location UUID for single-hub forms. */
+  defaultLocationId?: string
   activeLocationCode: string
   activeLocationName: string
   activePosSession: PosSession | null
   isLoading: boolean
+  locationError: string | null
   setActiveLocation: (location: 'ALL' | StoreLocation) => void
   setActivePosSession: (session: PosSession | null) => void
   refreshLocations: () => Promise<void>
@@ -86,22 +27,30 @@ const STORAGE_KEY_LOCATION = 'atelier_erp_active_location_id'
 const STORAGE_KEY_SESSION = 'atelier_erp_pos_session'
 
 export function LocationProvider({ children }: { children: React.ReactNode }) {
-  const [locations, setLocations] = useState<StoreLocation[]>(FALLBACK_LOCATIONS)
+  const [locations, setLocations] = useState<StoreLocation[]>([])
   const [activeLocation, setActiveLocationState] = useState<'ALL' | StoreLocation>('ALL')
   const [activePosSession, setActivePosSessionState] = useState<PosSession | null>(null)
   const [isLoading, setIsLoading] = useState(true)
+  const [locationError, setLocationError] = useState<string | null>(null)
 
   const refreshLocations = useCallback(async () => {
+    setLocationError(null)
     try {
+      const res = await fetch('/api/admin/locations', { cache: 'no-store' })
+        .then((r) => (r.ok ? r.json() : null))
+        .catch(() => null)
+
+      if (res?.success && Array.isArray(res.locations)) {
+        setLocations(res.locations)
+        return
+      }
+
       const supabase = createBrowserClient()
       const data = await getLocations(supabase)
-      if (data && data.length > 0) {
-        setLocations(data)
-      } else {
-        setLocations(FALLBACK_LOCATIONS)
-      }
-    } catch {
-      setLocations(FALLBACK_LOCATIONS)
+      setLocations(Array.isArray(data) ? data : [])
+    } catch (err: any) {
+      setLocations([])
+      setLocationError(err?.message || 'Failed to load operational locations')
     } finally {
       setIsLoading(false)
     }
@@ -158,11 +107,13 @@ export function LocationProvider({ children }: { children: React.ReactNode }) {
       value={{
         locations,
         activeLocation,
-        activeLocationId: activeLocation === 'ALL' ? locations[0]?.id : activeLocation.id,
+        activeLocationId: activeLocation === 'ALL' ? undefined : activeLocation.id,
+        defaultLocationId: activeLocation === 'ALL' ? locations[0]?.id : activeLocation.id,
         activeLocationCode: activeLocation === 'ALL' ? 'ALL' : activeLocation.code,
         activeLocationName: activeLocation === 'ALL' ? 'Global Aggregate ATP' : activeLocation.name,
         activePosSession,
         isLoading,
+        locationError,
         setActiveLocation,
         setActivePosSession,
         refreshLocations,

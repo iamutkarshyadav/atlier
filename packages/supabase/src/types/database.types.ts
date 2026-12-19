@@ -50,6 +50,17 @@ export type ZoneType =
   | 'damaged_quarantine'
   | 'courier_transit'
 
+export type BinRole = 'pick_face' | 'bulk_reserve' | 'staging' | 'quarantine'
+export type ReplenishmentTaskStatus = 'pending' | 'in_progress' | 'completed' | 'cancelled'
+export type PickWaveType = 'bolt_sla' | 'batch' | 'cluster' | 'zone'
+export type PickWaveStatus = 'open' | 'in_progress' | 'completed' | 'cancelled'
+export type PickTaskStatus = 'pending' | 'picked' | 'short_picked' | 'cancelled'
+export type AsnReceivingMode = 'direct' | 'po_asn' | 'blind'
+export type AsnStatus = 'expected' | 'dock_arrived' | 'inspecting' | 'putaway_complete' | 'cancelled'
+export type CycleCountType = 'blind_bin' | 'zone_sweep' | 'abc_scheduled' | 'discrepancy_recount'
+export type CycleCountSessionStatus = 'open' | 'in_progress' | 'pending_approval' | 'approved' | 'cancelled'
+export type CycleCountResolution = 'pending' | 'auto_matched' | 'approved_adjust' | 'recount_requested' | 'rejected'
+
 export type InventoryMovementType =
   | 'inbound_grn'
   | 'shelf_putaway'
@@ -73,6 +84,8 @@ export type InventoryMovementType =
   | 'transfer_discrepancy'
   | 'quarantine_release'
   | 'shrinkage_writeoff'
+  | 'grn_rejected_quarantine'
+  | 'order_cancellation_restock'
 
 export type PoStatus = 'draft' | 'issued' | 'partially_received' | 'received' | 'cancelled'
 export type QcStatus = 'accepted' | 'rejected_damaged' | 'pending_qc'
@@ -247,6 +260,16 @@ export interface Database {
           zone_id: string
           coordinate: string
           barcode: string
+          aisle: string | null
+          rack: string | null
+          level: string | null
+          bin_code: string | null
+          pick_sequence: number
+          bin_role: BinRole
+          max_weight_grams: number | null
+          max_volume_cm3: number | null
+          min_pick_face_qty: number
+          max_pick_face_qty: number | null
           assigned_category_id: string | null
           max_unit_capacity: number
           is_active: boolean
@@ -260,6 +283,16 @@ export interface Database {
           zone_id: string
           coordinate: string
           barcode: string
+          aisle?: string | null
+          rack?: string | null
+          level?: string | null
+          bin_code?: string | null
+          pick_sequence?: number
+          bin_role?: BinRole
+          max_weight_grams?: number | null
+          max_volume_cm3?: number | null
+          min_pick_face_qty?: number
+          max_pick_face_qty?: number | null
           assigned_category_id?: string | null
           max_unit_capacity?: number
           is_active?: boolean
@@ -273,6 +306,16 @@ export interface Database {
           zone_id?: string
           coordinate?: string
           barcode?: string
+          aisle?: string | null
+          rack?: string | null
+          level?: string | null
+          bin_code?: string | null
+          pick_sequence?: number
+          bin_role?: BinRole
+          max_weight_grams?: number | null
+          max_volume_cm3?: number | null
+          min_pick_face_qty?: number
+          max_pick_face_qty?: number | null
           assigned_category_id?: string | null
           max_unit_capacity?: number
           is_active?: boolean
@@ -291,6 +334,216 @@ export interface Database {
             foreignKeyName: "shelves_zone_id_fkey"
             columns: ["zone_id"]
             referencedRelation: "location_zones"
+            referencedColumns: ["id"]
+          }
+        ]
+      }
+      replenishment_tasks: {
+        Row: {
+          id: string
+          location_id: string
+          variant_id: string
+          from_shelf_id: string
+          to_shelf_id: string
+          requested_qty: number
+          status: ReplenishmentTaskStatus
+          triggered_by: string
+          completed_by: string | null
+          completed_at: string | null
+          created_at: string
+        }
+        Insert: {
+          id?: string
+          location_id: string
+          variant_id: string
+          from_shelf_id: string
+          to_shelf_id: string
+          requested_qty: number
+          status?: ReplenishmentTaskStatus
+          triggered_by?: string
+          completed_by?: string | null
+          completed_at?: string | null
+          created_at?: string
+        }
+        Update: {
+          id?: string
+          location_id?: string
+          variant_id?: string
+          from_shelf_id?: string
+          to_shelf_id?: string
+          requested_qty?: number
+          status?: ReplenishmentTaskStatus
+          triggered_by?: string
+          completed_by?: string | null
+          completed_at?: string | null
+          created_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "replenishment_tasks_location_id_fkey"
+            columns: ["location_id"]
+            referencedRelation: "locations"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "replenishment_tasks_variant_id_fkey"
+            columns: ["variant_id"]
+            referencedRelation: "product_variants"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "replenishment_tasks_from_shelf_id_fkey"
+            columns: ["from_shelf_id"]
+            referencedRelation: "shelves"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "replenishment_tasks_to_shelf_id_fkey"
+            columns: ["to_shelf_id"]
+            referencedRelation: "shelves"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "replenishment_tasks_completed_by_fkey"
+            columns: ["completed_by"]
+            referencedRelation: "users"
+            referencedColumns: ["id"]
+          }
+        ]
+      }
+      pick_waves: {
+        Row: {
+          id: string
+          wave_number: string
+          location_id: string
+          wave_type: PickWaveType
+          zone_filter: string | null
+          status: PickWaveStatus
+          assigned_operator_id: string | null
+          started_at: string | null
+          completed_at: string | null
+          created_at: string
+        }
+        Insert: {
+          id?: string
+          wave_number?: string
+          location_id: string
+          wave_type?: PickWaveType
+          zone_filter?: string | null
+          status?: PickWaveStatus
+          assigned_operator_id?: string | null
+          started_at?: string | null
+          completed_at?: string | null
+          created_at?: string
+        }
+        Update: {
+          id?: string
+          wave_number?: string
+          location_id?: string
+          wave_type?: PickWaveType
+          zone_filter?: string | null
+          status?: PickWaveStatus
+          assigned_operator_id?: string | null
+          started_at?: string | null
+          completed_at?: string | null
+          created_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "pick_waves_location_id_fkey"
+            columns: ["location_id"]
+            referencedRelation: "locations"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "pick_waves_assigned_operator_id_fkey"
+            columns: ["assigned_operator_id"]
+            referencedRelation: "users"
+            referencedColumns: ["id"]
+          }
+        ]
+      }
+      pick_tasks: {
+        Row: {
+          id: string
+          wave_id: string
+          order_id: string
+          order_item_id: string
+          variant_id: string
+          from_shelf_id: string
+          pick_sequence: number
+          quantity_required: number
+          quantity_picked: number
+          status: PickTaskStatus
+          picked_by: string | null
+          picked_at: string | null
+          created_at: string
+        }
+        Insert: {
+          id?: string
+          wave_id: string
+          order_id: string
+          order_item_id: string
+          variant_id: string
+          from_shelf_id: string
+          pick_sequence?: number
+          quantity_required: number
+          quantity_picked?: number
+          status?: PickTaskStatus
+          picked_by?: string | null
+          picked_at?: string | null
+          created_at?: string
+        }
+        Update: {
+          id?: string
+          wave_id?: string
+          order_id?: string
+          order_item_id?: string
+          variant_id?: string
+          from_shelf_id?: string
+          pick_sequence?: number
+          quantity_required?: number
+          quantity_picked?: number
+          status?: PickTaskStatus
+          picked_by?: string | null
+          picked_at?: string | null
+          created_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "pick_tasks_wave_id_fkey"
+            columns: ["wave_id"]
+            referencedRelation: "pick_waves"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "pick_tasks_order_id_fkey"
+            columns: ["order_id"]
+            referencedRelation: "orders"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "pick_tasks_order_item_id_fkey"
+            columns: ["order_item_id"]
+            referencedRelation: "order_items"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "pick_tasks_variant_id_fkey"
+            columns: ["variant_id"]
+            referencedRelation: "product_variants"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "pick_tasks_from_shelf_id_fkey"
+            columns: ["from_shelf_id"]
+            referencedRelation: "shelves"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "pick_tasks_picked_by_fkey"
+            columns: ["picked_by"]
+            referencedRelation: "users"
             referencedColumns: ["id"]
           }
         ]
@@ -604,11 +857,22 @@ export interface Database {
         Row: {
           id: string
           inbound_number: string
+          asn_number: string | null
+          purchase_order_id: string | null
           supplier_id: string
           location_id: string
           supplier_invoice_no: string | null
           notes: string | null
           status: string
+          receiving_mode: AsnReceivingMode
+          asn_status: AsnStatus
+          expected_arrival_at: string | null
+          dock_arrived_at: string | null
+          carrier_name: string | null
+          tracking_number: string | null
+          freight_cost: number
+          duty_cost: number
+          other_landed_cost: number
           received_by: string | null
           received_at: string
           created_at: string
@@ -617,11 +881,22 @@ export interface Database {
         Insert: {
           id?: string
           inbound_number: string
+          asn_number?: string | null
+          purchase_order_id?: string | null
           supplier_id: string
           location_id: string
           supplier_invoice_no?: string | null
           notes?: string | null
           status?: string
+          receiving_mode?: AsnReceivingMode
+          asn_status?: AsnStatus
+          expected_arrival_at?: string | null
+          dock_arrived_at?: string | null
+          carrier_name?: string | null
+          tracking_number?: string | null
+          freight_cost?: number
+          duty_cost?: number
+          other_landed_cost?: number
           received_by?: string | null
           received_at?: string
           created_at?: string
@@ -630,11 +905,22 @@ export interface Database {
         Update: {
           id?: string
           inbound_number?: string
+          asn_number?: string | null
+          purchase_order_id?: string | null
           supplier_id?: string
           location_id?: string
           supplier_invoice_no?: string | null
           notes?: string | null
           status?: string
+          receiving_mode?: AsnReceivingMode
+          asn_status?: AsnStatus
+          expected_arrival_at?: string | null
+          dock_arrived_at?: string | null
+          carrier_name?: string | null
+          tracking_number?: string | null
+          freight_cost?: number
+          duty_cost?: number
+          other_landed_cost?: number
           received_by?: string | null
           received_at?: string
           created_at?: string
@@ -652,6 +938,12 @@ export interface Database {
             columns: ["location_id"]
             referencedRelation: "locations"
             referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "inbound_shipments_purchase_order_id_fkey"
+            columns: ["purchase_order_id"]
+            referencedRelation: "purchase_orders"
+            referencedColumns: ["id"]
           }
         ]
       }
@@ -661,14 +953,17 @@ export interface Database {
           shipment_id: string
           product_id: string
           variant_id: string
+          po_item_id: string | null
           sku: string
           vendor_sku: string | null
           size: string
+          expected_qty: number
           quantity_received: number
+          rejected_qty: number
           unit_cost: number
           hsn_code: string | null
           tax_rate_percent: number | null
-          target_shelf_id: string
+          target_shelf_id: string | null
           created_at: string
         }
         Insert: {
@@ -676,14 +971,17 @@ export interface Database {
           shipment_id: string
           product_id: string
           variant_id: string
+          po_item_id?: string | null
           sku: string
           vendor_sku?: string | null
           size?: string
-          quantity_received: number
+          expected_qty?: number
+          quantity_received?: number
+          rejected_qty?: number
           unit_cost: number
           hsn_code?: string | null
           tax_rate_percent?: number | null
-          target_shelf_id: string
+          target_shelf_id?: string | null
           created_at?: string
         }
         Update: {
@@ -691,14 +989,17 @@ export interface Database {
           shipment_id?: string
           product_id?: string
           variant_id?: string
+          po_item_id?: string | null
           sku?: string
           vendor_sku?: string | null
           size?: string
+          expected_qty?: number
           quantity_received?: number
+          rejected_qty?: number
           unit_cost?: number
           hsn_code?: string | null
           tax_rate_percent?: number | null
-          target_shelf_id?: string
+          target_shelf_id?: string | null
           created_at?: string
         }
         Relationships: [
@@ -716,6 +1017,122 @@ export interface Database {
           },
           {
             foreignKeyName: "inbound_shipment_items_variant_id_fkey"
+            columns: ["variant_id"]
+            referencedRelation: "product_variants"
+            referencedColumns: ["id"]
+          }
+        ]
+      }
+      cycle_count_sessions: {
+        Row: {
+          id: string
+          count_number: string
+          location_id: string
+          count_type: CycleCountType
+          zone_filter: string | null
+          blind_mode: boolean
+          status: CycleCountSessionStatus
+          notes: string | null
+          created_by: string | null
+          submitted_by: string | null
+          submitted_at: string | null
+          approved_by: string | null
+          approved_at: string | null
+          created_at: string
+        }
+        Insert: {
+          id?: string
+          count_number?: string
+          location_id: string
+          count_type?: CycleCountType
+          zone_filter?: string | null
+          blind_mode?: boolean
+          status?: CycleCountSessionStatus
+          notes?: string | null
+          created_by?: string | null
+          submitted_by?: string | null
+          submitted_at?: string | null
+          approved_by?: string | null
+          approved_at?: string | null
+          created_at?: string
+        }
+        Update: {
+          id?: string
+          count_number?: string
+          location_id?: string
+          count_type?: CycleCountType
+          zone_filter?: string | null
+          blind_mode?: boolean
+          status?: CycleCountSessionStatus
+          notes?: string | null
+          created_by?: string | null
+          submitted_by?: string | null
+          submitted_at?: string | null
+          approved_by?: string | null
+          approved_at?: string | null
+          created_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "cycle_count_sessions_location_id_fkey"
+            columns: ["location_id"]
+            referencedRelation: "locations"
+            referencedColumns: ["id"]
+          }
+        ]
+      }
+      cycle_count_lines: {
+        Row: {
+          id: string
+          session_id: string
+          shelf_id: string
+          variant_id: string
+          expected_qty: number
+          counted_qty: number | null
+          variance_qty: number
+          resolution: CycleCountResolution
+          counted_by: string | null
+          counted_at: string | null
+        }
+        Insert: {
+          id?: string
+          session_id: string
+          shelf_id: string
+          variant_id: string
+          expected_qty?: number
+          counted_qty?: number | null
+          variance_qty?: number
+          resolution?: CycleCountResolution
+          counted_by?: string | null
+          counted_at?: string | null
+        }
+        Update: {
+          id?: string
+          session_id?: string
+          shelf_id?: string
+          variant_id?: string
+          expected_qty?: number
+          counted_qty?: number | null
+          variance_qty?: number
+          resolution?: CycleCountResolution
+          counted_by?: string | null
+          counted_at?: string | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "cycle_count_lines_session_id_fkey"
+            columns: ["session_id"]
+            referencedRelation: "cycle_count_sessions"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "cycle_count_lines_shelf_id_fkey"
+            columns: ["shelf_id"]
+            referencedRelation: "shelves"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "cycle_count_lines_variant_id_fkey"
             columns: ["variant_id"]
             referencedRelation: "product_variants"
             referencedColumns: ["id"]
@@ -1511,7 +1928,10 @@ export interface Database {
           package_weight_kg?: number | null
           package_dimensions?: string | null
           packed_at?: string | null
+          packed_by?: string | null
           dispatched_at?: string | null
+          dispatched_by?: string | null
+          carrier_tracking_url?: string | null
           delivered_at?: string | null
           created_at: string
           updated_at: string
@@ -1560,7 +1980,10 @@ export interface Database {
           package_weight_kg?: number | null
           package_dimensions?: string | null
           packed_at?: string | null
+          packed_by?: string | null
           dispatched_at?: string | null
+          dispatched_by?: string | null
+          carrier_tracking_url?: string | null
           delivered_at?: string | null
           created_at?: string
           updated_at?: string
@@ -1609,7 +2032,10 @@ export interface Database {
           package_weight_kg?: number | null
           package_dimensions?: string | null
           packed_at?: string | null
+          packed_by?: string | null
           dispatched_at?: string | null
+          dispatched_by?: string | null
+          carrier_tracking_url?: string | null
           delivered_at?: string | null
           created_at?: string
           updated_at?: string
@@ -2518,6 +2944,33 @@ export interface Database {
           }
         ]
       }
+      api_idempotency_keys: {
+        Row: {
+          idempotency_key: string
+          endpoint: string
+          operator_id: string | null
+          response_status: number | null
+          response_body: Json | null
+          created_at: string
+        }
+        Insert: {
+          idempotency_key: string
+          endpoint: string
+          operator_id?: string | null
+          response_status?: number | null
+          response_body?: Json | null
+          created_at?: string
+        }
+        Update: {
+          idempotency_key?: string
+          endpoint?: string
+          operator_id?: string | null
+          response_status?: number | null
+          response_body?: Json | null
+          created_at?: string
+        }
+        Relationships: []
+      }
     }
     Views: {
       [_ in never]: never
@@ -2703,6 +3156,121 @@ export interface Database {
         }
         Returns: Json
       }
+      receive_split_grn_and_putaway: {
+        Args: {
+          p_po_id: string
+          p_challan_number?: string | null
+          p_operator_id?: string | null
+          p_splits?: Json
+          p_freight_cost?: number
+          p_duty_cost?: number
+          p_other_landed_cost?: number
+          p_asn_id?: string | null
+        }
+        Returns: Json
+      }
+      cancel_order_and_restock: {
+        Args: {
+          p_order_id: string
+          p_operator_id?: string | null
+          p_reason?: string | null
+        }
+        Returns: Json
+      }
+      suggest_putaway_bin: {
+        Args: {
+          p_location_id: string
+          p_variant_id: string
+          p_quantity?: number
+        }
+        Returns: {
+          shelf_id: string
+          coordinate: string
+          barcode: string
+          zone_code: string
+          bin_role: string
+          pick_sequence: number
+          available_capacity: number
+          score: number
+          reason: string
+        }[]
+      }
+      evaluate_pick_face_replenishment: {
+        Args: {
+          p_location_id: string
+          p_shelf_id: string
+          p_variant_id: string
+        }
+        Returns: string | null
+      }
+      complete_replenishment_task: {
+        Args: {
+          p_task_id: string
+          p_operator_id?: string | null
+          p_actual_qty?: number | null
+        }
+        Returns: Json
+      }
+      create_pick_wave: {
+        Args: {
+          p_location_id: string
+          p_wave_type?: string
+          p_order_ids?: string[] | null
+          p_zone_filter?: string | null
+          p_max_orders?: number
+          p_operator_id?: string | null
+        }
+        Returns: Json
+      }
+      confirm_wave_pick_task: {
+        Args: {
+          p_pick_task_id: string
+          p_scanned_bin_barcode?: string | null
+          p_scanned_item_barcode?: string | null
+          p_operator_id?: string | null
+        }
+        Returns: Json
+      }
+      verify_and_pack_order: {
+        Args: {
+          p_order_id: string
+          p_carrier: string
+          p_awb: string
+          p_weight_grams?: number | null
+          p_dimensions?: string | null
+          p_tracking_url?: string | null
+          p_operator_id?: string | null
+        }
+        Returns: Json
+      }
+      create_cycle_count_session: {
+        Args: {
+          p_location_id: string
+          p_count_type?: string
+          p_shelf_ids?: string[] | null
+          p_zone_filter?: string | null
+          p_blind_mode?: boolean
+          p_notes?: string | null
+          p_operator_id?: string | null
+        }
+        Returns: Json
+      }
+      submit_cycle_count_lines: {
+        Args: {
+          p_session_id: string
+          p_counts: Json
+          p_operator_id?: string | null
+        }
+        Returns: Json
+      }
+      approve_cycle_count_variance: {
+        Args: {
+          p_session_id: string
+          p_decisions?: Json | null
+          p_supervisor_id?: string | null
+        }
+        Returns: Json
+      }
     }
     Enums: {
       user_role: UserRole
@@ -2745,6 +3313,30 @@ export type Shelf = Database['public']['Tables']['shelves']['Row']
 export type ShelfInsert = Database['public']['Tables']['shelves']['Insert']
 export type ShelfUpdate = Database['public']['Tables']['shelves']['Update']
 
+export type ReplenishmentTask = Database['public']['Tables']['replenishment_tasks']['Row']
+export type ReplenishmentTaskInsert = Database['public']['Tables']['replenishment_tasks']['Insert']
+export type ReplenishmentTaskUpdate = Database['public']['Tables']['replenishment_tasks']['Update']
+
+export type PickWave = Database['public']['Tables']['pick_waves']['Row']
+export type PickWaveInsert = Database['public']['Tables']['pick_waves']['Insert']
+export type PickWaveUpdate = Database['public']['Tables']['pick_waves']['Update']
+
+export type PickTaskRow = Database['public']['Tables']['pick_tasks']['Row']
+export type PickTaskInsert = Database['public']['Tables']['pick_tasks']['Insert']
+export type PickTaskUpdate = Database['public']['Tables']['pick_tasks']['Update']
+
+export interface PutawaySuggestion {
+  shelf_id: string
+  coordinate: string
+  barcode: string
+  zone_code: string
+  bin_role: BinRole | string
+  pick_sequence: number
+  available_capacity: number
+  score: number
+  reason: string
+}
+
 export type ShelfInventory = Database['public']['Tables']['shelf_inventory']['Row']
 export type ShelfInventoryInsert = Database['public']['Tables']['shelf_inventory']['Insert']
 export type ShelfInventoryUpdate = Database['public']['Tables']['shelf_inventory']['Update']
@@ -2776,6 +3368,12 @@ export type InboundShipmentInsert = Database['public']['Tables']['inbound_shipme
 
 export type InboundShipmentItem = Database['public']['Tables']['inbound_shipment_items']['Row']
 export type InboundShipmentItemInsert = Database['public']['Tables']['inbound_shipment_items']['Insert']
+
+export type CycleCountSession = Database['public']['Tables']['cycle_count_sessions']['Row']
+export type CycleCountSessionInsert = Database['public']['Tables']['cycle_count_sessions']['Insert']
+
+export type CycleCountLine = Database['public']['Tables']['cycle_count_lines']['Row']
+export type CycleCountLineInsert = Database['public']['Tables']['cycle_count_lines']['Insert']
 
 export type GoodsReceiptItem = Database['public']['Tables']['goods_receipt_items']['Row']
 export type GoodsReceiptItemInsert = Database['public']['Tables']['goods_receipt_items']['Insert']

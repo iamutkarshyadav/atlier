@@ -39,7 +39,6 @@ import { createBrowserClient } from '@repo/supabase/browser'
 import {
   getInventoryLevels,
   getVariantShelfPlacements,
-  moveShelfStock,
   formatINR,
   DEFAULT_CATEGORIES,
   normalizeCategoryRow,
@@ -374,17 +373,13 @@ export function InventoryDataGrid({
     return inventoryLevels[variantId]?.[locationCode] ?? 0
   }
 
-  // Calculate dynamic Online ATP (Warehouse / Hub aggregate)
+  // Calculate dynamic Online ATP (Warehouse / Hub aggregate) — never falls back to global stock when online hubs hold 0
   const getProductOnlineATP = (product: CompleteInventoryProduct) => {
-    if (onlineLocations.length === 0) return product.stock
-    let sum = 0
-    let hasLevel = false
-    for (const wh of onlineLocations) {
-      const stock = getProductLocationStock(product, wh.code)
-      if (stock > 0) hasLevel = true
-      sum += stock
-    }
-    return hasLevel ? sum : product.stock
+    if (onlineLocations.length === 0) return 0
+    return onlineLocations.reduce(
+      (sum, wh) => sum + getProductLocationStock(product, wh.code),
+      0
+    )
   }
 
   // Calculate dynamic Physical Stores total ATP
@@ -407,6 +402,7 @@ export function InventoryDataGrid({
   const [moveQuantity, setMoveQuantity] = useState('1')
   const [allShelves, setAllShelves] = useState<Shelf[]>([])
   const [isRelocating, setIsRelocating] = useState(false)
+  const [relocateError, setRelocateError] = useState<string | null>(null)
 
   // Thermal Label Print Engine State
   const [printModalOpen, setPrintModalOpen] = useState(false)
@@ -461,52 +457,110 @@ export function InventoryDataGrid({
   const openRelocationDrawer = async (
     variant: CompleteInventoryVariant,
     productTitle: string,
-    sourceShelfId: string,
     currentStock: number
   ) => {
+    setRelocateError(null)
+    setDestShelfId('')
+    setMoveQuantity('1')
     setSelectedVariantForMove({
       variant,
       productTitle,
-      sourceShelfId,
+      sourceShelfId: '',
       maxQty: currentStock,
     })
-    setMoveQuantity('1')
     setRelocateModalOpen(true)
 
     try {
       const supabase = createBrowserClient()
-      const { data: sList } = await supabase.from('shelves').select('*').limit(50)
-      if (sList) setAllShelves(sList)
-    } catch {
-      // Continue
+      const targetLocationId =
+        (activeLocationId && activeLocationId !== 'all' ? activeLocationId : undefined) ||
+        activeLocationsList[0]?.id
+
+      const shelvesUrl = targetLocationId
+        ? `/api/admin/shelves?locationId=${encodeURIComponent(targetLocationId)}`
+        : '/api/admin/shelves'
+
+      const [placements, shelvesRes] = await Promise.all([
+        variantShelves[variant.id]
+          ? Promise.resolve(variantShelves[variant.id])
+          : getVariantShelfPlacements(supabase, variant.id),
+        fetch(shelvesUrl).then((r) => r.json()).catch(() => null),
+      ])
+
+      if (placements) {
+        setVariantShelves((prev) => ({ ...prev, [variant.id]: placements }))
+        const primaryPlacement = placements.find((p: any) => (p.quantity || 0) > 0) || placements[0]
+        if (primaryPlacement?.shelf_id) {
+          setSelectedVariantForMove((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  sourceShelfId: primaryPlacement.shelf_id,
+                  maxQty: Math.max(0, primaryPlacement.quantity || 0),
+                }
+              : prev
+          )
+        }
+      }
+
+      if (shelvesRes?.success && Array.isArray(shelvesRes.shelves)) {
+        setAllShelves(shelvesRes.shelves)
+      }
+    } catch (err: any) {
+      setRelocateError(err?.message || 'Failed to load shelf coordinates')
     }
   }
 
   const handleExecuteMove = async (e: React.FormEvent) => {
     e.preventDefault()
-    if (!selectedVariantForMove || !destShelfId) return
+    if (!selectedVariantForMove || !selectedVariantForMove.sourceShelfId || !destShelfId) {
+      setRelocateError('Select both source and destination shelves.')
+      return
+    }
+    if (selectedVariantForMove.sourceShelfId === destShelfId) {
+      setRelocateError('Destination shelf must differ from source shelf.')
+      return
+    }
 
     setIsRelocating(true)
+    setRelocateError(null)
     try {
-      const supabase = createBrowserClient()
       const qty = parseInt(moveQuantity, 10) || 1
-      const defaultLocId = activeLocationsList[0]?.id || 'd1000000-0000-0000-0000-000000000001'
+      const targetLocId =
+        (activeLocationId && activeLocationId !== 'all' ? activeLocationId : undefined) ||
+        allShelves.find((s) => s.id === destShelfId)?.location_id ||
+        activeLocationsList[0]?.id
 
-      await moveShelfStock(supabase, {
-        locationId: defaultLocId,
-        fromShelfId: selectedVariantForMove.sourceShelfId,
-        toShelfId: destShelfId,
-        variantId: selectedVariantForMove.variant.id,
-        quantity: qty,
-        operatorId: 'admin',
-        notes: 'reorganization',
+      const response = await fetch('/api/admin/shelves/move', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Idempotency-Key':
+            typeof crypto !== 'undefined' && crypto.randomUUID
+              ? crypto.randomUUID()
+              : `${Date.now()}-${Math.random()}`,
+        },
+        body: JSON.stringify({
+          locationId: targetLocId || null,
+          fromShelfId: selectedVariantForMove.sourceShelfId,
+          toShelfId: destShelfId,
+          variantId: selectedVariantForMove.variant.id,
+          quantity: qty,
+          notes: 'reorganization',
+        }),
       })
 
+      const payload = await response.json()
+      if (!response.ok || !payload.success) {
+        throw new Error(payload?.error || 'Shelf relocation failed')
+      }
+
+      const supabase = createBrowserClient()
       const freshPlacements = await getVariantShelfPlacements(supabase, selectedVariantForMove.variant.id)
       setVariantShelves((prev) => ({ ...prev, [selectedVariantForMove.variant.id]: freshPlacements }))
       setRelocateModalOpen(false)
-    } catch (err) {
-      console.error('Relocation failed:', err)
+    } catch (err: any) {
+      setRelocateError(err?.message || 'Relocation failed')
     } finally {
       setIsRelocating(false)
     }
@@ -1664,7 +1718,7 @@ export function InventoryDataGrid({
                                     className="inline-flex items-center gap-1 px-1.5 py-0.5 text-3xs font-mono bg-chrome-900 text-zinc-300 border border-chrome-800"
                                   >
                                     <MapPin className="w-2.5 h-2.5 text-emerald-400" />
-                                    <span>{pl.shelf?.coordinate || 'BLK-A-01-A1'}</span>
+                                    <span>{pl.shelf?.coordinate || pl.shelf_id.slice(0, 8)}</span>
                                     <span className="text-emerald-400 font-semibold tabular-nums">
                                       ({pl.quantity})
                                     </span>
@@ -1691,7 +1745,6 @@ export function InventoryDataGrid({
                                   openRelocationDrawer(
                                     variant,
                                     product.title,
-                                    'mock-shelf-id',
                                     variant.stock
                                   )
                                 }
@@ -1747,6 +1800,48 @@ export function InventoryDataGrid({
             </div>
           </div>
 
+          {relocateError && (
+            <div className="p-2.5 bg-red-950/60 border border-red-800/70 text-red-300 text-2xs">
+              {relocateError}
+            </div>
+          )}
+
+          <div className="space-y-1">
+            <label className="text-2xs uppercase tracking-wider text-zinc-400 font-semibold block">
+              Source Shelf Coordinate *
+            </label>
+            <select
+              value={selectedVariantForMove?.sourceShelfId || ''}
+              onChange={(e) => {
+                const chosenId = e.target.value
+                const placement = (
+                  selectedVariantForMove ? variantShelves[selectedVariantForMove.variant.id] : []
+                )?.find((p: any) => p.shelf_id === chosenId)
+                setSelectedVariantForMove((prev) =>
+                  prev
+                    ? {
+                        ...prev,
+                        sourceShelfId: chosenId,
+                        maxQty: Math.max(0, placement?.quantity ?? prev.variant.stock),
+                      }
+                    : prev
+                )
+              }}
+              required
+              className="w-full bg-chrome-950 border border-chrome-800 px-3 py-1.5 text-xs text-zinc-100 focus:outline-none focus:border-zinc-400"
+            >
+              <option value="">Select source shelf bin...</option>
+              {(selectedVariantForMove
+                ? variantShelves[selectedVariantForMove.variant.id] || []
+                : []
+              ).map((p: any) => (
+                <option key={p.shelf_id} value={p.shelf_id}>
+                  {p.shelf?.coordinate || p.shelf_id} ({p.quantity} units available)
+                </option>
+              ))}
+            </select>
+          </div>
+
           <div className="space-y-1">
             <label className="text-2xs uppercase tracking-wider text-zinc-400 font-semibold block">
               Destination Shelf Coordinate *
@@ -1758,14 +1853,13 @@ export function InventoryDataGrid({
               className="w-full bg-chrome-950 border border-chrome-800 px-3 py-1.5 text-xs text-zinc-100 focus:outline-none focus:border-zinc-400"
             >
               <option value="">Select target shelf bin...</option>
-              {allShelves.map((sh) => (
-                <option key={sh.id} value={sh.id}>
-                  {sh.coordinate} (Cap: {sh.max_unit_capacity})
-                </option>
-              ))}
-              <option value="default-flr">FLR-A-01-A1 (Sales Floor Display)</option>
-              <option value="default-blk">BLK-A-02-B1 (Overstock Reserve)</option>
-              <option value="default-qrn">QRN-A-01-A1 (Damaged / Inspection)</option>
+              {allShelves
+                .filter((sh) => sh.id !== selectedVariantForMove?.sourceShelfId)
+                .map((sh) => (
+                  <option key={sh.id} value={sh.id}>
+                    {sh.coordinate} (Cap: {sh.max_unit_capacity})
+                  </option>
+                ))}
             </select>
           </div>
 

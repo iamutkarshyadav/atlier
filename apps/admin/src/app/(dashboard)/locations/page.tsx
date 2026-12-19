@@ -1,7 +1,8 @@
 'use client'
 
-import React, { useEffect, useState } from 'react'
+import React, { Suspense, useEffect, useState } from 'react'
 import Link from 'next/link'
+import { useSearchParams } from 'next/navigation'
 import {
   Warehouse,
   Store,
@@ -25,19 +26,31 @@ import { SlideOverDrawer } from '@/components/ui/SlideOverDrawer'
 interface LocationWithStats extends StoreLocation {
   zoneCount: number
   shelfCount: number
+  matchingShelfId?: string
+  matchingShelfCoordinate?: string
 }
 
-const DEFAULT_ZONES = [
-  { code: 'RCV', name: 'Receiving Dock', type: 'receiving_dock' as const },
-  { code: 'BLK', name: 'Bulk Storage', type: 'bulk_storage' as const },
-  { code: 'FLR', name: 'Sales Floor', type: 'sales_floor' as const },
-  { code: 'QRN', name: 'Quarantine & Returns', type: 'fitting_room_quarantine' as const },
-  { code: 'BCK', name: 'Backroom Reserve', type: 'backroom_stock' as const },
-]
-
 export default function LocationsWmsPage() {
+  return (
+    <Suspense
+      fallback={
+        <div className="p-8 text-xs font-mono text-zinc-500">
+          Loading WMS location topology...
+        </div>
+      }
+    >
+      <LocationsWmsContent />
+    </Suspense>
+  )
+}
+
+function LocationsWmsContent() {
+  const searchParams = useSearchParams()
+  const shelfQuery = searchParams?.get('shelf')?.trim().toUpperCase() || ''
+
   const [locations, setLocations] = useState<LocationWithStats[]>([])
   const [isLoading, setIsLoading] = useState(true)
+  const [loadError, setLoadError] = useState<string | null>(null)
   const [drawerOpen, setDrawerOpen] = useState(false)
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [formError, setFormError] = useState<string | null>(null)
@@ -55,9 +68,17 @@ export default function LocationsWmsPage() {
 
   const loadLocations = async () => {
     setIsLoading(true)
+    setLoadError(null)
     try {
+      const locRes = await fetch('/api/admin/locations', { cache: 'no-store' })
+        .then((r) => r.json())
+        .catch(() => null)
+
       const supabase = createBrowserClient()
-      const locs = await getLocations(supabase)
+      const locs: StoreLocation[] =
+        locRes?.success && Array.isArray(locRes.locations)
+          ? locRes.locations
+          : await getLocations(supabase)
 
       // Fetch zone & shelf stats for each location
       const detailedLocs: LocationWithStats[] = await Promise.all(
@@ -67,10 +88,20 @@ export default function LocationsWmsPage() {
               getLocationZones(supabase, loc.id),
               getLocationShelves(supabase, loc.id),
             ])
+            const matchedShelf = shelfQuery
+              ? shelves.find(
+                  (s) =>
+                    s.coordinate.toUpperCase() === shelfQuery ||
+                    s.barcode.toUpperCase() === shelfQuery ||
+                    s.barcode.toUpperCase() === `LOC-${shelfQuery}`
+                )
+              : undefined
             return {
               ...loc,
               zoneCount: zones.length,
               shelfCount: shelves.length,
+              matchingShelfId: matchedShelf?.id,
+              matchingShelfCoordinate: matchedShelf?.coordinate,
             }
           } catch {
             return {
@@ -83,6 +114,9 @@ export default function LocationsWmsPage() {
       )
 
       setLocations(detailedLocs)
+    } catch (err: any) {
+      setLoadError(err?.message || 'Failed to load locations and shelf topology')
+      setLocations([])
     } finally {
       setIsLoading(false)
     }
@@ -90,7 +124,7 @@ export default function LocationsWmsPage() {
 
   useEffect(() => {
     loadLocations()
-  }, [])
+  }, [shelfQuery])
 
   const handleCreateLocation = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -181,6 +215,30 @@ export default function LocationsWmsPage() {
         </div>
       </div>
 
+      {/* Error & Shelf Deep-Link Banners */}
+      {loadError && (
+        <div className="p-3 bg-rose-950/50 border border-rose-800/70 text-rose-300 text-xs flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 shrink-0" />
+            <span>{loadError}</span>
+          </div>
+          <Button variant="terminal" size="sm" onClick={loadLocations} className="h-6 px-2 text-3xs">
+            Retry
+          </Button>
+        </div>
+      )}
+
+      {shelfQuery && (
+        <div className="p-2.5 bg-cyan-950/40 border border-cyan-800/70 text-cyan-200 text-2xs flex items-center justify-between gap-2">
+          <span>
+            Filtering shelf coordinate match for <strong className="font-mono">{shelfQuery}</strong>
+          </span>
+          <Link href="/locations" className="text-3xs underline text-cyan-300 hover:text-white">
+            Clear filter
+          </Link>
+        </div>
+      )}
+
       {/* Locations Table */}
       <div className="bg-chrome-900 border border-chrome-800 overflow-x-auto">
         <table className="w-full text-left text-xs border-collapse">
@@ -198,7 +256,14 @@ export default function LocationsWmsPage() {
           </thead>
           <tbody className="divide-y divide-chrome-800">
             {locations.map((loc) => (
-              <tr key={loc.id} className="hover:bg-chrome-850 transition-colors">
+              <tr
+                key={loc.id}
+                className={`transition-colors ${
+                  loc.matchingShelfId
+                    ? 'bg-cyan-950/30 hover:bg-cyan-950/50 ring-1 ring-inset ring-cyan-500/50'
+                    : 'hover:bg-chrome-850'
+                }`}
+              >
                 {/* Code */}
                 <td className="py-2.5 px-3 font-bold text-zinc-100 tabular-nums">
                   <div className="flex items-center gap-1.5">
@@ -214,7 +279,14 @@ export default function LocationsWmsPage() {
                 {/* Name & Type */}
                 <td className="py-2.5 px-3">
                   <div className="text-zinc-200 font-semibold">{loc.name}</div>
-                  <div className="text-3xs text-zinc-500 uppercase">{loc.type.replace('_', ' ')}</div>
+                  <div className="text-3xs text-zinc-500 uppercase">
+                    {loc.type.replace('_', ' ')}
+                    {loc.matchingShelfCoordinate && (
+                      <span className="ml-2 text-cyan-300 font-mono">
+                        • Matched Shelf: {loc.matchingShelfCoordinate}
+                      </span>
+                    )}
+                  </div>
                 </td>
 
                 {/* City & State */}
@@ -231,7 +303,7 @@ export default function LocationsWmsPage() {
                 {/* Zone Count */}
                 <td className="py-2.5 px-3 text-center">
                   <span className="px-2 py-0.5 text-2xs bg-chrome-800 text-zinc-300 border border-chrome-750 tabular-nums font-semibold">
-                    {loc.zoneCount || 5} Zones
+                    {loc.zoneCount ?? 0} Zones
                   </span>
                 </td>
 
@@ -252,10 +324,18 @@ export default function LocationsWmsPage() {
                 {/* Actions */}
                 <td className="py-2.5 px-3 text-right">
                   <Link
-                    href={`/locations/${loc.id}/shelves`}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 text-2xs bg-chrome-800 hover:bg-chrome-750 text-zinc-200 border border-chrome-700 transition-colors font-semibold"
+                    href={
+                      loc.matchingShelfCoordinate
+                        ? `/locations/${loc.id}/shelves?shelf=${encodeURIComponent(loc.matchingShelfCoordinate)}`
+                        : `/locations/${loc.id}/shelves`
+                    }
+                    className={`inline-flex items-center gap-1 px-2.5 py-1 text-2xs border transition-colors font-semibold ${
+                      loc.matchingShelfId
+                        ? 'bg-cyan-500 text-zinc-950 border-cyan-400 hover:bg-cyan-400'
+                        : 'bg-chrome-800 hover:bg-chrome-750 text-zinc-200 border-chrome-700'
+                    }`}
                   >
-                    <span>Manage Shelves</span>
+                    <span>{loc.matchingShelfId ? 'Open Matched Shelf' : 'Manage Shelves'}</span>
                     <ArrowRight className="w-3 h-3" />
                   </Link>
                 </td>

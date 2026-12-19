@@ -1,18 +1,21 @@
 import { NextResponse } from 'next/server'
 import { createServiceRoleClient } from '@repo/supabase/server'
 import { normalizeCategoryRow, resolveEffectiveCategoryAssignment } from '@repo/supabase/utils'
-import { resolveAdminStaffContext } from '@/lib/adminAuth'
+import { z } from 'zod'
+import { requireAdminStaff } from '@/lib/adminAuth'
 import { triggerStorefrontRevalidation } from '@/lib/revalidate'
+import { optionalUuidSchema, parseJsonBody, uuidSchema } from '@/lib/validation'
 
-/**
- * List active non-archived garments for inline taxonomy assignment drawers.
- */
+const assignCategorySchema = z.object({
+  productIds: z.array(uuidSchema).min(1, 'At least one garment must be selected.'),
+  parentCategoryId: uuidSchema,
+  subcategoryId: optionalUuidSchema,
+})
+
 export async function GET() {
   try {
-    const auth = await resolveAdminStaffContext()
-    if (!auth.authorized && process.env.NODE_ENV === 'production') {
-      return NextResponse.json({ success: false, error: 'Unauthorized' }, { status: 403 })
-    }
+    const auth = await requireAdminStaff()
+    if (!auth.ok) return auth.response
 
     const supabase = createServiceRoleClient()
     const { data, error } = await supabase
@@ -31,37 +34,17 @@ export async function GET() {
   }
 }
 
-/**
- * Atomically assign one or more garments to a canonical Category / Subcategory node
- * and flush Storefront ISR caches so `/shop`, `/`, and `/product/[id]` stay synced.
- */
 export async function POST(req: Request) {
   try {
-    const auth = await resolveAdminStaffContext()
-    if (!auth.authorized && process.env.NODE_ENV === 'production') {
-      return NextResponse.json({ success: false, error: 'Unauthorized' }, { status: 403 })
-    }
+    const auth = await requireAdminStaff()
+    if (!auth.ok) return auth.response
 
-    const body = await req.json()
-    const productIds: string[] = Array.isArray(body?.productIds)
-      ? Array.from(new Set(body.productIds.map((id: unknown) => String(id).trim()).filter(Boolean)))
-      : []
-    const parentCategoryId = String(body?.parentCategoryId || '').trim()
-    const subcategoryId = body?.subcategoryId ? String(body.subcategoryId).trim() : null
+    const parsed = await parseJsonBody(req, assignCategorySchema)
+    if (!parsed.ok) return parsed.response
 
-    if (productIds.length === 0) {
-      return NextResponse.json(
-        { success: false, error: 'At least one garment must be selected.' },
-        { status: 400 }
-      )
-    }
-
-    if (!parentCategoryId) {
-      return NextResponse.json(
-        { success: false, error: 'Parent Category is required.' },
-        { status: 400 }
-      )
-    }
+    const productIds = Array.from(new Set(parsed.data.productIds))
+    const parentCategoryId = parsed.data.parentCategoryId
+    const subcategoryId = parsed.data.subcategoryId
 
     const supabase = createServiceRoleClient()
     const { data: catRows, error: catError } = await supabase

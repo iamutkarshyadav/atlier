@@ -1,13 +1,13 @@
 'use client'
 
-import React, { useEffect, useState, useMemo } from 'react'
+import React, { useCallback, useEffect, useState, useMemo } from 'react'
 import {
-  FileText,
   RefreshCw,
   Search,
   ArrowDownLeft,
   ArrowUpRight,
   History,
+  AlertCircle,
 } from 'lucide-react'
 import { Button } from '@repo/ui'
 import { createBrowserClient } from '@repo/supabase/browser'
@@ -18,32 +18,79 @@ import {
   type StoreLocation,
 } from '@repo/supabase/utils'
 import { StatusBadge } from '@/components/ui/StatusBadge'
+import { useLocation } from '@/context/LocationContext'
+
+interface EnrichedLedgerMeta {
+  skuByVariantId: Record<string, string>
+  shelfCoordById: Record<string, string>
+}
 
 export default function InventoryLedgerPage() {
+  const { activeLocationId } = useLocation()
   const [ledgerEntries, setLedgerEntries] = useState<InventoryLedgerEntry[]>([])
   const [locations, setLocations] = useState<StoreLocation[]>([])
+  const [meta, setMeta] = useState<EnrichedLedgerMeta>({ skuByVariantId: {}, shelfCoordById: {} })
   const [isLoading, setIsLoading] = useState(true)
+  const [loadError, setLoadError] = useState<string | null>(null)
   const [searchQuery, setSearchQuery] = useState('')
   const [movementTypeFilter, setMovementTypeFilter] = useState<string>('all')
 
-  const loadLedger = async () => {
+  const loadLedger = useCallback(async () => {
     setIsLoading(true)
+    setLoadError(null)
     try {
       const supabase = createBrowserClient()
       const [entries, locs] = await Promise.all([
-        getInventoryLedger(supabase, { limit: 200 }),
+        getInventoryLedger(supabase, {
+          locationId: activeLocationId,
+          limit: 200,
+        }),
         getLocations(supabase),
       ])
+
+      const variantIds = Array.from(
+        new Set(entries.map((e) => e.variant_id).filter(Boolean) as string[])
+      )
+      const shelfIds = Array.from(
+        new Set(
+          entries
+            .flatMap((e) => [e.from_shelf_id, e.to_shelf_id])
+            .filter(Boolean) as string[]
+        )
+      )
+
+      const [{ data: varRows }, { data: shelfRows }] = await Promise.all([
+        variantIds.length > 0
+          ? supabase.from('product_variants').select('id, sku, size').in('id', variantIds)
+          : Promise.resolve({ data: [] as any[] }),
+        shelfIds.length > 0
+          ? supabase.from('shelves').select('id, coordinate').in('id', shelfIds)
+          : Promise.resolve({ data: [] as any[] }),
+      ])
+
+      const skuByVariantId: Record<string, string> = {}
+      for (const v of varRows || []) {
+        skuByVariantId[v.id] = v.sku || v.id.slice(0, 8)
+      }
+
+      const shelfCoordById: Record<string, string> = {}
+      for (const s of shelfRows || []) {
+        shelfCoordById[s.id] = s.coordinate
+      }
+
+      setMeta({ skuByVariantId, shelfCoordById })
       setLedgerEntries(entries)
       setLocations(locs)
+    } catch (err: any) {
+      setLoadError(err?.message || 'Failed to load inventory audit ledger')
     } finally {
       setIsLoading(false)
     }
-  }
+  }, [activeLocationId])
 
   useEffect(() => {
     loadLedger()
-  }, [])
+  }, [loadLedger])
 
   const filteredEntries = useMemo(() => {
     return ledgerEntries.filter((entry) => {
@@ -52,14 +99,24 @@ export default function InventoryLedgerPage() {
       }
       if (searchQuery.trim()) {
         const q = searchQuery.toLowerCase().trim()
+        const sku = (meta.skuByVariantId[entry.variant_id] || '').toLowerCase()
+        const fromCoord = (entry.from_shelf_id ? meta.shelfCoordById[entry.from_shelf_id] || '' : '').toLowerCase()
+        const toCoord = (entry.to_shelf_id ? meta.shelfCoordById[entry.to_shelf_id] || '' : '').toLowerCase()
         const matchesRef = (entry.reference_doc_id || '').toLowerCase().includes(q)
         const matchesType = entry.movement_type.toLowerCase().includes(q)
         const matchesNotes = (entry.notes || '').toLowerCase().includes(q)
-        return matchesRef || matchesType || matchesNotes
+        return (
+          matchesRef ||
+          matchesType ||
+          matchesNotes ||
+          sku.includes(q) ||
+          fromCoord.includes(q) ||
+          toCoord.includes(q)
+        )
       }
       return true
     })
-  }, [ledgerEntries, movementTypeFilter, searchQuery])
+  }, [ledgerEntries, movementTypeFilter, searchQuery, meta])
 
   return (
     <div className="space-y-4 font-mono">
@@ -88,6 +145,18 @@ export default function InventoryLedgerPage() {
         </div>
       </div>
 
+      {loadError && (
+        <div className="p-3 bg-rose-950/50 border border-rose-800/70 text-rose-300 text-xs flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 shrink-0" />
+            <span>{loadError}</span>
+          </div>
+          <Button variant="terminal" size="sm" onClick={loadLedger} className="h-6 px-2 text-3xs">
+            Retry
+          </Button>
+        </div>
+      )}
+
       {/* Filter Bar */}
       <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2 p-2 bg-chrome-900 border border-chrome-800 text-xs">
         <div className="flex-1 max-w-sm relative">
@@ -96,7 +165,7 @@ export default function InventoryLedgerPage() {
             type="text"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Search Reference #, Movement Type, Notes..."
+            placeholder="Search SKU, Shelf Bin, Reference #, Notes..."
             className="w-full bg-chrome-950 border border-chrome-800 pl-8 pr-3 py-1.5 text-xs text-zinc-100 placeholder-zinc-500 focus:outline-none focus:border-zinc-400"
           />
         </div>
@@ -109,13 +178,25 @@ export default function InventoryLedgerPage() {
           >
             <option value="all">All Movement Types</option>
             <option value="inbound_grn">Inbound Goods Receipt (GRN)</option>
+            <option value="grn_rejected_quarantine">GRN Rejected to Quarantine</option>
+            <option value="shelf_putaway">Shelf Putaway</option>
+            <option value="shelf_transfer">Inter-Shelf Transfer</option>
             <option value="pos_sale">Boutique POS Sale</option>
-            <option value="online_fulfillment">Online Dispatch / Pick</option>
+            <option value="pos_return_restock">In-Store Return Restock (BORIS)</option>
+            <option value="online_reservation">Online Order Reservation</option>
+            <option value="allocation_reserved">Allocation Reserved</option>
+            <option value="online_pick">Online Shelf Pick</option>
+            <option value="outbound_pick">Outbound Pick</option>
+            <option value="online_dispatch">Online Dispatch</option>
+            <option value="order_cancellation_restock">Order Cancellation Restock</option>
+            <option value="tryon_return_restock">Try-On Return Restock</option>
+            <option value="try_on_restock">Try-On Restock</option>
             <option value="transfer_out">Stock Transfer (Out)</option>
             <option value="transfer_in">Stock Transfer (In)</option>
+            <option value="transfer_discrepancy">Transfer Discrepancy</option>
             <option value="transit_loss">Transfer Transit Loss</option>
             <option value="cycle_count_adjustment">Cycle Count Adjustment</option>
-            <option value="boris_return">In-Store Return (BORIS)</option>
+            <option value="damaged_quarantine">Damaged / Quarantine</option>
             <option value="quarantine_isolate">Quarantine Isolation</option>
             <option value="quarantine_release">Quarantine Release to Sellable</option>
             <option value="shrinkage_writeoff">Shrinkage / Write-Off</option>
@@ -130,6 +211,7 @@ export default function InventoryLedgerPage() {
             <tr className="border-b border-chrome-800 bg-chrome-950 text-3xs uppercase tracking-wider text-zinc-400">
               <th className="py-2.5 px-3 font-semibold">Timestamp</th>
               <th className="py-2.5 px-3 font-semibold">Movement Type</th>
+              <th className="py-2.5 px-3 font-semibold">SKU &amp; Bin Coordinates</th>
               <th className="py-2.5 px-3 font-semibold">Location</th>
               <th className="py-2.5 px-3 font-semibold text-center">Delta (&Delta; Qty)</th>
               <th className="py-2.5 px-3 font-semibold text-center">Balance After</th>
@@ -141,6 +223,13 @@ export default function InventoryLedgerPage() {
             {filteredEntries.map((entry) => {
               const loc = locations.find((l) => l.id === entry.location_id)
               const isPositive = entry.quantity > 0
+              const skuLabel = meta.skuByVariantId[entry.variant_id] || entry.variant_id.slice(0, 8)
+              const fromCoord = entry.from_shelf_id ? meta.shelfCoordById[entry.from_shelf_id] : null
+              const toCoord = entry.to_shelf_id ? meta.shelfCoordById[entry.to_shelf_id] : null
+              const shelfPath =
+                fromCoord && toCoord
+                  ? `${fromCoord} → ${toCoord}`
+                  : toCoord || fromCoord || '—'
 
               return (
                 <tr key={entry.id} className="hover:bg-chrome-850 transition-colors">
@@ -155,7 +244,7 @@ export default function InventoryLedgerPage() {
                           minute: '2-digit',
                           second: '2-digit',
                         })
-                      : 'Recently'}
+                      : '—'}
                   </td>
 
                   {/* Movement Type */}
@@ -165,9 +254,15 @@ export default function InventoryLedgerPage() {
                     </StatusBadge>
                   </td>
 
+                  {/* SKU & Shelf Coordinate */}
+                  <td className="py-2 px-3 font-mono text-2xs">
+                    <div className="font-semibold text-zinc-100">{skuLabel}</div>
+                    <div className="text-3xs text-zinc-500">{shelfPath}</div>
+                  </td>
+
                   {/* Location */}
                   <td className="py-2 px-3 font-mono text-2xs text-zinc-300">
-                    <span className="font-semibold text-zinc-100">{loc?.code || 'BLR-WH01'}</span>
+                    <span className="font-semibold text-zinc-100">{loc?.code || '—'}</span>
                   </td>
 
                   {/* Quantity */}
@@ -194,13 +289,13 @@ export default function InventoryLedgerPage() {
                   {/* Document Reference */}
                   <td className="py-2 px-3 font-mono text-2xs text-zinc-300">
                     <span className="bg-chrome-800 px-1.5 py-0.5 border border-chrome-750">
-                      {entry.reference_doc_id || 'MIG-INIT-20261108'}
+                      {entry.reference_doc_id || entry.reference_doc_type || '—'}
                     </span>
                   </td>
 
                   {/* Audit Notes */}
                   <td className="py-2 px-3 text-2xs text-zinc-400 max-w-xs truncate">
-                    {entry.notes || 'Automated ledger balance synchronization'}
+                    {entry.notes || '—'}
                   </td>
                 </tr>
               )
@@ -208,7 +303,7 @@ export default function InventoryLedgerPage() {
 
             {filteredEntries.length === 0 && !isLoading && (
               <tr>
-                <td colSpan={7} className="py-12 text-center text-xs text-zinc-500">
+                <td colSpan={8} className="py-12 text-center text-xs text-zinc-500">
                   No audit ledger transactions recorded matching filter.
                 </td>
               </tr>

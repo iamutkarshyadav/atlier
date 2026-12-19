@@ -1,6 +1,7 @@
 'use client'
 
-import React, { useCallback, useEffect, useMemo, useState } from 'react'
+import React, { Suspense, useCallback, useEffect, useMemo, useState } from 'react'
+import { useSearchParams } from 'next/navigation'
 import {
   AlertCircle,
   AlertTriangle,
@@ -23,10 +24,12 @@ import { createBrowserClient } from '@repo/supabase/browser'
 import type { Shelf, StoreLocation } from '@repo/supabase/utils'
 import { StatusBadge } from '@/components/ui/StatusBadge'
 import { SlideOverDrawer } from '@/components/ui/SlideOverDrawer'
+import { ConfirmModal } from '@/components/ui/ConfirmModal'
 import { useLocation } from '@/context/LocationContext'
 
 interface VariantOption {
   id: string
+  product_id?: string | null
   sku: string
   size: string | null
   title: string
@@ -70,6 +73,24 @@ interface ReceiveLineForm {
 type QueueTab = 'all' | 'outgoing' | 'incoming' | 'completed'
 
 export default function StockTransfersPage() {
+  return (
+    <Suspense
+      fallback={
+        <div className="p-8 text-xs font-mono text-zinc-500">
+          Loading inter-location transfers...
+        </div>
+      }
+    >
+      <StockTransfersContent />
+    </Suspense>
+  )
+}
+
+function StockTransfersContent() {
+  const searchParams = useSearchParams()
+  const urlSearch = searchParams?.get('search')?.trim() || ''
+  const urlProduct = searchParams?.get('product')?.trim() || ''
+
   const { activeLocationId, activeLocationCode } = useLocation()
 
   const [transfers, setTransfers] = useState<any[]>([])
@@ -80,7 +101,19 @@ export default function StockTransfersPage() {
   const [shelfStockMap, setShelfStockMap] = useState<Record<string, Record<string, number>>>({})
   const [isLoading, setIsLoading] = useState(true)
   const [activeTab, setActiveTab] = useState<QueueTab>('all')
+  const [searchFilter, setSearchFilter] = useState(urlSearch)
+  const [productFilter, setProductFilter] = useState(urlProduct)
   const [toast, setToast] = useState<{ kind: 'success' | 'error'; message: string } | null>(null)
+  const [pendingCancelTransfer, setPendingCancelTransfer] = useState<any | null>(null)
+  const prefilledProductRef = React.useRef<string | null>(null)
+
+  useEffect(() => {
+    setSearchFilter(urlSearch)
+  }, [urlSearch])
+
+  useEffect(() => {
+    setProductFilter(urlProduct)
+  }, [urlProduct])
 
   // Drawer 1: Multi-SKU Create Transfer
   const [createDrawerOpen, setCreateDrawerOpen] = useState(false)
@@ -123,7 +156,7 @@ export default function StockTransfersPage() {
         fetch('/api/admin/locations', { cache: 'no-store' }).then((r) => r.json()).catch(() => ({})),
         supabase
           .from('product_variants')
-          .select('id, sku, size, product:products(title)')
+          .select('id, product_id, sku, size, product:products(title)')
           .order('sku', { ascending: true })
           .limit(250),
       ])
@@ -132,6 +165,7 @@ export default function StockTransfersPage() {
       const locs: StoreLocation[] = Array.isArray(locRes?.locations) ? locRes.locations : []
       const vList: VariantOption[] = (varRes?.data || []).map((v: any) => ({
         id: v.id,
+        product_id: v.product_id,
         sku: v.sku,
         size: v.size,
         title: `${v.product?.title || 'Garment'} (${v.size || 'OS'} / ${v.sku})`,
@@ -153,22 +187,40 @@ export default function StockTransfersPage() {
         setDestLocationId((prev) => (prev && prev !== defaultSrc ? prev : defaultDst))
       }
 
+      const matchedVariant = urlProduct
+        ? vList.find((v) => v.product_id === urlProduct || v.id === urlProduct)
+        : undefined
+
       setDraftRows((prev) =>
-        prev.length === 0 && vList.length > 0
+        matchedVariant
           ? [
               {
                 rowKey: 'row-1',
-                variantId: vList[0].id,
+                variantId: matchedVariant.id,
                 sourceShelfId: '',
                 quantityRequested: 1,
               },
             ]
-          : prev
+          : prev.length === 0 && vList.length > 0
+            ? [
+                {
+                  rowKey: 'row-1',
+                  variantId: vList[0].id,
+                  sourceShelfId: '',
+                  quantityRequested: 1,
+                },
+              ]
+            : prev
       )
+
+      if (urlProduct && matchedVariant && prefilledProductRef.current !== urlProduct) {
+        prefilledProductRef.current = urlProduct
+        setCreateDrawerOpen(true)
+      }
     } finally {
       setIsLoading(false)
     }
-  }, [activeLocationId])
+  }, [activeLocationId, urlProduct])
 
   useEffect(() => {
     loadData()
@@ -208,9 +260,29 @@ export default function StockTransfersPage() {
     [sellableShelvesByLoc, shelfStockMap]
   )
 
-  // Filtered tabs
+  // Filtered tabs + deep-link query filters
   const filteredTransfers = useMemo(() => {
+    const q = searchFilter.trim().toLowerCase()
+    const prodQ = productFilter.trim().toLowerCase()
     return transfers.filter((trf) => {
+      if (q) {
+        const matchesNum = (trf.transfer_number || '').toLowerCase().includes(q)
+        const matchesStatus = (trf.status || '').toLowerCase().includes(q)
+        const matchesItems = (trf.items || []).some(
+          (it: any) =>
+            (it.variant?.sku || '').toLowerCase().includes(q) ||
+            (it.variant?.product?.title || '').toLowerCase().includes(q)
+        )
+        if (!matchesNum && !matchesStatus && !matchesItems) return false
+      }
+      if (prodQ) {
+        const matchesProduct = (trf.items || []).some(
+          (it: any) =>
+            String(it.variant_id || '').toLowerCase() === prodQ ||
+            String(it.variant?.product_id || '').toLowerCase() === prodQ
+        )
+        if (!matchesProduct) return false
+      }
       if (activeTab === 'outgoing') {
         const matchesLoc = !activeLocationId || trf.source_location_id === activeLocationId
         return matchesLoc && (trf.status === 'draft' || trf.status === 'requested' || trf.status === 'in_transit')
@@ -224,7 +296,7 @@ export default function StockTransfersPage() {
       }
       return true
     })
-  }, [transfers, activeTab, activeLocationId])
+  }, [transfers, activeTab, activeLocationId, searchFilter, productFilter])
 
   const incomingReadyCount = useMemo(() => {
     return transfers.filter(
@@ -510,7 +582,7 @@ export default function StockTransfersPage() {
     }
   }
 
-  const handleCancelDraft = async (trf: any) => {
+  const executeCancelDraft = async (trf: any) => {
     setCancellingId(trf.id)
     try {
       const res = await fetch(`/api/admin/transfers/${trf.id}`, {
@@ -775,7 +847,7 @@ export default function StockTransfersPage() {
                             Dispatch
                           </button>
                           <button
-                            onClick={() => handleCancelDraft(trf)}
+                            onClick={() => setPendingCancelTransfer(trf)}
                             disabled={cancellingId === trf.id}
                             className="px-2 py-1 text-2xs bg-chrome-950 text-zinc-400 border border-chrome-800 hover:text-rose-300 hover:border-rose-700/60 transition-colors"
                             title="Cancel draft transfer"
@@ -1387,6 +1459,22 @@ export default function StockTransfersPage() {
           </div>
         </form>
       </SlideOverDrawer>
+
+      <ConfirmModal
+        isOpen={Boolean(pendingCancelTransfer)}
+        title="Cancel Stock Transfer"
+        description={`Cancel draft transfer ${pendingCancelTransfer?.transfer_number || ''}? This transfer will move to Completed / Cancelled history and will not dispatch.`}
+        confirmLabel="Cancel Transfer"
+        variant="danger"
+        isLoading={Boolean(pendingCancelTransfer && cancellingId === pendingCancelTransfer.id)}
+        onConfirm={async () => {
+          if (!pendingCancelTransfer) return
+          const target = pendingCancelTransfer
+          setPendingCancelTransfer(null)
+          await executeCancelDraft(target)
+        }}
+        onCancel={() => setPendingCancelTransfer(null)}
+      />
     </div>
   )
 }
