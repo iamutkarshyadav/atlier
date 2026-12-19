@@ -30,6 +30,7 @@ export interface PosReceiptData {
     hsn?: string
   }>
   subtotal: number
+  discountAmount?: number
   cgst: number
   sgst: number
   igst?: number
@@ -127,6 +128,12 @@ export function PosReceiptModal({
               <span>Subtotal:</span>
               <span className="tabular-nums">₹{data.subtotal.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</span>
             </div>
+            {(data.discountAmount ?? 0) > 0 && (
+              <div className="flex justify-between text-zinc-700 font-semibold">
+                <span>Discount:</span>
+                <span className="tabular-nums">-₹{(data.discountAmount ?? 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}</span>
+              </div>
+            )}
             <div className="flex justify-between text-zinc-600">
               <span>CGST (6%):</span>
               <span className="tabular-nums">₹{data.cgst.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</span>

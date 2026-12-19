@@ -67,7 +67,7 @@ interface InventoryDataGridProps {
 
 export function InventoryDataGrid({
   initialProducts,
-  initialCategories = DEFAULT_CATEGORIES,
+  initialCategories = [],
   initialLocations = [],
 }: InventoryDataGridProps) {
   const searchParams = useSearchParams()
@@ -82,6 +82,37 @@ export function InventoryDataGrid({
   const [expandedProductIds, setExpandedProductIds] = useState<Set<string>>(
     new Set(initialProducts.slice(0, 3).map((p) => p.id))
   )
+
+  useEffect(() => {
+    setProducts(initialProducts)
+  }, [initialProducts])
+
+  useEffect(() => {
+    setCategoriesList(initialCategories.map(normalizeCategoryRow))
+  }, [initialCategories])
+
+  // Always fetch live inventory from API on mount & location change to bypass Next.js RSC router cache
+  useEffect(() => {
+    let active = true
+    async function syncLiveInventory() {
+      try {
+        const url = activeLocationId
+          ? `/api/admin/storefront-inventory?locationId=${encodeURIComponent(activeLocationId)}&includeInbound=true`
+          : '/api/admin/storefront-inventory?includeInbound=true'
+        const res = await fetch(url, { cache: 'no-store' })
+        const json = await res.json().catch(() => ({}))
+        if (active && res.ok && json.success && Array.isArray(json.products)) {
+          setProducts(json.products)
+        }
+      } catch {
+        // Keep current products on transient network failure
+      }
+    }
+    syncLiveInventory()
+    return () => {
+      active = false
+    }
+  }, [activeLocationId])
 
   // Workflow Queue Tabs ('all' | 'inbound' | 'published' | 'low_stock')
   const urlTab = searchParams?.get('tab')
@@ -573,6 +604,7 @@ export function InventoryDataGrid({
     delta: number
   ) => {
     setAdjustingVariantId(variantId)
+    const previousProducts = products
 
     // 1. Optimistic UI update
     setProducts((prev) =>
@@ -595,7 +627,10 @@ export function InventoryDataGrid({
     try {
       const apiRes = await fetch('/api/admin/storefront-inventory/adjust', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          'Idempotency-Key': `adj-${variantId}-${delta}-${Date.now()}`,
+        },
         body: JSON.stringify({
           variantId,
           delta,
@@ -605,7 +640,16 @@ export function InventoryDataGrid({
       })
       const res = await apiRes.json().catch(() => ({}))
 
-      if (apiRes.ok && res.success && res.newStock !== undefined) {
+      if (!apiRes.ok || !res.success) {
+        setProducts(previousProducts)
+        setClassificationBanner({
+          type: 'error',
+          message: res?.error || 'Failed to persist stock adjustment. Reverted.',
+        })
+        return
+      }
+
+      if (res.newStock !== undefined) {
         setProducts((prev) =>
           prev.map((prod) => {
             if (prod.id !== productId) return prod
@@ -622,7 +666,6 @@ export function InventoryDataGrid({
             }
           })
         )
-
         // Refresh multi-location levels & expanded shelf placements to stay 100% synced
         const supabase = createBrowserClient()
         const [levels, placements] = await Promise.all([
@@ -642,8 +685,12 @@ export function InventoryDataGrid({
           setVariantShelves((prev) => ({ ...prev, [variantId]: placements }))
         }
       }
-    } catch (err) {
-      console.warn('Stock adjustment exception:', err)
+    } catch (err: any) {
+      setProducts(previousProducts)
+      setClassificationBanner({
+        type: 'error',
+        message: err?.message || 'Network error adjusting stock. Reverted.',
+      })
     } finally {
       setAdjustingVariantId(null)
     }

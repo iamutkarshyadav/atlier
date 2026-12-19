@@ -61,6 +61,9 @@ export default function AdminReviewsPage() {
   // Rejection Modal state
   const [rejectModalId, setRejectModalId] = useState<string | null>(null)
   const [rejectionReason, setRejectionReason] = useState('')
+  const [page, setPage] = useState(1)
+  const [totalCount, setTotalCount] = useState(0)
+  const [errorBanner, setErrorBanner] = useState<string | null>(null)
 
   // Lightbox state
   const [lightboxUrl, setLightboxUrl] = useState<string | null>(null)
@@ -81,8 +84,11 @@ export default function AdminReviewsPage() {
 
   const fetchReviews = useCallback(async () => {
     setLoading(true)
+    setErrorBanner(null)
     try {
       const params = new URLSearchParams()
+      params.set('page', String(page))
+      params.set('limit', '20')
       if (activeTab !== 'all') {
         params.set('status', activeTab)
       }
@@ -100,18 +106,19 @@ export default function AdminReviewsPage() {
       }
 
       const res = await fetch(`/api/admin/reviews?${params.toString()}`)
-      if (res.ok) {
-        const data = await res.json()
-        if (data.success) {
-          setReviews(data.reviews || [])
-        }
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok || !data.success) {
+        setErrorBanner(data?.error || 'Failed to load customer reviews')
+      } else {
+        setReviews(data.reviews || [])
+        setTotalCount(Number(data.total ?? data.totalCount ?? (data.reviews || []).length))
       }
-    } catch (err) {
-      console.error('Failed to load reviews:', err)
+    } catch (err: any) {
+      setErrorBanner(err?.message || 'Network error loading customer reviews')
     } finally {
       setLoading(false)
     }
-  }, [activeTab, selectedRating, onlyBolt, onlyWithPhotos, searchQuery])
+  }, [activeTab, selectedRating, onlyBolt, onlyWithPhotos, searchQuery, page])
 
   useEffect(() => {
     fetchMetrics()
@@ -773,6 +780,33 @@ export default function AdminReviewsPage() {
                 Confirm Rejection
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Pagination Controls */}
+      {totalCount > 20 && (
+        <div className="flex items-center justify-between border-t border-chrome-800 pt-3 text-xs font-mono text-zinc-400">
+          <span>
+            Page {page} of {Math.max(1, Math.ceil(totalCount / 20))} ({totalCount} reviews)
+          </span>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              disabled={page <= 1}
+              onClick={() => setPage((p) => Math.max(1, p - 1))}
+              className="px-2.5 py-1 bg-chrome-900 border border-chrome-800 hover:bg-chrome-850 disabled:opacity-40"
+            >
+              Prev
+            </button>
+            <button
+              type="button"
+              disabled={page >= Math.ceil(totalCount / 20)}
+              onClick={() => setPage((p) => p + 1)}
+              className="px-2.5 py-1 bg-chrome-900 border border-chrome-800 hover:bg-chrome-850 disabled:opacity-40"
+            >
+              Next
+            </button>
           </div>
         </div>
       )}

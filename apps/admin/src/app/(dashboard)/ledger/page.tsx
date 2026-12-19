@@ -10,10 +10,7 @@ import {
   AlertCircle,
 } from 'lucide-react'
 import { Button } from '@repo/ui'
-import { createBrowserClient } from '@repo/supabase/browser'
 import {
-  getInventoryLedger,
-  getLocations,
   type InventoryLedgerEntry,
   type StoreLocation,
 } from '@repo/supabase/utils'
@@ -39,48 +36,21 @@ export default function InventoryLedgerPage() {
     setIsLoading(true)
     setLoadError(null)
     try {
-      const supabase = createBrowserClient()
-      const [entries, locs] = await Promise.all([
-        getInventoryLedger(supabase, {
-          locationId: activeLocationId,
-          limit: 200,
-        }),
-        getLocations(supabase),
-      ])
+      const params = new URLSearchParams({ limit: '200' })
+      if (activeLocationId) params.set('locationId', activeLocationId)
 
-      const variantIds = Array.from(
-        new Set(entries.map((e) => e.variant_id).filter(Boolean) as string[])
-      )
-      const shelfIds = Array.from(
-        new Set(
-          entries
-            .flatMap((e) => [e.from_shelf_id, e.to_shelf_id])
-            .filter(Boolean) as string[]
-        )
-      )
-
-      const [{ data: varRows }, { data: shelfRows }] = await Promise.all([
-        variantIds.length > 0
-          ? supabase.from('product_variants').select('id, sku, size').in('id', variantIds)
-          : Promise.resolve({ data: [] as any[] }),
-        shelfIds.length > 0
-          ? supabase.from('shelves').select('id, coordinate').in('id', shelfIds)
-          : Promise.resolve({ data: [] as any[] }),
-      ])
-
-      const skuByVariantId: Record<string, string> = {}
-      for (const v of varRows || []) {
-        skuByVariantId[v.id] = v.sku || v.id.slice(0, 8)
+      const res = await fetch(`/api/admin/ledger?${params.toString()}`, { cache: 'no-store' })
+      const json = await res.json().catch(() => ({}))
+      if (!res.ok || !json.success) {
+        throw new Error(json?.error || 'Failed to load inventory audit ledger')
       }
 
-      const shelfCoordById: Record<string, string> = {}
-      for (const s of shelfRows || []) {
-        shelfCoordById[s.id] = s.coordinate
-      }
-
-      setMeta({ skuByVariantId, shelfCoordById })
-      setLedgerEntries(entries)
-      setLocations(locs)
+      setMeta({
+        skuByVariantId: json.skuByVariantId || {},
+        shelfCoordById: json.shelfCoordById || {},
+      })
+      setLedgerEntries(json.entries || [])
+      setLocations(json.locations || [])
     } catch (err: any) {
       setLoadError(err?.message || 'Failed to load inventory audit ledger')
     } finally {

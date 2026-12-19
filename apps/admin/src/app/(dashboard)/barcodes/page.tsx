@@ -135,7 +135,20 @@ export default function BarcodeStudioPage() {
     }
 
     loadData()
-  }, [selectedLocationCode])
+  }, [])
+
+  // Reload shelves only when selectedLocationCode changes
+  useEffect(() => {
+    if (!selectedLocationCode || locations.length === 0) return
+    const targetLoc = locations.find((l) => l.code === selectedLocationCode) || locations[0]
+    if (!targetLoc) return
+    getLocationShelves(createBrowserClient(), targetLoc.id).then((locShelves) => {
+      setShelves(locShelves)
+      if (locShelves.length > 0) {
+        setSelectedShelfId(locShelves[0]!.id)
+      }
+    })
+  }, [selectedLocationCode, locations])
 
   // Handle Product Change
   const handleProductChange = async (productId: string) => {
@@ -715,7 +728,13 @@ export default function BarcodeStudioPage() {
               Vector Barcode Payload Rendering
             </span>
 
-            <div className="p-6 bg-white border border-zinc-300 shadow-xl flex flex-col items-center justify-center min-w-[280px]">
+            <div
+              className={`p-6 border shadow-xl flex flex-col items-center justify-center min-w-[280px] ${
+                barcodeTheme === 'terminal'
+                  ? 'bg-chrome-950 border-chrome-750'
+                  : 'bg-white border-zinc-300'
+              }`}
+            >
               <Barcode
                 value={customPayload || 'ATELIER-01'}
                 height={barcodeHeight}

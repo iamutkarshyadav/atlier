@@ -902,7 +902,7 @@ export function PurchaseOrdersWorkbench({
 
                   {/* Committed Value */}
                   <td className="py-2.5 px-3 text-right font-bold text-zinc-100 tabular-nums">
-                    ${Number(po.total_amount).toFixed(2)}
+                    ₹{Number(po.total_amount).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                   </td>
 
                   {/* Status */}
@@ -1557,28 +1557,30 @@ export function PurchaseOrdersWorkbench({
                       </div>
 
                       {/* Accepted / Rejected verification */}
+                      {(() => {
+                        const pendingQty = Math.max(0, item.orderedQty - (item.receivedSoFar || 0))
+                        return (
                       <div className="flex items-center gap-3">
                         <div className="text-right">
                           <label className="text-3xs text-emerald-400 font-semibold block">Accepted</label>
                           <input
                             type="number"
                             min="0"
-                            max={item.orderedQty}
+                            max={pendingQty}
                             value={item.acceptedQty}
                             onChange={(e) => {
-                              const val = parseInt(e.target.value, 10) || 0
+                              const rawVal = parseInt(e.target.value, 10) || 0
+                              const val = Math.min(Math.max(0, rawVal), pendingQty)
                               setGrnItems((prev) =>
                                 prev.map((it, i) => {
                                   if (i !== idx) return it
-                                  // Update accepted and re-adjust warehouse allocation default
-                                  const updatedAllocs = it.allocations.map((a, aIdx) => {
-                                    if (aIdx === 0) return { ...a, qty: val }
-                                    return { ...a, qty: 0 }
-                                  })
+                                  const updatedAllocs = it.allocations.map((a, aIdx) =>
+                                    aIdx === 0 ? { ...a, qty: val } : { ...a, qty: 0 }
+                                  )
                                   return {
                                     ...it,
                                     acceptedQty: val,
-                                    rejectedQty: Math.max(0, it.orderedQty - val),
+                                    rejectedQty: Math.max(0, pendingQty - val),
                                     allocations: updatedAllocs,
                                   }
                                 })
@@ -1593,22 +1595,33 @@ export function PurchaseOrdersWorkbench({
                           <input
                             type="number"
                             min="0"
-                            max={item.orderedQty}
+                            max={pendingQty}
                             value={item.rejectedQty}
                             onChange={(e) => {
-                              const val = parseInt(e.target.value, 10) || 0
+                              const rawVal = parseInt(e.target.value, 10) || 0
+                              const val = Math.min(Math.max(0, rawVal), pendingQty)
+                              const nextAccepted = Math.max(0, pendingQty - val)
                               setGrnItems((prev) =>
-                                prev.map((it, i) =>
-                                  i === idx
-                                    ? { ...it, rejectedQty: val, acceptedQty: Math.max(0, it.orderedQty - val) }
-                                    : it
-                                )
+                                prev.map((it, i) => {
+                                  if (i !== idx) return it
+                                  const updatedAllocs = it.allocations.map((a, aIdx) =>
+                                    aIdx === 0 ? { ...a, qty: nextAccepted } : { ...a, qty: 0 }
+                                  )
+                                  return {
+                                    ...it,
+                                    rejectedQty: val,
+                                    acceptedQty: nextAccepted,
+                                    allocations: updatedAllocs,
+                                  }
+                                })
                               )
                             }}
                             className="w-16 bg-chrome-900 border border-rose-800/60 text-rose-400 px-2 py-0.5 text-xs text-center font-mono font-bold"
                           />
                         </div>
                       </div>
+                        )
+                      })()}
                     </div>
 
                     {/* Split Allocation Presets & Balance Bar */}

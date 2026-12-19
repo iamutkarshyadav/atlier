@@ -237,7 +237,11 @@ export async function POST(req: NextRequest) {
           .single()
 
         if (error) {
-          tableSaveFailed = true
+          if (error.code === '42P01' || error.code === 'PGRST205') {
+            tableSaveFailed = true
+          } else {
+            return NextResponse.json({ success: false, error: error.message }, { status: 400 })
+          }
         } else {
           savedId = data.id
         }
@@ -249,7 +253,11 @@ export async function POST(req: NextRequest) {
           .single()
 
         if (error) {
-          tableSaveFailed = true
+          if (error.code === '42P01' || error.code === 'PGRST205') {
+            tableSaveFailed = true
+          } else {
+            return NextResponse.json({ success: false, error: error.message }, { status: 400 })
+          }
         } else {
           savedId = data.id
         }

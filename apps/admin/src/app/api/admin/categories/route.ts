@@ -191,6 +191,34 @@ export async function DELETE(req: NextRequest) {
     const supabase = createServiceRoleClient()
     const { id } = query.data
 
+    const [{ count: childCount }, { count: prodCount }] = await Promise.all([
+      supabase.from('categories').select('id', { count: 'exact', head: true }).eq('parent_id', id),
+      supabase
+        .from('products')
+        .select('id', { count: 'exact', head: true })
+        .or(`category_id.eq.${id},subcategory_id.eq.${id}`),
+    ])
+
+    if ((childCount ?? 0) > 0) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: `Cannot delete category with ${childCount} child subcategory(ies). Delete or reassign them first.`,
+        },
+        { status: 409 }
+      )
+    }
+
+    if ((prodCount ?? 0) > 0) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: `Cannot delete category referenced by ${prodCount} product(s). Reassign products first.`,
+        },
+        { status: 409 }
+      )
+    }
+
     const { error } = await supabase.from('categories').delete().eq('id', id)
     if (error) {
       return NextResponse.json({ success: false, error: error.message }, { status: 500 })

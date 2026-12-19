@@ -25,22 +25,12 @@ import {
   Button,
   Badge,
 } from '@repo/ui'
-import { createBrowserClient } from '@repo/supabase/browser'
 import {
-  getBoltPincodes,
-  createBoltPincode,
-  updateBoltPincode,
-  deleteBoltPincode,
-  getBoltTimeslots,
-  createBoltTimeslot,
-  updateBoltTimeslot,
-  deleteBoltTimeslot,
-  getLocations,
   type BoltPincode,
   type BoltTimeslot,
   type StoreLocation,
 } from '@repo/supabase/utils'
-import { triggerStorefrontRevalidation } from '@/lib/revalidate'
+import { ConfirmModal } from '@/components/ui/ConfirmModal'
 
 export default function BoltControlCenterPage() {
   const [activeTab, setActiveTab] = useState<'pincodes' | 'timeslots'>('pincodes')
@@ -66,15 +56,25 @@ export default function BoltControlCenterPage() {
   const [slotCutoff, setSlotCutoff] = useState('09:00:00')
   const [slotCapacity, setSlotCapacity] = useState('15')
 
+  // Delete Confirmation Modal State
+  const [pendingDelete, setPendingDelete] = useState<{
+    kind: 'pincode' | 'timeslot'
+    id: string
+    label: string
+  } | null>(null)
+  const [isDeleting, setIsDeleting] = useState(false)
+
   const loadAll = async () => {
     setIsLoading(true)
     try {
-      const supabase = createBrowserClient()
-      const [pins, slots, locs] = await Promise.all([
-        getBoltPincodes(supabase),
-        getBoltTimeslots(supabase),
-        getLocations(supabase),
-      ])
+      const res = await fetch('/api/admin/bolt', { cache: 'no-store' })
+      const json = await res.json().catch(() => ({}))
+      if (!res.ok || !json.success) {
+        throw new Error(json.error || 'Failed to load Bolt configuration')
+      }
+      const pins = json.pincodes || []
+      const slots = json.timeslots || []
+      const locs = json.locations || []
       setPincodes(pins)
       setTimeslots(slots)
       setLocations(locs)
@@ -101,20 +101,24 @@ export default function BoltControlCenterPage() {
       return
     }
 
-    const supabase = createBrowserClient()
-    const { data, error } = await createBoltPincode(supabase, {
-      pincode: cleanPin,
-      city: pinCity.trim(),
-      state: pinState.trim(),
-      hub_location_id: pinHubId || null,
-      max_daily_orders: parseInt(pinMaxOrders, 10) || 50,
-      is_active: true,
+    const res = await fetch('/api/admin/bolt', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        kind: 'pincode',
+        pincode: cleanPin,
+        city: pinCity.trim(),
+        state: pinState.trim() || 'Karnataka',
+        hub_location_id: pinHubId || null,
+        max_daily_orders: parseInt(pinMaxOrders, 10) || 50,
+        is_active: true,
+      }),
     })
+    const json = await res.json().catch(() => ({}))
 
-    if (error) {
-      setFeedback({ type: 'error', message: error })
+    if (!res.ok || !json.success) {
+      setFeedback({ type: 'error', message: json.error || 'Failed to create PIN code' })
     } else {
-      await triggerStorefrontRevalidation({ path: '/' })
       setFeedback({ type: 'success', message: `PIN code ${cleanPin} provisioned for Bolt Try-On!` })
       setPinCode('')
       setIsAddingPin(false)
@@ -123,15 +127,20 @@ export default function BoltControlCenterPage() {
   }
 
   const handleTogglePincode = async (pin: BoltPincode) => {
-    const nextState = !pin.is_active
+    const prevState = pin.is_active
+    const nextState = !prevState
     setPincodes((prev) => prev.map((p) => (p.id === pin.id ? { ...p, is_active: nextState } : p)))
 
-    const supabase = createBrowserClient()
-    const { success, error } = await updateBoltPincode(supabase, pin.id, { is_active: nextState })
-    if (!success) {
-      setFeedback({ type: 'error', message: error || 'Failed to toggle pincode' })
+    const res = await fetch('/api/admin/bolt', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ kind: 'pincode', id: pin.id, is_active: nextState }),
+    })
+    const json = await res.json().catch(() => ({}))
+    if (!res.ok || !json.success) {
+      setPincodes((prev) => prev.map((p) => (p.id === pin.id ? { ...p, is_active: prevState } : p)))
+      setFeedback({ type: 'error', message: json.error || 'Failed to toggle pincode' })
     } else {
-      await triggerStorefrontRevalidation({ path: '/' })
       setFeedback({
         type: 'success',
         message: `PIN ${pin.pincode} ${nextState ? 'activated' : 'paused'}. Storefront live check updated.`,
@@ -139,18 +148,8 @@ export default function BoltControlCenterPage() {
     }
   }
 
-  const handleDeletePincode = async (id: string, code: string) => {
-    if (!confirm(`Remove PIN code ${code} from Bolt serviceability?`)) return
-
-    const supabase = createBrowserClient()
-    const { success, error } = await deleteBoltPincode(supabase, id)
-    if (!success) {
-      setFeedback({ type: 'error', message: error || 'Failed to delete pincode' })
-    } else {
-      await triggerStorefrontRevalidation({ path: '/' })
-      setPincodes((prev) => prev.filter((p) => p.id !== id))
-      setFeedback({ type: 'success', message: `PIN ${code} deleted.` })
-    }
+  const handleDeletePincode = (id: string, code: string) => {
+    setPendingDelete({ kind: 'pincode', id, label: `PIN code ${code}` })
   }
 
   // Timeslot Handlers
@@ -158,20 +157,24 @@ export default function BoltControlCenterPage() {
     e.preventDefault()
     if (!slotLabel.trim()) return
 
-    const supabase = createBrowserClient()
-    const { data, error } = await createBoltTimeslot(supabase, {
-      label: slotLabel.trim(),
-      slot_start: slotStart,
-      slot_end: slotEnd,
-      cutoff_time: slotCutoff,
-      max_daily_capacity: parseInt(slotCapacity, 10) || 15,
-      is_active: true,
+    const res = await fetch('/api/admin/bolt', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        kind: 'timeslot',
+        label: slotLabel.trim(),
+        slot_start: slotStart,
+        slot_end: slotEnd,
+        cutoff_time: slotCutoff,
+        max_daily_capacity: parseInt(slotCapacity, 10) || 15,
+        is_active: true,
+      }),
     })
+    const json = await res.json().catch(() => ({}))
 
-    if (error) {
-      setFeedback({ type: 'error', message: error })
+    if (!res.ok || !json.success) {
+      setFeedback({ type: 'error', message: json.error || 'Failed to create timeslot' })
     } else {
-      await triggerStorefrontRevalidation({ path: '/' })
       setFeedback({ type: 'success', message: `Timeslot "${slotLabel}" activated on checkout!` })
       setSlotLabel('')
       setIsAddingSlot(false)
@@ -180,15 +183,20 @@ export default function BoltControlCenterPage() {
   }
 
   const handleToggleTimeslot = async (slot: BoltTimeslot) => {
-    const nextState = !slot.is_active
+    const prevState = slot.is_active
+    const nextState = !prevState
     setTimeslots((prev) => prev.map((s) => (s.id === slot.id ? { ...s, is_active: nextState } : s)))
 
-    const supabase = createBrowserClient()
-    const { success, error } = await updateBoltTimeslot(supabase, slot.id, { is_active: nextState })
-    if (!success) {
-      setFeedback({ type: 'error', message: error || 'Failed to toggle timeslot' })
+    const res = await fetch('/api/admin/bolt', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ kind: 'timeslot', id: slot.id, is_active: nextState }),
+    })
+    const json = await res.json().catch(() => ({}))
+    if (!res.ok || !json.success) {
+      setTimeslots((prev) => prev.map((s) => (s.id === slot.id ? { ...s, is_active: prevState } : s)))
+      setFeedback({ type: 'error', message: json.error || 'Failed to toggle timeslot' })
     } else {
-      await triggerStorefrontRevalidation({ path: '/' })
       setFeedback({
         type: 'success',
         message: `Timeslot "${slot.label}" ${nextState ? 'enabled' : 'paused'} for customer checkout.`,
@@ -196,17 +204,33 @@ export default function BoltControlCenterPage() {
     }
   }
 
-  const handleDeleteTimeslot = async (id: string, label: string) => {
-    if (!confirm(`Delete timeslot "${label}"?`)) return
+  const handleDeleteTimeslot = (id: string, label: string) => {
+    setPendingDelete({ kind: 'timeslot', id, label: `timeslot "${label}"` })
+  }
 
-    const supabase = createBrowserClient()
-    const { success, error } = await deleteBoltTimeslot(supabase, id)
-    if (!success) {
-      setFeedback({ type: 'error', message: error || 'Failed to delete timeslot' })
-    } else {
-      await triggerStorefrontRevalidation({ path: '/' })
-      setTimeslots((prev) => prev.filter((s) => s.id !== id))
-      setFeedback({ type: 'success', message: `Timeslot "${label}" deleted.` })
+  const executeConfirmedDelete = async () => {
+    if (!pendingDelete) return
+    setIsDeleting(true)
+    try {
+      const res = await fetch('/api/admin/bolt', {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ kind: pendingDelete.kind, id: pendingDelete.id }),
+      })
+      const json = await res.json().catch(() => ({}))
+      if (!res.ok || !json.success) {
+        setFeedback({ type: 'error', message: json.error || 'Delete failed' })
+      } else {
+        if (pendingDelete.kind === 'pincode') {
+          setPincodes((prev) => prev.filter((p) => p.id !== pendingDelete.id))
+        } else {
+          setTimeslots((prev) => prev.filter((s) => s.id !== pendingDelete.id))
+        }
+        setFeedback({ type: 'success', message: `${pendingDelete.label} deleted.` })
+      }
+    } finally {
+      setIsDeleting(false)
+      setPendingDelete(null)
     }
   }
 
@@ -337,6 +361,19 @@ export default function BoltControlCenterPage() {
                     type="text"
                     value={pinCity}
                     onChange={(e) => setPinCity(e.target.value)}
+                    className="w-full h-9 bg-chrome-950 border border-chrome-800 px-3 text-zinc-100 focus:border-amber-400 focus:outline-none"
+                    required
+                  />
+                </div>
+
+                <div>
+                  <label className="text-3xs uppercase tracking-wider text-zinc-400 font-semibold block mb-1">
+                    State *
+                  </label>
+                  <input
+                    type="text"
+                    value={pinState}
+                    onChange={(e) => setPinState(e.target.value)}
                     className="w-full h-9 bg-chrome-950 border border-chrome-800 px-3 text-zinc-100 focus:border-amber-400 focus:outline-none"
                     required
                   />
@@ -541,6 +578,20 @@ export default function BoltControlCenterPage() {
 
                 <div>
                   <label className="text-3xs uppercase tracking-wider text-zinc-400 font-semibold block mb-1">
+                    Cutoff Time
+                  </label>
+                  <input
+                    type="time"
+                    step="1"
+                    value={slotCutoff}
+                    onChange={(e) => setSlotCutoff(e.target.value)}
+                    className="w-full h-9 bg-chrome-950 border border-chrome-800 px-3 text-zinc-100 focus:border-amber-400 focus:outline-none"
+                    required
+                  />
+                </div>
+
+                <div>
+                  <label className="text-3xs uppercase tracking-wider text-zinc-400 font-semibold block mb-1">
                     Max Appointments
                   </label>
                   <input
@@ -639,6 +690,17 @@ export default function BoltControlCenterPage() {
           </div>
         </div>
       )}
+
+      <ConfirmModal
+        isOpen={Boolean(pendingDelete)}
+        onCancel={() => setPendingDelete(null)}
+        onConfirm={executeConfirmedDelete}
+        title="Remove Bolt Configuration"
+        description={`Are you sure you want to remove ${pendingDelete?.label || 'this entry'} from Bolt 45-Min Try-On serviceability?`}
+        confirmLabel="Remove"
+        variant="danger"
+        isLoading={isDeleting}
+      />
     </div>
   )
 }

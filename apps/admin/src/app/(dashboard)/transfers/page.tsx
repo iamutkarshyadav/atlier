@@ -268,7 +268,7 @@ function StockTransfersContent() {
       if (q) {
         const matchesNum = (trf.transfer_number || '').toLowerCase().includes(q)
         const matchesStatus = (trf.status || '').toLowerCase().includes(q)
-        const matchesItems = (trf.items || []).some(
+        const matchesItems = (trf.stock_transfer_items || []).some(
           (it: any) =>
             (it.variant?.sku || '').toLowerCase().includes(q) ||
             (it.variant?.product?.title || '').toLowerCase().includes(q)
@@ -276,7 +276,7 @@ function StockTransfersContent() {
         if (!matchesNum && !matchesStatus && !matchesItems) return false
       }
       if (prodQ) {
-        const matchesProduct = (trf.items || []).some(
+        const matchesProduct = (trf.stock_transfer_items || []).some(
           (it: any) =>
             String(it.variant_id || '').toLowerCase() === prodQ ||
             String(it.variant?.product_id || '').toLowerCase() === prodQ

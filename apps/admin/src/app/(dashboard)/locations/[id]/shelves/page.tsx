@@ -2,7 +2,7 @@
 
 import React, { useEffect, useState, useMemo } from 'react'
 import Link from 'next/link'
-import { useParams, useRouter } from 'next/navigation'
+import { useParams, useRouter, useSearchParams } from 'next/navigation'
 import {
   Warehouse,
   ArrowLeft,
@@ -156,17 +156,47 @@ export default function LocationShelvesWmsPage() {
   const [isCycleBusy, setIsCycleBusy] = useState(false)
   const [cycleError, setCycleError] = useState<string | null>(null)
   const [cycleSuccess, setCycleSuccess] = useState<string | null>(null)
+  const [loadError, setLoadError] = useState<string | null>(null)
+  const searchParams = useSearchParams()
+  const deepLinkedShelf = searchParams?.get('shelf') || ''
+
+  useEffect(() => {
+    if (!deepLinkedShelf || shelves.length === 0) return
+    const target = shelves.find(
+      (s) => s.coordinate.toLowerCase() === deepLinkedShelf.toLowerCase() || s.id === deepLinkedShelf
+    )
+    if (target) {
+      setSelectedZone(target.zone_id || 'ALL')
+      setActiveShelf(target)
+      setSelectedVariantId(target.items?.[0]?.variant_id || '')
+      setDestShelfId('')
+      setMoveQuantity('1')
+      setRelocateDrawerOpen(true)
+    }
+  }, [deepLinkedShelf, shelves])
 
   const loadLocationData = async () => {
     if (!locationId) return
     setIsLoading(true)
+    setLoadError(null)
     try {
-      const [locRes, shRes, repRes, ccRes] = await Promise.all([
-        fetch(`/api/admin/locations?id=${encodeURIComponent(locationId)}`).then((r) => r.json()).catch(() => ({})),
-        fetch(`/api/admin/shelves?locationId=${encodeURIComponent(locationId)}`).then((r) => r.json()).catch(() => ({ shelves: [] })),
-        fetch(`/api/admin/replenishment?locationId=${encodeURIComponent(locationId)}&status=open`).then((r) => r.json()).catch(() => ({ tasks: [] })),
-        fetch(`/api/admin/cycle-counts?locationId=${encodeURIComponent(locationId)}`).then((r) => r.json()).catch(() => ({ sessions: [] })),
+      const [locRaw, shRaw, repRaw, ccRaw] = await Promise.all([
+        fetch(`/api/admin/locations?id=${encodeURIComponent(locationId)}`),
+        fetch(`/api/admin/shelves?locationId=${encodeURIComponent(locationId)}`),
+        fetch(`/api/admin/replenishment?locationId=${encodeURIComponent(locationId)}&status=open`),
+        fetch(`/api/admin/cycle-counts?locationId=${encodeURIComponent(locationId)}`),
       ])
+
+      const [locRes, shRes, repRes, ccRes] = await Promise.all([
+        locRaw.json().catch(() => ({})),
+        shRaw.json().catch(() => ({ shelves: [] })),
+        repRaw.json().catch(() => ({ tasks: [] })),
+        ccRaw.json().catch(() => ({ sessions: [] })),
+      ])
+
+      if (!locRaw.ok || !shRaw.ok) {
+        setLoadError(locRes?.error || shRes?.error || 'Failed to load location shelves telemetry')
+      }
 
       if (locRes?.location) {
         setLocation(locRes.location)
@@ -827,6 +857,9 @@ export default function LocationShelvesWmsPage() {
                         <button
                           onClick={() => {
                             setActiveShelf(sh)
+                            setSelectedVariantId(sh.items?.[0]?.variant_id || '')
+                            setDestShelfId('')
+                            setMoveQuantity('1')
                             setRelocateDrawerOpen(true)
                           }}
                           className="px-2 py-1 text-2xs bg-chrome-800 hover:bg-chrome-750 text-zinc-200 border border-chrome-700 transition-colors flex items-center gap-1"

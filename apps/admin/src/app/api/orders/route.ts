@@ -22,7 +22,9 @@ const createOrderSchema = z.object({
 const patchOrderSchema = z
   .object({
     orderId: uuidSchema,
-    status: z.string().trim().min(1).max(64).optional(),
+    status: z
+      .enum(['pending', 'processing', 'out_for_delivery', 'delivered', 'cancelled'])
+      .optional(),
     courierId: z.union([uuidSchema, z.literal('unassigned'), z.null()]).optional(),
     deliveryNotes: z.string().trim().max(1000).nullable().optional(),
   })
@@ -30,13 +32,19 @@ const patchOrderSchema = z
     message: 'Either status or courierId must be provided',
   })
 
-export async function GET() {
+export async function GET(req: NextRequest) {
   try {
     const auth = await requireAdminStaff()
     if (!auth.ok) return auth.response
 
+    const { searchParams } = new URL(req.url)
+    const rawLimit = parseInt(searchParams.get('limit') || '250', 10)
+    const rawOffset = parseInt(searchParams.get('offset') || '0', 10)
+    const limit = Number.isFinite(rawLimit) ? Math.min(Math.max(rawLimit, 1), 1000) : 250
+    const offset = Number.isFinite(rawOffset) ? Math.max(rawOffset, 0) : 0
+
     const adminClient = createServiceRoleClient()
-    const orders = (await getAllOrders(adminClient)) as any[]
+    const orders = (await getAllOrders(adminClient, { limit, offset })) as any[]
 
     return NextResponse.json({ success: true, orders })
   } catch (err: any) {

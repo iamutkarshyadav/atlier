@@ -4,6 +4,7 @@ import { getStorefrontPopups, saveStorefrontPopup } from '@repo/supabase'
 import { z } from 'zod'
 import { requireAdminStaff } from '@/lib/adminAuth'
 import { parseJsonBody } from '@/lib/validation'
+import { triggerStorefrontRevalidation } from '@/lib/revalidate'
 
 export const dynamic = 'force-dynamic'
 
@@ -47,6 +48,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ success: false, error: result.error }, { status: 400 })
     }
 
+    triggerStorefrontRevalidation({ path: '/' }).catch(() => {})
     return NextResponse.json({ success: true, popup: result.popup }, { status: 201 })
   } catch (err: any) {
     return NextResponse.json(

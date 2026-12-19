@@ -68,6 +68,7 @@ export async function GET(req: NextRequest) {
           target_shelf:shelves(id, coordinate, barcode)
         )
       `)
+      .neq('status', 'draft')
       .order('received_at', { ascending: false })
       .limit(100)
 
@@ -107,9 +108,16 @@ export async function GET(req: NextRequest) {
       })
       .filter((sh) => !NON_PUTAWAY_ZONES.has(sh.zone_type))
 
+    if (shipmentsRes.error) {
+      return NextResponse.json(
+        { success: false, error: shipmentsRes.error.message },
+        { status: 400 }
+      )
+    }
+
     return NextResponse.json({
       success: true,
-      shipments: shipmentsRes.error ? [] : shipmentsRes.data || [],
+      shipments: shipmentsRes.data || [],
       suppliers: suppliersRes.data || [],
       locations: locsRes.data || [],
       shelves: sellableShelves,

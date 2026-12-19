@@ -51,7 +51,7 @@ export async function GET(
       headers: {
         'Content-Type': 'application/pdf',
         'Content-Disposition': `${disposition}; filename="Atelier-Gustavo-Invoice-${invoiceNum}.pdf"`,
-        'Cache-Control': 'public, max-age=3600, s-maxage=3600',
+        'Cache-Control': 'private, no-store',
       },
     })
   } catch (error: any) {

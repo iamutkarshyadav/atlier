@@ -37,9 +37,10 @@ import {
 } from '@repo/supabase/utils'
 import { triggerStorefrontRevalidation } from '@/lib/revalidate'
 import { TokenStudio } from '@/components/cms/TokenStudio'
+import { LayoutBuilder } from '@/components/cms/LayoutBuilder'
 
 export default function StorefrontCMSCommandCenter() {
-  const [activeTab, setActiveTab] = useState<'announcement' | 'hero_carousel' | 'homepage_sections' | 'tokens_studio'>('announcement')
+  const [activeTab, setActiveTab] = useState<'announcement' | 'hero_carousel' | 'homepage_sections' | 'tokens_studio' | 'layout_builder'>('announcement')
   const [loading, setLoading] = useState(false)
   const [revalidating, setRevalidating] = useState(false)
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null)
@@ -381,6 +382,18 @@ export default function StorefrontCMSCommandCenter() {
         >
           <Palette className="w-3.5 h-3.5" />
           <span>4. Theme Tokens</span>
+        </button>
+
+        <button
+          onClick={() => setActiveTab('layout_builder')}
+          className={`flex items-center gap-2 px-5 py-2.5 text-2xs font-bold uppercase tracking-wider transition-colors border-b-2 whitespace-nowrap ${
+            activeTab === 'layout_builder'
+              ? 'border-cyan-400 text-cyan-400 bg-chrome-900'
+              : 'border-transparent text-zinc-400 hover:text-zinc-200'
+          }`}
+        >
+          <Sliders className="w-3.5 h-3.5" />
+          <span>5. Page Layout Builder</span>
         </button>
       </div>
 
@@ -828,6 +841,9 @@ export default function StorefrontCMSCommandCenter() {
 
       {/* TAB 4: THEME DESIGN TOKENS */}
       {activeTab === 'tokens_studio' && <TokenStudio />}
+
+      {/* TAB 5: VISUAL PAGE LAYOUT BUILDER */}
+      {activeTab === 'layout_builder' && <LayoutBuilder />}
     </div>
   )
 }

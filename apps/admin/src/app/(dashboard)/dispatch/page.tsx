@@ -792,7 +792,10 @@ function OutboundDispatchWorkbench() {
     try {
       const res = await fetch('/api/admin/dispatch', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          'Idempotency-Key': `batch-pick-${orderId}-${currentToteId}`,
+        },
         body: JSON.stringify({
           action: 'pick_order_batch',
           orderId,
@@ -826,9 +829,14 @@ function OutboundDispatchWorkbench() {
       recipientName: activePackingOrder.shipping_address?.split(',')[0] || 'Client',
       recipientPhone: activePackingOrder.shipping_address_json?.phone || '+91',
       addressLine1: activePackingOrder.shipping_address || 'Address on dossier',
-      city: activePackingOrder.bolt_pincode ? 'Metro Hub' : 'India',
-      state: '',
-      pincode: activePackingOrder.bolt_pincode || '560038',
+      city:
+        activePackingOrder.shipping_address_json?.city ||
+        (activePackingOrder.bolt_pincode ? 'Metro Hub' : 'India'),
+      state: activePackingOrder.shipping_address_json?.state || '',
+      pincode:
+        activePackingOrder.shipping_address_json?.pincode ||
+        activePackingOrder.bolt_pincode ||
+        '',
       weightKg: parseFloat(packageWeightKg) || 1.25,
       itemCount: activePackingOrder.order_items?.length || 1,
     })
@@ -842,7 +850,10 @@ function OutboundDispatchWorkbench() {
     try {
       const res = await fetch('/api/admin/dispatch', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          'Idempotency-Key': `pack-${activePackingOrder.id}-${awbCode}`,
+        },
         body: JSON.stringify({
           action: 'pack_and_dispatch',
           orderId: activePackingOrder.id,
@@ -874,7 +885,10 @@ function OutboundDispatchWorkbench() {
     try {
       const res = await fetch('/api/admin/returns', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          'Idempotency-Key': `bolt-return-${item.orderItemId}-${item.qcCondition}`,
+        },
         body: JSON.stringify({
           stream: 'bolt',
           orderId: item.orderId,
@@ -913,7 +927,10 @@ function OutboundDispatchWorkbench() {
     try {
       const res = await fetch('/api/admin/returns', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          'Idempotency-Key': `sf-return-${row.id}-${action}`,
+        },
         body: JSON.stringify({
           stream: 'storefront',
           returnRequestId: row.id,
@@ -950,7 +967,10 @@ function OutboundDispatchWorkbench() {
     try {
       const res = await fetch('/api/admin/quarantine', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          'Idempotency-Key': `qrn-${action}-${row.id}-${row.releaseQty}-${Date.now()}`,
+        },
         body: JSON.stringify({
           action,
           locationId: row.locationId,
@@ -2242,6 +2262,7 @@ function OutboundDispatchWorkbench() {
                             size="sm"
                             onClick={() => handleQuarantineAction(row, 'release')}
                             isLoading={isBusy}
+                            disabled={isBusy || !row.targetShelfId}
                             className="h-6 px-2.5 text-3xs border-emerald-500/70 text-emerald-300 hover:bg-emerald-950/40"
                           >
                             Release to Sellable

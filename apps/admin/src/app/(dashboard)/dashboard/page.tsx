@@ -88,7 +88,13 @@ export default function DashboardOverviewPage() {
     (o) => o.status === 'pending' || o.status === 'processing' || o.status === 'out_for_delivery'
   ).length
   const lowStockItems = products.filter((p) => {
-    const qty = typeof (p as any).local_stock === 'number' ? (p as any).local_stock : p.stock
+    if ((p as any).is_archived) return false
+    const qty =
+      typeof (p as any).local_stock === 'number'
+        ? (p as any).local_stock
+        : typeof (p as any).totalVariantStock === 'number'
+          ? (p as any).totalVariantStock
+          : p.stock
     return qty <= 5
   })
   const activeNodesCount = locations.filter((l) => l.is_active !== false).length
@@ -217,7 +223,14 @@ export default function DashboardOverviewPage() {
           </div>
 
           <div className="divide-y divide-chrome-800 flex-1 overflow-y-auto max-h-[460px]">
-            {scopedOrders.slice(0, 8).map((ord) => {
+            {isLoading && scopedOrders.length === 0 ? (
+              <div className="p-4 space-y-2.5 animate-pulse">
+                {[1, 2, 3, 4].map((n) => (
+                  <div key={n} className="h-10 bg-chrome-850/70 border border-chrome-800" />
+                ))}
+              </div>
+            ) : (
+              scopedOrders.slice(0, 8).map((ord) => {
               const isPOS = ord.order_number?.startsWith('POS-')
               return (
                 <div
@@ -249,7 +262,8 @@ export default function DashboardOverviewPage() {
                   </div>
                 </div>
               )
-            })}
+            })
+            )}
 
             {scopedOrders.length === 0 && !isLoading && (
               <div className="p-8 text-center text-xs text-zinc-500">
@@ -275,8 +289,21 @@ export default function DashboardOverviewPage() {
           </div>
 
           <div className="divide-y divide-chrome-800 flex-1 overflow-y-auto max-h-[460px]">
-            {lowStockItems.length > 0 ? (
-              lowStockItems.map((prod) => (
+            {isLoading && lowStockItems.length === 0 ? (
+              <div className="p-4 space-y-2.5 animate-pulse">
+                {[1, 2, 3, 4].map((n) => (
+                  <div key={n} className="h-10 bg-chrome-850/70 border border-chrome-800" />
+                ))}
+              </div>
+            ) : lowStockItems.length > 0 ? (
+              lowStockItems.map((prod) => {
+                const qty =
+                  typeof (prod as any).local_stock === 'number'
+                    ? (prod as any).local_stock
+                    : typeof (prod as any).totalVariantStock === 'number'
+                      ? (prod as any).totalVariantStock
+                      : prod.stock
+                return (
                 <div
                   key={prod.id}
                   className="px-3 py-2 flex items-center justify-between hover:bg-chrome-850 transition-colors text-xs"
@@ -298,7 +325,7 @@ export default function DashboardOverviewPage() {
 
                   <div className="text-right space-y-1">
                     <span className="inline-block px-1.5 py-0.5 text-2xs font-semibold tabular-nums bg-rose-950/40 text-rose-400 border border-rose-800/60">
-                      {typeof (prod as any).local_stock === 'number' ? (prod as any).local_stock : prod.stock} units remaining
+                      {qty} units remaining
                     </span>
                     <Link
                       href={`/transfers?product=${prod.id}`}
@@ -308,7 +335,8 @@ export default function DashboardOverviewPage() {
                     </Link>
                   </div>
                 </div>
-              ))
+                )
+              })
             ) : (
               <div className="p-8 text-center text-xs text-zinc-500">
                 All shelf inventories exceed safety reorder thresholds.

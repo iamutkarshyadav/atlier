@@ -264,9 +264,19 @@ export function CategoryCarouselBlock({ node }: BaseComponentProps) {
 // ==========================================
 // 5. CUSTOM DIV / HTML BLOCK
 // ==========================================
+function sanitizeHtmlFragment(raw: string): string {
+  return raw
+    .replace(/<script[\s\S]*?>[\s\S]*?<\/script>/gi, '')
+    .replace(/<iframe[\s\S]*?>[\s\S]*?<\/iframe>/gi, '')
+    .replace(/<object[\s\S]*?>[\s\S]*?<\/object>/gi, '')
+    .replace(/<embed[\s\S]*?>/gi, '')
+    .replace(/\son\w+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+    .replace(/javascript\s*:/gi, '')
+}
+
 export function CustomDivBlockComponent({ node }: BaseComponentProps) {
   const p = node.props || {}
-  const htmlContent = p.htmlContent || ''
+  const htmlContent = sanitizeHtmlFragment(String(p.htmlContent || ''))
 
   return (
     <div

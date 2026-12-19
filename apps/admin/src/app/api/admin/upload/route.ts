@@ -72,8 +72,17 @@ export async function POST(req: NextRequest) {
       )
     }
 
-    // 3. Validate folder partition
-    const folder = ALLOWED_FOLDERS.has(requestedFolder) ? requestedFolder : 'products'
+    // 3. Validate folder partition strictly
+    if (!ALLOWED_FOLDERS.has(requestedFolder)) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: `Invalid upload folder "${requestedFolder}". Allowed: ${Array.from(ALLOWED_FOLDERS).join(', ')}.`,
+        },
+        { status: 400 }
+      )
+    }
+    const folder = requestedFolder
 
     // 4. Generate collision-resistant sanitized file path
     const sanitizedOriginalName = file.name.replace(/[^a-zA-Z0-9.-]/g, '_')

@@ -30,6 +30,7 @@ export default function PosTerminalPage() {
     setActiveLocation,
     activeLocationCode,
     activePosSession,
+    setActivePosSession,
   } = useLocation()
 
   // 1. Terminal & Shift State
@@ -440,6 +441,16 @@ export default function PosTerminalPage() {
       return
     }
 
+    if (paymentMode === 'cash') {
+      const tendered = parseFloat(cashTendered)
+      if (!Number.isFinite(tendered) || tendered < grandTotal - 0.01) {
+        setCheckoutError(
+          `Cash tendered (₹${Number.isFinite(tendered) ? tendered.toFixed(2) : '0.00'}) cannot be less than total payable (₹${grandTotal.toFixed(2)}).`
+        )
+        return
+      }
+    }
+
     const splitAmt1 = parseFloat(splitAmount1) || 0
     const splitAmt2 = parseFloat(splitAmount2) || 0
     if (paymentMode === 'split') {
@@ -524,6 +535,16 @@ export default function PosTerminalPage() {
         throw new Error(res.error || 'Checkout failed')
       }
 
+      if (res.posSessionId && (!activePosSession || activePosSession.id !== res.posSessionId)) {
+        setActivePosSession({
+          ...(activePosSession || ({} as any)),
+          id: res.posSessionId,
+          location_id: targetLocId,
+          terminal_id: terminalId,
+          is_active: true,
+        })
+      }
+
       // Record Shift Totals using actual split tender amounts
       if (paymentMode === 'cash') {
         setCashSales((prev) => prev + grandTotal)
@@ -576,6 +597,7 @@ export default function PosTerminalPage() {
           hsn: '6201.11',
         })),
         subtotal,
+        discountAmount,
         cgst,
         sgst,
         grandTotal,
@@ -699,6 +721,24 @@ export default function PosTerminalPage() {
       if (e.key === '?' && !['INPUT', 'TEXTAREA'].includes((e.target as any)?.tagName)) {
         e.preventDefault()
         setShortcutsModalOpen((prev) => !prev)
+      }
+      // F1 or / -> Focus Garment & Barcode Search
+      if (
+        (e.key === 'F1' || e.key === '/') &&
+        !['INPUT', 'TEXTAREA'].includes((e.target as any)?.tagName)
+      ) {
+        e.preventDefault()
+        const searchEl = document.querySelector<HTMLInputElement>(
+          'input[placeholder*="Search" i], input[placeholder*="Barcode" i]'
+        )
+        searchEl?.focus()
+      }
+      // Esc -> Close open dialogs
+      if (e.key === 'Escape') {
+        setReceiptData(null)
+        setBorisModalOpen(false)
+        setShiftModalOpen(false)
+        setShortcutsModalOpen(false)
       }
     }
 
@@ -833,6 +873,27 @@ export default function PosTerminalPage() {
         cashSales={cashSales}
         cardSales={cardSales}
         upiSales={upiSales}
+        onCloseShift={async (cashDrop) => {
+          const targetLocId = activeLocation === 'ALL' ? locations[0]?.id || '' : activeLocation.id
+          if (!targetLocId) return
+          const res = await fetch('/api/admin/pos/shift', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              sessionId: activePosSession?.id || null,
+              locationId: targetLocId,
+              terminalId,
+              cashDrop,
+            }),
+          })
+          if (res.ok) {
+            setActivePosSession(null)
+            setCashSales(0)
+            setCardSales(0)
+            setUpiSales(0)
+            setToastMessage('POS shift reconciled and closed in ledger.')
+          }
+        }}
       />
 
       {/* 6. Keyboard Shortcuts Cheat Sheet */}

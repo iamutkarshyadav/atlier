@@ -8,6 +8,8 @@ export const dynamic = 'force-dynamic'
 
 const usersQuerySchema = z.object({
   role: z.string().trim().max(200).optional(),
+  limit: z.coerce.number().int().min(1).max(500).optional(),
+  offset: z.coerce.number().int().min(0).optional(),
 })
 
 const patchUserRoleSchema = z.object({
@@ -32,13 +34,16 @@ export async function GET(req: NextRequest) {
     if (!query.ok) return query.response
 
     const roleParam = query.data.role
+    const limit = query.data.limit ?? 200
+    const offset = query.data.offset ?? 0
     const supabase = createServiceRoleClient()
 
-    // Query all users from the public.users table
+    // Query users from the public.users table with explicit column projection
     const { data, error } = await supabase
       .from('users')
-      .select('*')
+      .select('id, email, name, role, phone, assigned_location_id, created_at, updated_at')
       .order('created_at', { ascending: false })
+      .range(offset, offset + limit - 1)
 
     if (error) {
       return NextResponse.json({ error: error.message }, { status: 400 })
@@ -85,16 +90,26 @@ export async function PATCH(req: NextRequest) {
     // Normalize legacy 'delivery' alias to canonical 'delivery_partner'
     const canonicalRole = role === 'delivery' ? 'delivery_partner' : role
 
+    if (auth.staff.userId && userId === auth.staff.userId && canonicalRole !== 'admin') {
+      return NextResponse.json(
+        { error: 'Cannot demote your own active admin account' },
+        { status: 400 }
+      )
+    }
+
     const supabase = createServiceRoleClient()
     const { data, error } = await supabase
       .from('users')
       .update({ role: canonicalRole as any, updated_at: new Date().toISOString() })
       .eq('id', userId)
-      .select()
+      .select('id, email, name, role, phone, assigned_location_id, created_at, updated_at')
       .maybeSingle()
 
     if (error) {
       return NextResponse.json({ error: error.message }, { status: 400 })
+    }
+    if (!data) {
+      return NextResponse.json({ error: 'User not found' }, { status: 404 })
     }
 
     // Keep Supabase Auth JWT claims aligned with public.users.role

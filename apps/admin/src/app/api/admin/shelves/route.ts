@@ -107,18 +107,32 @@ export async function GET(req: NextRequest) {
 
     const supabase = createServiceRoleClient()
     const shelves = await getLocationShelves(supabase, locationId)
+    const shelfIds = shelves.map((s) => s.id)
 
-    const detailed = await Promise.all(
-      shelves.map(async (sh) => {
-        try {
-          const items = await getShelfInventory(supabase, sh.id)
-          const total = items.reduce((sum, it) => sum + it.quantity, 0)
-          return { ...sh, items, totalItems: total }
-        } catch {
-          return { ...sh, items: [], totalItems: 0 }
-        }
-      })
-    )
+    const itemsByShelfId = new Map<string, any[]>()
+    if (shelfIds.length > 0) {
+      const { data: invRows, error: invErr } = await supabase
+        .from('shelf_inventory')
+        .select('*, variant:product_variants(*, product:products(id, title, price, image_url))')
+        .in('shelf_id', shelfIds)
+        .gt('quantity', 0)
+
+      if (invErr) {
+        return NextResponse.json({ error: invErr.message }, { status: 400 })
+      }
+
+      for (const row of invRows || []) {
+        const list = itemsByShelfId.get(row.shelf_id) || []
+        list.push(row)
+        itemsByShelfId.set(row.shelf_id, list)
+      }
+    }
+
+    const detailed = shelves.map((sh) => {
+      const items = itemsByShelfId.get(sh.id) || []
+      const total = items.reduce((sum: number, it: any) => sum + (Number(it.quantity) || 0), 0)
+      return { ...sh, items, totalItems: total }
+    })
 
     return NextResponse.json({ shelves: detailed }, { status: 200 })
   } catch (err: any) {

@@ -55,19 +55,29 @@ export async function GET(req: NextRequest) {
     }
 
     const locations = await getLocations(supabase)
-    const detailed = await Promise.all(
-      locations.map(async (loc) => {
-        try {
-          const [zones, shelves] = await Promise.all([
-            getLocationZones(supabase, loc.id),
-            getLocationShelves(supabase, loc.id),
-          ])
-          return { ...loc, zoneCount: zones.length, shelfCount: shelves.length }
-        } catch {
-          return { ...loc, zoneCount: 0, shelfCount: 0 }
-        }
-      })
-    )
+    const locationIds = locations.map((l) => l.id)
+
+    const [{ data: allZones }, { data: allShelves }] = locationIds.length > 0
+      ? await Promise.all([
+          supabase.from('location_zones').select('id, location_id').in('location_id', locationIds),
+          supabase.from('shelves').select('id, location_id').in('location_id', locationIds).eq('is_active', true),
+        ])
+      : [{ data: [] as any[] }, { data: [] as any[] }]
+
+    const zoneCounts = new Map<string, number>()
+    for (const z of allZones || []) {
+      zoneCounts.set(z.location_id, (zoneCounts.get(z.location_id) || 0) + 1)
+    }
+    const shelfCounts = new Map<string, number>()
+    for (const s of allShelves || []) {
+      shelfCounts.set(s.location_id, (shelfCounts.get(s.location_id) || 0) + 1)
+    }
+
+    const detailed = locations.map((loc) => ({
+      ...loc,
+      zoneCount: zoneCounts.get(loc.id) || 0,
+      shelfCount: shelfCounts.get(loc.id) || 0,
+    }))
     return NextResponse.json({ locations: detailed }, { status: 200 })
   } catch (err: any) {
     return NextResponse.json({ error: err?.message || 'Failed to list locations' }, { status: 500 })

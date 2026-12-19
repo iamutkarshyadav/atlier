@@ -150,7 +150,7 @@ export async function GET(req: NextRequest) {
       returnsPromise,
       reviewsPromise,
       shelvesQuery,
-      supabase.from('location_zones').select('*'),
+      supabase.from('location_zones').select('id, type, zone_type'),
       supabase.from('shelf_inventory').select('shelf_id, quantity').gt('quantity', 0),
     ])
 

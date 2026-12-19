@@ -78,6 +78,9 @@ export function PosHeader({
                 }}
                 className="bg-transparent text-zinc-200 font-semibold focus:outline-none cursor-pointer border-b border-dashed border-zinc-700 hover:border-zinc-500 pb-0.5"
               >
+                <option value="ALL" className="bg-chrome-950 text-zinc-200">
+                  All Locations (Default)
+                </option>
                 {locations.map((loc) => (
                   <option key={loc.id} value={loc.id} className="bg-chrome-950 text-zinc-200">
                     {loc.name} ({loc.code})

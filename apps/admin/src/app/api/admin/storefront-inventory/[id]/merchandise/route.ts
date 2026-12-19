@@ -316,10 +316,26 @@ export async function PATCH(
       } catch {
         // Optional schedule sync
       }
+    } else if (nextCompareAtMrp === null || (nextCompareAtMrp !== undefined && nextCompareAtMrp <= nextPrice)) {
+      try {
+        await supabase
+          .from('price_schedules')
+          .update({ is_active: false })
+          .eq('product_id', productId)
+          .eq('reason', 'archival_markdown')
+          .eq('is_active', true)
+      } catch {
+        // Optional schedule sync
+      }
     }
 
     if (incomingMedia !== undefined) {
-      await supabase.from('product_media').delete().eq('product_id', productId)
+      const { data: existingMedia } = await supabase
+        .from('product_media')
+        .select('id')
+        .eq('product_id', productId)
+      const oldMediaIds = (existingMedia || []).map((m) => m.id)
+
       if (incomingMedia.length > 0) {
         const mediaRows = incomingMedia.map((m, idx) => ({
           product_id: productId,
@@ -332,6 +348,10 @@ export async function PATCH(
         if (mediaErr) {
           return NextResponse.json({ success: false, error: mediaErr.message }, { status: 400 })
         }
+      }
+
+      if (oldMediaIds.length > 0) {
+        await supabase.from('product_media').delete().in('id', oldMediaIds)
       }
     }
 
@@ -349,6 +369,7 @@ export async function PATCH(
               updated_at: new Date().toISOString(),
             })
             .eq('id', v.id)
+            .eq('product_id', productId)
         } else if (v.sku && v.size) {
           const barcodeVal = generateStandardBarcode(v.sku)
           await supabase.from('product_variants').upsert(

@@ -140,8 +140,8 @@ export async function GET(req: NextRequest) {
         .eq('is_active', true)
         .order('pick_sequence', { ascending: true })
         .order('coordinate', { ascending: true }),
-      adminClient.from('location_zones').select('*'),
-      adminClient.from('shelf_inventory').select('shelf_id, variant_id, quantity'),
+      adminClient.from('location_zones').select('id, code, name, type, zone_type'),
+      adminClient.from('shelf_inventory').select('shelf_id, variant_id, quantity').gt('quantity', 0),
       wavesQuery,
     ])
 

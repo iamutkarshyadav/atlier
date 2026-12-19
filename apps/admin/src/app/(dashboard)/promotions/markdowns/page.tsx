@@ -75,9 +75,6 @@ export default function MarkdownsPage() {
   useEffect(() => {
     loadSchedules()
     // Load products list for dropdown
-    fetch('/api/admin/metrics')
-      .then((r) => r.json())
-      .catch(() => ({}))
     fetch('/api/admin/storefront-inventory?publishedOnly=true&limit=100')
       .then((r) => r.json())
       .then((d) => setProducts(d.products || []))
@@ -236,7 +233,7 @@ export default function MarkdownsPage() {
                     <span>
                       Standard MRP:{' '}
                       <span className="line-through">
-                        ₹{(item.product?.price || 0).toLocaleString('en-IN')}
+                        ₹{((item as any).original_price ?? item.product?.price ?? 0).toLocaleString('en-IN')}
                       </span>
                     </span>
                     <span className="text-emerald-500 font-semibold">

@@ -65,7 +65,7 @@ export async function POST(req: NextRequest) {
     const courierId = createdAuth.user.id
 
     // 5. Upsert courier into public.users table
-    await adminClient
+    const { error: dbErr } = await adminClient
       .from('users')
       .upsert(
         {
@@ -77,6 +77,14 @@ export async function POST(req: NextRequest) {
         },
         { onConflict: 'id' }
       )
+
+    if (dbErr) {
+      await adminClient.auth.admin.deleteUser(courierId).catch(() => {})
+      return NextResponse.json(
+        { error: `Database courier record upsert failed: ${dbErr.message}` },
+        { status: 500 }
+      )
+    }
 
     return NextResponse.json({
       success: true,

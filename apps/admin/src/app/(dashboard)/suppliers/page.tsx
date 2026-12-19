@@ -171,7 +171,6 @@ export default function SuppliersPage() {
         return
       }
 
-      const supabase = createBrowserClient()
       const payload = {
         vendor_code: vendorCode.trim().toUpperCase(),
         name: name.trim(),

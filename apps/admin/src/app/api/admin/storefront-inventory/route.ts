@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createServiceRoleClient } from '@repo/supabase/server'
 import { getCompleteInventory } from '@repo/supabase/utils'
-import { resolveAdminStaffContext } from '@/lib/adminAuth'
+import { requireAdminStaff } from '@/lib/adminAuth'
 import { UUID_REGEX } from '@/lib/validation'
 
 export const dynamic = 'force-dynamic'
@@ -15,10 +15,8 @@ const QUARANTINE_ZONE_TYPES = new Set([
 
 export async function GET(req: NextRequest) {
   try {
-    const auth = await resolveAdminStaffContext()
-    if (!auth.authorized && process.env.NODE_ENV === 'production') {
-      return NextResponse.json({ success: false, error: 'Unauthorized' }, { status: 401 })
-    }
+    const auth = await requireAdminStaff()
+    if (!auth.ok) return auth.response
 
     const { searchParams } = new URL(req.url)
     const publishedOnly = searchParams.get('publishedOnly') === 'true'
@@ -109,8 +107,7 @@ export async function GET(req: NextRequest) {
             ...v,
             local_stock: availableAtLoc,
             primary_shelf_id: entry?.shelfId || defaultFloorShelf?.id || null,
-            primary_shelf_coordinate:
-              entry?.coord || defaultFloorShelf?.coordinate || null,
+            primary_shelf_coordinate: entry?.coord || null,
           }
         })
         const localTotal = enrichedVariants.reduce((sum, v) => sum + (v.local_stock || 0), 0)
@@ -120,6 +117,52 @@ export async function GET(req: NextRequest) {
           local_stock: localTotal,
         }
       })
+    } else {
+      // Global 'ALL' mode: attach real primary shelf coordinates from active sellable shelves
+      const variantIds = products.flatMap((p) => (p.variants || []).map((v) => v.id))
+      if (variantIds.length > 0) {
+        const [{ data: allShelves }, { data: siRows }] = await Promise.all([
+          supabase
+            .from('shelves')
+            .select('id, coordinate, zone_id, location_zones(type, zone_type)')
+            .eq('is_active', true),
+          supabase
+            .from('shelf_inventory')
+            .select('variant_id, shelf_id, quantity')
+            .in('variant_id', variantIds)
+            .gt('quantity', 0),
+        ])
+
+        const sellableCoordById = new Map<string, string>()
+        for (const s of (allShelves || []) as any[]) {
+          const zt = String(s.location_zones?.type || s.location_zones?.zone_type || 'bulk_storage')
+          if (!QUARANTINE_ZONE_TYPES.has(zt)) {
+            sellableCoordById.set(s.id, s.coordinate)
+          }
+        }
+
+        const primaryByVariant = new Map<string, { shelfId: string; coord: string }>()
+        for (const row of siRows || []) {
+          const coord = sellableCoordById.get(row.shelf_id)
+          if (!coord) continue
+          const existing = primaryByVariant.get(row.variant_id)
+          if (!existing || (coord.includes('FLR') && !existing.coord.includes('FLR'))) {
+            primaryByVariant.set(row.variant_id, { shelfId: row.shelf_id, coord })
+          }
+        }
+
+        products = products.map((p) => ({
+          ...p,
+          variants: (p.variants || []).map((v) => {
+            const match = primaryByVariant.get(v.id)
+            return {
+              ...v,
+              primary_shelf_id: match?.shelfId || null,
+              primary_shelf_coordinate: match?.coord || null,
+            }
+          }) as any,
+        }))
+      }
     }
 
     const sliced = products

@@ -46,6 +46,7 @@ import {
   type OrderStatus,
 } from '@repo/supabase/utils'
 import { ConfirmModal } from '@/components/ui/ConfirmModal'
+import { useLocation } from '@/context/LocationContext'
 
 type ChannelType = 'all' | 'online_direct' | 'bolt_tryon' | 'pos' | 'endless_aisle'
 
@@ -63,10 +64,17 @@ function getOrderChannel(ord: OrderWithItems): ChannelType {
   return 'online_direct'
 }
 
-function getOrderLocation(ord: OrderWithItems): string {
+function getOrderLocation(
+  ord: OrderWithItems,
+  locations: Array<{ id: string; code: string }>
+): string {
   if ((ord as any).location_code) return (ord as any).location_code
-  if (ord.order_number?.startsWith('POS-')) return 'BLR-ST01'
-  return 'BLR-WH01'
+  const locId = ord.fulfillment_location_id || ord.source_location_id
+  if (locId) {
+    const match = locations.find((l) => l.id === locId)
+    if (match) return match.code
+  }
+  return ord.order_number?.startsWith('POS-') ? 'POS' : 'ONLINE'
 }
 
 export default function LuxuryAdminOrdersPage() {
@@ -86,6 +94,7 @@ export default function LuxuryAdminOrdersPage() {
 function LuxuryAdminOrdersContent() {
   const searchParams = useSearchParams()
   const initialSearchParam = searchParams?.get('search') || ''
+  const { locations } = useLocation()
 
   const [orders, setOrders] = useState<OrderWithItems[]>([])
   const [couriers, setCouriers] = useState<UserProfile[]>([])
@@ -155,10 +164,10 @@ function LuxuryAdminOrdersContent() {
   useEffect(() => {
     loadData(false)
 
-    // 1. Live polling for instant cross-tab synchronization
+    // 1. Background polling safety net alongside Supabase Realtime
     const pollInterval = setInterval(() => {
       loadData(true)
-    }, 4000)
+    }, 30000)
 
     // 2. PostgreSQL realtime channel listener
     const supabase = createBrowserClient()
@@ -494,7 +503,7 @@ function LuxuryAdminOrdersContent() {
               const trackingCode = ord.tracking_barcode || `ATL-TRK-${ord.id.slice(0, 8).toUpperCase()}`
               const invoiceNum = ord.invoice_number || `INV-2026-${ord.id.slice(0, 4).toUpperCase()}`
               const channel = getOrderChannel(ord)
-              const locationCode = getOrderLocation(ord)
+              const locationCode = getOrderLocation(ord, locations)
 
               return (
                 <React.Fragment key={ord.id}>
@@ -831,7 +840,7 @@ function LuxuryAdminOrdersContent() {
                                           {isReturned ? (
                                             <span className="text-zinc-500 line-through">₹0.00</span>
                                           ) : (
-                                            `₹${(Number(item.unit_price) * (item.quantity || 1)).toLocaleString("en-IN")}`
+                                            `₹${(Number((item as any).final_unit_price ?? item.unit_price) * (item.quantity || 1)).toLocaleString("en-IN")}`
                                           )}
                                         </td>
                                       </tr>

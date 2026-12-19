@@ -1030,19 +1030,15 @@ export function resolveEffectiveCategoryAssignment(
  * Fetch all dynamic parent categories ordered by display_order.
  */
 export async function getCategories(supabase: SupabaseClient<Database>): Promise<Category[]> {
-  try {
-    const { data, error } = await supabase
-      .from('categories')
-      .select('*')
-      .order('display_order', { ascending: true })
+  const { data, error } = await supabase
+    .from('categories')
+    .select('*')
+    .order('display_order', { ascending: true })
 
-    if (error || !data || data.length === 0) {
-      return DEFAULT_CATEGORIES.map(normalizeCategoryRow)
-    }
-    return data.map(normalizeCategoryRow)
-  } catch (err) {
-    return DEFAULT_CATEGORIES.map(normalizeCategoryRow)
+  if (error) {
+    throw new Error(`[getCategories] ${error.message}`)
   }
+  return (data || []).map(normalizeCategoryRow)
 }
 
 /**
@@ -1600,26 +1596,24 @@ export async function saveUserAddress(
  * Fetch all orders for the admin dashboard including joined order items, product details, and Try-On status.
  * Authoritative query directly against PostgreSQL database with graceful fallback for empty catalogs.
  */
-export async function getAllOrders(supabase: SupabaseClient<Database>): Promise<OrderWithItems[]> {
-  try {
-    const { data, error } = await supabase
-      .from('orders')
-      .select('*, bolt_timeslot:bolt_timeslots(*), order_items(*, product:products(id, title, image_url, price, material))')
-      .order('created_at', { ascending: false })
+export async function getAllOrders(
+  supabase: SupabaseClient<Database>,
+  options?: { limit?: number; offset?: number }
+): Promise<OrderWithItems[]> {
+  const limit = options?.limit ?? 250
+  const offset = options?.offset ?? 0
 
-    if (error) {
-      console.warn('[getAllOrders] Supabase query error, falling back to DEFAULT_ORDERS:', error)
-      return DEFAULT_ORDERS
-    }
+  const { data, error } = await supabase
+    .from('orders')
+    .select('*, bolt_timeslot:bolt_timeslots(*), order_items(*, product:products(id, title, image_url, price, material))')
+    .order('created_at', { ascending: false })
+    .range(offset, offset + limit - 1)
 
-    if (Array.isArray(data)) {
-      return data as unknown as OrderWithItems[]
-    }
-
-    return DEFAULT_ORDERS
-  } catch (err) {
-    return DEFAULT_ORDERS
+  if (error) {
+    throw new Error(`[getAllOrders] ${error.message}`)
   }
+
+  return (data || []) as unknown as OrderWithItems[]
 }
 
 /**
@@ -2963,17 +2957,15 @@ export async function deleteBoltPincode(
 export async function getBoltTimeslots(
   supabase: SupabaseClient<Database>
 ): Promise<BoltTimeslot[]> {
-  try {
-    const { data, error } = await supabase
-      .from('bolt_timeslots')
-      .select('*')
-      .order('slot_start', { ascending: true })
+  const { data, error } = await supabase
+    .from('bolt_timeslots')
+    .select('*')
+    .order('slot_start', { ascending: true })
 
-    if (error || !data || data.length === 0) return DEFAULT_BOLT_TIMESLOTS
-    return data
-  } catch {
-    return DEFAULT_BOLT_TIMESLOTS
+  if (error) {
+    throw new Error(`[getBoltTimeslots] ${error.message}`)
   }
+  return data || []
 }
 
 /**
@@ -3076,25 +3068,12 @@ export async function getCompleteInventory(
 
     const { data, error } = await query
 
-    if (error || !data || data.length === 0) {
-      return DEFAULT_PRODUCTS.map((p) => {
-        const pVariants = DEFAULT_PRODUCT_VARIANTS.filter((v) => v.product_id === p.id).map((v) => {
-          const barcodeVal = v.barcode || generateStandardBarcode(v.sku)
-          return {
-            ...v,
-            barcode: barcodeVal,
-            barcode_data: barcodeVal,
-            barcode_url: v.barcode_url || generateBarcodeDataUrl(barcodeVal),
-          }
-        })
-        const totalVariantStock = pVariants.reduce((sum, v) => sum + (v.stock || 0), 0)
-        return {
-          ...p,
-          variants: pVariants,
-          media: [],
-          totalVariantStock: totalVariantStock > 0 ? totalVariantStock : p.stock,
-        }
-      })
+    if (error) {
+      throw new Error(`[getCompleteInventory] ${error.message}`)
+    }
+
+    if (!data || data.length === 0) {
+      return []
     }
 
     return (data as any[]).map((row) => {
@@ -4116,8 +4095,8 @@ export async function getPurchaseOrders(
   }
 
   const { data, error } = await query
-  if (error || !data) return []
-  return data as any
+  if (error) throw new Error(`[getInventoryLedger] ${error.message}`)
+  return data || [] as any
 }
 
 export async function getPurchaseOrderItems(
@@ -4191,7 +4170,10 @@ export async function createPurchaseOrderWithItems(
         .from('purchase_order_items')
         .insert(itemsToInsert as any)
 
-      if (itemsErr) throw itemsErr
+      if (itemsErr) {
+        await supabase.from('purchase_orders').delete().eq('id', newPo.id)
+        throw itemsErr
+      }
     }
 
     return { success: true, po: newPo }
@@ -4246,8 +4228,8 @@ export async function getInventoryLedger(
   }
 
   const { data, error } = await query
-  if (error || !data) return []
-  return data
+  if (error) throw new Error(`[getInventoryLedger] ${error.message}`)
+  return data || []
 }
 
 export async function getInventoryLevels(
@@ -4264,8 +4246,8 @@ export async function getInventoryLevels(
   }
 
   const { data, error } = await query
-  if (error || !data) return []
-  return data as any
+  if (error) throw new Error(`[getInventoryLedger] ${error.message}`)
+  return data || [] as any
 }
 
 export async function getVariantShelfPlacements(

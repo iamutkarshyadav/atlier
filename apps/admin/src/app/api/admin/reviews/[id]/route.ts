@@ -87,11 +87,18 @@ export async function DELETE(
     const reviewId = parsedId.data
 
     // Fetch review to get product_id before deleting
-    const { data: review } = await supabase
+    const { data: review, error: lookupErr } = await supabase
       .from('product_reviews')
       .select('product_id')
       .eq('id', reviewId)
-      .single()
+      .maybeSingle()
+
+    if (lookupErr) {
+      return NextResponse.json({ success: false, error: lookupErr.message }, { status: 400 })
+    }
+    if (!review) {
+      return NextResponse.json({ success: false, error: 'Review not found' }, { status: 404 })
+    }
 
     const { error } = await supabase.from('product_reviews').delete().eq('id', reviewId)
 

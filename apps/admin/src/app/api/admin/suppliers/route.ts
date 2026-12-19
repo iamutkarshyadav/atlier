@@ -107,6 +107,16 @@ export async function DELETE(req: NextRequest) {
     const supabase = createServiceRoleClient()
     const { error } = await supabase.from('suppliers').delete().eq('id', id)
     if (error) {
+      if (error.code === '23503') {
+        const { error: archiveErr } = await supabase
+          .from('suppliers')
+          .update({ is_active: false, updated_at: new Date().toISOString() })
+          .eq('id', id)
+        if (archiveErr) {
+          return NextResponse.json({ error: archiveErr.message }, { status: 400 })
+        }
+        return NextResponse.json({ success: true, archived: true }, { status: 200 })
+      }
       return NextResponse.json({ error: error.message }, { status: 400 })
     }
     return NextResponse.json({ success: true }, { status: 200 })

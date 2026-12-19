@@ -354,12 +354,23 @@ export async function PATCH(req: NextRequest) {
 
     const { data: existing, error: fetchErr } = await supabase
       .from('inbound_shipments')
-      .select('id, dock_arrived_at, status')
+      .select('id, dock_arrived_at, status, asn_status')
       .eq('id', id)
       .maybeSingle()
 
     if (fetchErr || !existing) {
       return NextResponse.json({ success: false, error: 'ASN record not found' }, { status: 404 })
+    }
+
+    if (
+      (existing.asn_status === 'putaway_complete' || existing.asn_status === 'cancelled') &&
+      asnStatus &&
+      asnStatus !== existing.asn_status
+    ) {
+      return NextResponse.json(
+        { success: false, error: `Cannot transition ASN out of terminal state "${existing.asn_status}"` },
+        { status: 409 }
+      )
     }
 
     const now = new Date().toISOString()

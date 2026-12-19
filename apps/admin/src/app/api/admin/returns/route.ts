@@ -52,33 +52,47 @@ export async function GET(req: NextRequest) {
     if (!auth.ok) return auth.response
 
     const { searchParams } = new URL(req.url)
-    const locationId = searchParams.get('locationId')
+    const rawLocationId = searchParams.get('locationId')?.trim() || ''
+    const locationId =
+      rawLocationId && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(rawLocationId)
+        ? rawLocationId
+        : null
     const adminClient = createServiceRoleClient()
 
-    const [ordersRes, returnReqRes, shelvesRes, zonesRes, levelsRes] = await Promise.all([
-      adminClient
-        .from('orders')
-        .select(
-          'id, order_number, delivery_mode, order_type, shipping_address, fulfillment_location_id, updated_at, order_items(*, product:products(id, title), variant:product_variants(id, sku, size, stock))'
-        )
-        .or('delivery_mode.eq.try_on,order_type.eq.bolt_try_on')
-        .order('updated_at', { ascending: false })
-        .limit(100),
+    let ordersQuery = adminClient
+      .from('orders')
+      .select(
+        'id, order_number, delivery_mode, order_type, shipping_address, fulfillment_location_id, updated_at, order_items(*, product:products(id, title), variant:product_variants(id, sku, size, stock))'
+      )
+      .or('delivery_mode.eq.try_on,order_type.eq.bolt_try_on')
+      .order('updated_at', { ascending: false })
+      .limit(100)
+
+    if (locationId) {
+      ordersQuery = ordersQuery.eq('fulfillment_location_id', locationId)
+    }
+
+    let shelvesQuery = adminClient
+      .from('shelves')
+      .select('id, location_id, zone_id, coordinate, barcode, is_active')
+      .eq('is_active', true)
+      .order('coordinate', { ascending: true })
+
+    if (locationId) {
+      shelvesQuery = shelvesQuery.eq('location_id', locationId)
+    }
+
+    const [ordersRes, returnReqRes, shelvesRes, zonesRes] = await Promise.all([
+      ordersQuery,
       adminClient
         .from('return_requests')
         .select(
           '*, order:orders(id, order_number, shipping_address, fulfillment_location_id), order_item:order_items(id, product_id, variant_id, size, quantity, unit_price, return_inwarded_at, product:products(id, title), variant:product_variants(id, sku, size, stock))'
         )
-        .order('created_at', { ascending: false }),
-      adminClient
-        .from('shelves')
-        .select('id, location_id, zone_id, coordinate, barcode, is_active')
-        .eq('is_active', true)
-        .order('coordinate', { ascending: true }),
-      adminClient.from('location_zones').select('*'),
-      adminClient
-        .from('product_variants')
-        .select('id, product_id, size, sku, stock'),
+        .order('created_at', { ascending: false })
+        .limit(150),
+      shelvesQuery,
+      adminClient.from('location_zones').select('id, type, zone_type'),
     ])
 
     const zoneTypes = new Map<string, string>(
@@ -129,8 +143,28 @@ export async function GET(req: NextRequest) {
       }
     }
 
-    const variantsAll = levelsRes.data || []
-    const storefrontReturns = (returnReqRes.data || []).map((reqRow: any) => {
+    const filteredReturnReqs = locationId
+      ? (returnReqRes.data || []).filter((r: any) => r.order?.fulfillment_location_id === locationId)
+      : (returnReqRes.data || [])
+
+    const exchangeProductIds = Array.from(
+      new Set(
+        filteredReturnReqs
+          .filter((r: any) => r.request_type === 'exchange' && r.order_item?.product_id)
+          .map((r: any) => r.order_item.product_id as string)
+      )
+    )
+
+    let variantsAll: Array<{ id: string; product_id: string; size: string; sku: string; stock: number }> = []
+    if (exchangeProductIds.length > 0) {
+      const { data: vRows } = await adminClient
+        .from('product_variants')
+        .select('id, product_id, size, sku, stock')
+        .in('product_id', exchangeProductIds)
+      variantsAll = (vRows || []) as any[]
+    }
+
+    const storefrontReturns = filteredReturnReqs.map((reqRow: any) => {
       const oi = reqRow.order_item
       let replacementAvailableStock: number | null = null
       if (reqRow.request_type === 'exchange' && reqRow.replacement_size && oi?.product_id) {

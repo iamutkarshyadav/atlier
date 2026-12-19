@@ -12,8 +12,7 @@ import {
 } from '@repo/ui'
 import { Shield, Truck, User, RefreshCw, CheckCircle2, UserPlus, AlertCircle, X } from 'lucide-react'
 import { ConfirmModal } from '@/components/ui/ConfirmModal'
-import { createBrowserClient } from '@repo/supabase/browser'
-import { getAllUsers, assignUserRole, type UserProfile, type UserRole } from '@repo/supabase/utils'
+import { type UserProfile, type UserRole } from '@repo/supabase/utils'
 
 export default function LuxuryCustomersPage() {
   const [users, setUsers] = useState<UserProfile[]>([])
@@ -25,7 +24,7 @@ export default function LuxuryCustomersPage() {
   const [showAddUser, setShowAddUser] = useState(false)
   const [newUserName, setNewUserName] = useState('')
   const [newUserEmail, setNewUserEmail] = useState('')
-  const [newUserPassword, setNewUserPassword] = useState('admin-secret-2026')
+  const [newUserPassword, setNewUserPassword] = useState('')
   const [newUserRole, setNewUserRole] = useState<UserRole>('admin')
   const [isCreatingUser, setIsCreatingUser] = useState(false)
   const [pendingAdminPromotion, setPendingAdminPromotion] = useState<{
@@ -131,7 +130,7 @@ export default function LuxuryCustomersPage() {
         })
         setNewUserName('')
         setNewUserEmail('')
-        setNewUserPassword(newUserRole === 'admin' ? 'admin-secret-2026' : 'courier-secret-2026')
+        setNewUserPassword('')
         setShowAddUser(false)
         await loadUsers()
       }

@@ -58,20 +58,46 @@ export async function POST(req: NextRequest) {
       })
 
     let userId = createdAuth?.user?.id
+    const createdFreshAuthUser = Boolean(!createAuthErr && userId)
 
     if (createAuthErr) {
-      // If user already exists in auth, find user ID
-      const { data: listData } = await adminClient.auth.admin.listUsers()
-      const existingAuth = listData?.users?.find(
-        (u) => u.email?.toLowerCase() === trimmedEmail
-      )
-      if (existingAuth) {
-        userId = existingAuth.id
-        await adminClient.auth.admin.updateUserById(userId, {
+      // Look up existing user via public.users first (avoids listUsers 50-user page cap), then paginate auth if needed
+      const { data: existingProfile } = await adminClient
+        .from('users')
+        .select('id')
+        .ilike('email', trimmedEmail)
+        .maybeSingle()
+
+      let existingAuthId: string | undefined = existingProfile?.id
+
+      if (!existingAuthId) {
+        let page = 1
+        while (!existingAuthId) {
+          const { data: listData } = await adminClient.auth.admin.listUsers({ page, perPage: 200 })
+          const batch = listData?.users || []
+          const match = batch.find((u) => u.email?.toLowerCase() === trimmedEmail)
+          if (match) {
+            existingAuthId = match.id
+            break
+          }
+          if (batch.length < 200) break
+          page += 1
+        }
+      }
+
+      if (existingAuthId) {
+        userId = existingAuthId
+        const { error: updateErr } = await adminClient.auth.admin.updateUserById(userId, {
           password,
           user_metadata: { name: trimmedName, role: assignedRole },
           app_metadata: { role: assignedRole },
         })
+        if (updateErr) {
+          return NextResponse.json(
+            { error: `Auth update failed: ${updateErr.message}` },
+            { status: 400 }
+          )
+        }
       } else {
         return NextResponse.json(
           { error: `Auth creation failed: ${createAuthErr.message}` },
@@ -93,6 +119,9 @@ export async function POST(req: NextRequest) {
       )
 
       if (dbErr) {
+        if (createdFreshAuthUser) {
+          await adminClient.auth.admin.deleteUser(userId).catch(() => {})
+        }
         return NextResponse.json(
           { error: `Database user record upsert failed: ${dbErr.message}` },
           { status: 500 }

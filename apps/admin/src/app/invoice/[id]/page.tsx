@@ -40,15 +40,24 @@ export default function LuxuryInvoicePage({ params }: InvoicePageProps) {
     load()
   }, [orderId])
 
-  // Trigger print if ?print=true is in URL
+  const [hasTriggeredAutoPrint, setHasTriggeredAutoPrint] = useState(false)
+
+  // Trigger print if ?print=true is in URL once order finishes loading
   useEffect(() => {
-    if (typeof window !== 'undefined' && window.location.search.includes('print=true')) {
+    if (
+      !loading &&
+      order &&
+      !hasTriggeredAutoPrint &&
+      typeof window !== 'undefined' &&
+      window.location.search.includes('print=true')
+    ) {
+      setHasTriggeredAutoPrint(true)
       const timer = setTimeout(() => {
         window.print()
-      }, 600)
+      }, 250)
       return () => clearTimeout(timer)
     }
-  }, [])
+  }, [loading, order, hasTriggeredAutoPrint])
 
   if (loading) {
     return (
