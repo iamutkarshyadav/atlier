@@ -31,6 +31,7 @@ const variantPatchSchema = z.object({
   stock: z.coerce.number().int().min(0).optional(),
   price_override: z.union([z.coerce.number().min(0), z.literal(''), z.null()]).optional(),
   vendor_sku: z.string().trim().optional().nullable(),
+  hsn_code: z.string().trim().max(16).optional().nullable(),
 })
 
 const merchandisePatchSchema = z.object({
@@ -46,6 +47,7 @@ const merchandisePatchSchema = z.object({
   is_archived: z.boolean().optional(),
   material: z.string().optional().nullable(),
   edition: z.string().optional().nullable(),
+  hsn_code: z.string().trim().max(16).optional().nullable(),
   image_url: z.string().optional().nullable(),
   media: z.array(mediaItemSchema).max(20).optional(),
   variants: z.array(variantPatchSchema).optional(),
@@ -355,41 +357,65 @@ export async function PATCH(
       }
     }
 
+    const normalizedProductHsn =
+      body.hsn_code !== undefined && body.hsn_code !== null
+        ? String(body.hsn_code).trim().replace(/[^a-zA-Z0-9]/g, '').slice(0, 12) || null
+        : undefined
+
+    if (normalizedProductHsn !== undefined && existingVars.length > 0) {
+      await supabase
+        .from('product_variants')
+        .update({
+          hsn_code: normalizedProductHsn,
+          updated_at: new Date().toISOString(),
+        } as any)
+        .eq('product_id', productId)
+    }
+
     if (Array.isArray(body.variants) && body.variants.length > 0) {
       for (const v of body.variants) {
+        const varHsn =
+          v.hsn_code !== undefined
+            ? v.hsn_code
+              ? String(v.hsn_code).trim().replace(/[^a-zA-Z0-9]/g, '').slice(0, 12)
+              : null
+            : undefined
         if (v.id) {
-          await supabase
+          const patch: Record<string, any> = {
+            price_override:
+              v.price_override === '' || v.price_override === null || v.price_override === undefined
+                ? null
+                : Number(v.price_override),
+            vendor_sku: v.vendor_sku !== undefined ? v.vendor_sku : undefined,
+            updated_at: new Date().toISOString(),
+          }
+          if (varHsn !== undefined) patch.hsn_code = varHsn
+          await (supabase as any)
             .from('product_variants')
-            .update({
-              price_override:
-                v.price_override === '' || v.price_override === null || v.price_override === undefined
-                  ? null
-                  : Number(v.price_override),
-              vendor_sku: v.vendor_sku !== undefined ? v.vendor_sku : undefined,
-              updated_at: new Date().toISOString(),
-            })
+            .update(patch)
             .eq('id', v.id)
             .eq('product_id', productId)
         } else if (v.sku && v.size) {
           const barcodeVal = generateStandardBarcode(v.sku)
-          await supabase.from('product_variants').upsert(
-            {
-              product_id: productId,
-              sku: v.sku,
-              size: v.size,
-              color: v.color || null,
-              stock: Number(v.stock) || 0,
-              price_override:
-                v.price_override === '' || v.price_override === null || v.price_override === undefined
-                  ? null
-                  : Number(v.price_override),
-              barcode: barcodeVal,
-              barcode_data: barcodeVal,
-              barcode_url: generateBarcodeDataUrl(barcodeVal),
-              updated_at: new Date().toISOString(),
-            },
-            { onConflict: 'sku' }
-          )
+          const insertVar: Record<string, any> = {
+            product_id: productId,
+            sku: v.sku,
+            size: v.size,
+            color: v.color || null,
+            stock: Number(v.stock) || 0,
+            price_override:
+              v.price_override === '' || v.price_override === null || v.price_override === undefined
+                ? null
+                : Number(v.price_override),
+            barcode: barcodeVal,
+            barcode_data: barcodeVal,
+            barcode_url: generateBarcodeDataUrl(barcodeVal),
+            updated_at: new Date().toISOString(),
+          }
+          if (varHsn !== undefined || normalizedProductHsn !== undefined) {
+            insertVar.hsn_code = varHsn ?? normalizedProductHsn ?? null
+          }
+          await supabase.from('product_variants').upsert(insertVar as any, { onConflict: 'sku' })
         }
       }
     }

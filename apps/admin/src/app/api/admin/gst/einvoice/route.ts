@@ -9,6 +9,7 @@ import {
   isGstTestMode,
   mapGstinStatusMessage,
 } from '@/lib/gstinapi'
+import { computeInclusiveGstBreakdown } from '@/lib/gstOutwardUtils'
 
 export const dynamic = 'force-dynamic'
 
@@ -75,8 +76,9 @@ function buildInv01Payload(params: {
   const items = Array.isArray(order.order_items) ? order.order_items : []
 
   const totalGross = Number(order.total || 0)
-  const totalTax = Number(order.tax_amount || Math.round((totalGross * 12) / 112))
-  const assVal = Number((totalGross - totalTax).toFixed(2))
+  const { taxable: assVal, tax: totalTax } = computeInclusiveGstBreakdown(totalGross, {
+    storedTaxAmount: order.tax_amount,
+  })
   const sellerState = String(sellerEntity?.state_code || '29')
   const buyerPin = Number(String(order.shipping_address_json?.pincode || '560001').replace(/\D/g, '').slice(0, 6)) || 560001
   const buyerState = buyerGstin && /^\d{2}/.test(buyerGstin) ? buyerGstin.slice(0, 2) : sellerState
@@ -85,20 +87,24 @@ function buildInv01Payload(params: {
   const itemList = (items.length > 0 ? items : [{ quantity: 1, unit_price: totalGross }]).map(
     (it: any, idx: number) => {
       const qty = Number(it.quantity || 1)
-      const lineTotal = Number(it.final_unit_price ?? it.unit_price ?? totalGross) * qty
-      const lineAss = Number((lineTotal / 1.12).toFixed(2))
-      const lineTax = Number((lineTotal - lineAss).toFixed(2))
+      const unitGross = Number(it.final_unit_price ?? it.unit_price ?? totalGross)
+      const lineTotal = unitGross * qty
+      const { rate: gstRt, taxable: lineAss, tax: lineTax } = computeInclusiveGstBreakdown(lineTotal, {
+        explicitRate: it.gst_rate ?? it.tax_rate ?? null,
+        unitGross,
+        quantity: qty,
+      })
       return {
         SlNo: String(idx + 1),
         PrdDesc: String(it.product?.title || 'Luxury Apparel').slice(0, 100),
         IsServc: 'N',
-        HsnCd: String(it.hsn_code || '6201'),
+        HsnCd: String(it.hsn_code || it.variant?.hsn_code || '62064000'),
         Qty: qty,
         Unit: 'NOS',
         UnitPrice: Number((lineAss / Math.max(1, qty)).toFixed(2)),
         TotAmt: lineAss,
         AssAmt: lineAss,
-        GstRt: 12,
+        GstRt: gstRt,
         IgstAmt: isInterState ? lineTax : 0,
         CgstAmt: isInterState ? 0 : Number((lineTax / 2).toFixed(2)),
         SgstAmt: isInterState ? 0 : Number((lineTax / 2).toFixed(2)),
@@ -361,6 +367,15 @@ export async function POST(req: NextRequest) {
     })
 
     if (!apiRes.ok) {
+      await supabase
+        .from('gst_einvoices')
+        .update({
+          cancel_retry_pending: true,
+          cancel_error: mapGstinStatusMessage(apiRes.status, apiRes.error),
+          updated_at: new Date().toISOString(),
+        })
+        .eq('irn', body.irn)
+
       return NextResponse.json(
         { success: false, error: mapGstinStatusMessage(apiRes.status, apiRes.error) },
         { status: apiRes.status }
@@ -369,7 +384,12 @@ export async function POST(req: NextRequest) {
 
     await supabase
       .from('gst_einvoices')
-      .update({ irn_status: 'cancelled', updated_at: new Date().toISOString() })
+      .update({
+        irn_status: 'cancelled',
+        cancel_retry_pending: false,
+        cancel_error: null,
+        updated_at: new Date().toISOString(),
+      })
       .eq('irn', body.irn)
 
     return NextResponse.json({ success: true, result: apiRes.data })

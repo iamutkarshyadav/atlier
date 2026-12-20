@@ -72,7 +72,13 @@ export default function BarcodeStudioPage() {
   const [hangtagSize, setHangtagSize] = useState<'standard' | 'compact'>('standard') // 50x25mm vs 38x25mm
   const [symbologyMode, setSymbologyMode] = useState<'EAN13' | 'CODE128'>('EAN13')
   const [customEanPrefix, setCustomEanPrefix] = useState('890450128901')
-  const [hsnCode, setHsnCode] = useState('620442')
+  const [hsnCode, setHsnCode] = useState('62064000')
+  const [mfgDate, setMfgDate] = useState(() => {
+    const now = new Date()
+    return `${String(now.getMonth() + 1).padStart(2, '0')}/${now.getFullYear()}`
+  })
+  const [isSavingBarcode, setIsSavingBarcode] = useState(false)
+  const [saveBarcodeStatus, setSaveBarcodeStatus] = useState<{ type: 'success' | 'error'; message: string } | null>(null)
   const [batchCount, setBatchCount] = useState(24)
   const [isBatchModalOpen, setIsBatchModalOpen] = useState(false)
 
@@ -175,6 +181,59 @@ export default function BarcodeStudioPage() {
     () => variants.find((v) => v.id === selectedVariantId) || variants[0] || null,
     [variants, selectedVariantId]
   )
+
+  // Hydrate EAN prefix & HSN when selecting a variant that already has saved values
+  useEffect(() => {
+    if (!selectedVariant) return
+    const saved = String(selectedVariant.barcode || selectedVariant.barcode_data || '').trim()
+    if (/^\d{12,13}$/.test(saved)) {
+      setCustomEanPrefix(saved.slice(0, 12))
+    }
+    const savedHsn = String((selectedVariant as any).hsn_code || '').trim()
+    if (savedHsn) {
+      setHsnCode(savedHsn)
+    }
+    setSaveBarcodeStatus(null)
+  }, [selectedVariant])
+
+  const handleSaveBarcodeToVariant = async () => {
+    if (!selectedVariant) return
+    setIsSavingBarcode(true)
+    setSaveBarcodeStatus(null)
+    try {
+      const res = await fetch('/api/admin/barcodes', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          variantId: selectedVariant.id,
+          barcode: computedEan13,
+          hsnCode: hsnCode.trim() || null,
+        }),
+      })
+      const json = await res.json().catch(() => ({}))
+      if (!res.ok || !json.success) {
+        throw new Error(json.error || 'Failed to save barcode')
+      }
+      setVariants((prev) =>
+        prev.map((v) =>
+          v.id === selectedVariant.id
+            ? { ...v, barcode: json.variant.barcode, barcode_data: json.variant.barcode_data, ...(json.variant.hsn_code ? { hsn_code: json.variant.hsn_code } : {}) }
+            : v
+        )
+      )
+      setSaveBarcodeStatus({
+        type: 'success',
+        message: `Saved ${json.variant.barcode} to ${selectedVariant.sku}`,
+      })
+    } catch (err: any) {
+      setSaveBarcodeStatus({
+        type: 'error',
+        message: err?.message || 'Could not save barcode',
+      })
+    } finally {
+      setIsSavingBarcode(false)
+    }
+  }
 
   // Selected Shelf entity
   const selectedShelf = useMemo(
@@ -392,23 +451,56 @@ export default function BarcodeStudioPage() {
                 <label className="text-3xs uppercase text-zinc-400 font-semibold block">Mfg Date</label>
                 <input
                   type="text"
-                  defaultValue="11/2026"
+                  value={mfgDate}
+                  onChange={(e) => setMfgDate(e.target.value)}
+                  placeholder="MM/YYYY"
                   className="w-full bg-chrome-950 border border-chrome-750 px-2 py-1 text-zinc-200 focus:outline-none font-mono"
                 />
               </div>
             </div>
 
-            {/* Actions */}
-            <div className="pt-2 flex items-center justify-between border-t border-chrome-800">
-              <Button
-                variant="terminal"
-                size="sm"
-                onClick={() => copyToClipboard(computedEan13)}
-                className="h-7 text-2xs flex items-center gap-1.5"
+            {saveBarcodeStatus && (
+              <div
+                className={`px-2.5 py-1.5 text-2xs border flex items-center gap-1.5 ${
+                  saveBarcodeStatus.type === 'success'
+                    ? 'bg-emerald-950/40 border-emerald-800 text-emerald-300'
+                    : 'bg-rose-950/40 border-rose-800 text-rose-300'
+                }`}
               >
-                {copied ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
-                <span>{copied ? 'Copied' : 'Copy Barcode String'}</span>
-              </Button>
+                {saveBarcodeStatus.type === 'success' ? (
+                  <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                ) : (
+                  <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                )}
+                <span>{saveBarcodeStatus.message}</span>
+              </div>
+            )}
+
+            {/* Actions */}
+            <div className="pt-2 flex flex-wrap items-center justify-between gap-2 border-t border-chrome-800">
+              <div className="flex items-center gap-2">
+                <Button
+                  variant="terminal"
+                  size="sm"
+                  onClick={() => copyToClipboard(computedEan13)}
+                  className="h-7 text-2xs flex items-center gap-1.5"
+                >
+                  {copied ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                  <span>{copied ? 'Copied' : 'Copy'}</span>
+                </Button>
+
+                <Button
+                  variant="terminal"
+                  size="sm"
+                  disabled={!selectedVariant || !isEanValid}
+                  isLoading={isSavingBarcode}
+                  onClick={handleSaveBarcodeToVariant}
+                  className="h-7 text-2xs border-cyan-700 text-cyan-300 hover:bg-cyan-950/40 flex items-center gap-1.5"
+                >
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                  <span>Save to Variant</span>
+                </Button>
+              </div>
 
               <Button
                 variant="default"
@@ -446,7 +538,7 @@ export default function BarcodeStudioPage() {
                 </div>
                 <div className="text-right text-[8px] font-mono font-bold">
                   <div>HSN: {hsnCode}</div>
-                  <div className="text-[7px] text-zinc-600">MFG: 11/2026</div>
+                  <div className="text-[7px] text-zinc-600">MFG: {mfgDate}</div>
                 </div>
               </div>
 

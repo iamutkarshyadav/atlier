@@ -1,5 +1,5 @@
 import { decryptPortalCreds, gstinApiRequest } from './gstinapi'
-import { deriveRetPeriod, GSTIN_FORMAT_REGEX_EXPORT } from './gstOutwardUtils'
+import { computeInclusiveGstBreakdown, deriveRetPeriod, GSTIN_FORMAT_REGEX_EXPORT } from './gstOutwardUtils'
 
 export { GSTIN_FORMAT_REGEX_EXPORT }
 
@@ -67,8 +67,8 @@ export async function handleOrderCancellationTaxHook(
             einv_username: einvCreds.username,
             password: einvCreds.password,
             irn: einv.irn,
-            cancel_rsn: '1',
-            cancel_rem: params.reason || 'Order cancelled within 24h window',
+            cancel_reason: '1',
+            cancel_remark: params.reason || 'Order cancelled within 24h window',
           },
         })
 
@@ -109,8 +109,8 @@ export async function handleOrderCancellationTaxHook(
                 gstin_username: ewbCreds.username,
                 password: ewbCreds.password,
                 ewaybill_no: einv.ewaybill_no,
-                cancel_rsn_code: 2,
-                cancel_rmrk: 'Order cancelled',
+                cancel_reason_code: 2,
+                cancel_remark: 'Order cancelled',
               },
             }).catch(() => null)
           }
@@ -185,8 +185,7 @@ export async function createOutwardCreditNoteForReturn(
       : String(order.shipping_address_json?.state_code || sellerState).padStart(2, '0')
     const isInterState = pos !== sellerState
 
-    const taxable = Math.round((gross / 1.12) * 100) / 100
-    const totalTax = Math.round((gross - taxable) * 100) / 100
+    const { taxable, tax: totalTax } = computeInclusiveGstBreakdown(gross)
     const halfTax = Math.round((totalTax / 2) * 100) / 100
     const today = new Date().toISOString().slice(0, 10)
     const noteNo = `CRN-${Date.now().toString().slice(-6)}-${Math.random().toString(36).slice(2, 5).toUpperCase()}`

@@ -10,6 +10,7 @@ import { z } from 'zod'
 import { requireAdminStaff } from '@/lib/adminAuth'
 import { withIdempotency } from '@/lib/idempotency'
 import { writePurchaseTaxInvoiceFromReceipt } from '@/lib/gstBridge'
+import { computeExclusiveGstBreakdown } from '@/lib/gstOutwardUtils'
 import { optionalUuidSchema, parseJsonBody, UUID_REGEX, uuidSchema } from '@/lib/validation'
 
 export const dynamic = 'force-dynamic'
@@ -162,8 +163,10 @@ export async function PATCH(
                   .map((it) => {
                     const qty = Number(it.quantity_received ?? it.quantity_shipped ?? 0)
                     const unitCost = Number(it.variant?.cost_price || 0)
-                    const taxable = Math.round(unitCost * qty * 100) / 100
-                    const igst = Math.round(taxable * 0.12 * 100) / 100
+                    const { rate: gstRate, taxable, tax: igst } = computeExclusiveGstBreakdown(unitCost * qty, {
+                      unitTaxable: unitCost,
+                      quantity: qty,
+                    })
                     return {
                       variant_id: it.variant_id,
                       sku: it.variant?.sku || null,
@@ -171,7 +174,7 @@ export async function PATCH(
                       qty_accepted: qty,
                       qty_quarantined: 0,
                       taxable_value: taxable,
-                      gst_rate: 12,
+                      gst_rate: gstRate,
                       igst,
                       cgst: 0,
                       sgst: 0,

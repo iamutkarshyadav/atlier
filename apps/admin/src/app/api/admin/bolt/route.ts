@@ -41,11 +41,28 @@ const createBoltSchema = z.discriminatedUnion('kind', [
   }),
 ])
 
-const patchBoltSchema = z.object({
-  kind: z.enum(['pincode', 'timeslot']),
-  id: uuidSchema,
-  is_active: z.boolean(),
-})
+const patchBoltSchema = z.discriminatedUnion('kind', [
+  z.object({
+    kind: z.literal('pincode'),
+    id: uuidSchema,
+    pincode: z.string().regex(/^\d{6}$/, 'PIN code must be exactly 6 digits').optional(),
+    city: z.string().trim().min(1).max(120).optional(),
+    state: z.string().trim().min(1).max(120).optional(),
+    hub_location_id: uuidSchema.nullable().optional(),
+    max_daily_orders: z.number().int().min(1).max(5000).optional(),
+    is_active: z.boolean().optional(),
+  }),
+  z.object({
+    kind: z.literal('timeslot'),
+    id: uuidSchema,
+    label: z.string().trim().min(1).max(120).optional(),
+    slot_start: z.string().trim().min(4).max(16).optional(),
+    slot_end: z.string().trim().min(4).max(16).optional(),
+    cutoff_time: z.string().trim().min(4).max(16).optional(),
+    max_daily_capacity: z.number().int().min(1).max(1000).optional(),
+    is_active: z.boolean().optional(),
+  }),
+])
 
 const deleteBoltSchema = z.object({
   kind: z.enum(['pincode', 'timeslot']),
@@ -58,12 +75,62 @@ export async function GET() {
 
   try {
     const supabase = createServiceRoleClient()
-    const [pincodes, timeslots, locations] = await Promise.all([
+    const [pincodes, timeslots, locations, sessionsRes, couriersRes] = await Promise.all([
       getBoltPincodes(supabase),
       getBoltTimeslots(supabase),
       getLocations(supabase),
+      supabase
+        .from('orders')
+        .select(
+          'id, order_number, status, try_on_status, delivery_partner_id, total, shipping_address, created_at, dispatched_at, order_items(id, quantity, is_kept, try_on_decision, product:products(title))'
+        )
+        .eq('delivery_mode', 'try_on')
+        .order('created_at', { ascending: false })
+        .limit(100),
+      supabase
+        .from('users')
+        .select('id, name, email, phone')
+        .in('role', ['delivery_partner', 'delivery'] as any),
     ])
-    return NextResponse.json({ success: true, pincodes, timeslots, locations })
+
+    const courierById = new Map<string, { id: string; name: string; email: string | null; phone: string | null }>()
+    for (const c of couriersRes.data || []) {
+      courierById.set(c.id, c)
+    }
+
+    const nowMs = Date.now()
+    const liveSessions = (sessionsRes.data || []).map((ord: any) => {
+      const items = Array.isArray(ord.order_items) ? ord.order_items : []
+      const keptCount = items.filter((i: any) => i.try_on_decision === 'kept' || i.is_kept === true).length
+      const rejectedCount = items.filter((i: any) => i.try_on_decision === 'rejected' || i.is_kept === false).length
+      const pendingCount = Math.max(0, items.length - keptCount - rejectedCount)
+      const anchorIso = ord.dispatched_at || ord.created_at
+      const anchorMs = anchorIso ? new Date(anchorIso).getTime() : nowMs
+      const deadlineMs = anchorMs + 45 * 60 * 1000
+      const isClosed = ord.status === 'delivered' || ord.status === 'cancelled' || ord.try_on_status === 'reconciled'
+      const remainingMinutes = Math.round((deadlineMs - nowMs) / 60000)
+
+      return {
+        id: ord.id,
+        order_number: ord.order_number || `ORD-${ord.id.slice(0, 8).toUpperCase()}`,
+        status: ord.status,
+        try_on_status: ord.try_on_status || 'pending',
+        total: Number(ord.total || 0),
+        shipping_address: ord.shipping_address || '',
+        created_at: ord.created_at,
+        dispatched_at: ord.dispatched_at,
+        courier: ord.delivery_partner_id ? courierById.get(ord.delivery_partner_id) || null : null,
+        itemCount: items.length,
+        keptCount,
+        rejectedCount,
+        pendingCount,
+        remainingMinutes,
+        slaBreached: !isClosed && remainingMinutes < 0,
+        isClosed,
+      }
+    })
+
+    return NextResponse.json({ success: true, pincodes, timeslots, locations, liveSessions })
   } catch (err: any) {
     return NextResponse.json(
       { success: false, error: err?.message || 'Failed to load Bolt configuration' },
@@ -119,11 +186,11 @@ export async function PATCH(req: NextRequest) {
   if (!parsed.ok) return parsed.response
 
   const supabase = createServiceRoleClient()
-  const { kind, id, is_active } = parsed.data
+  const { kind, id, ...updates } = parsed.data
   const res =
     kind === 'pincode'
-      ? await updateBoltPincode(supabase, id, { is_active })
-      : await updateBoltTimeslot(supabase, id, { is_active })
+      ? await updateBoltPincode(supabase, id, updates as any)
+      : await updateBoltTimeslot(supabase, id, updates as any)
 
   if (!res.success) {
     return NextResponse.json({ success: false, error: res.error || 'Update failed' }, { status: 400 })

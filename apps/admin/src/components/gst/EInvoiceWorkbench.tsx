@@ -514,9 +514,19 @@ export function EInvoiceWorkbench({ entities, testMode }: EInvoiceWorkbenchProps
                     {row.irn}
                   </td>
                   <td className="p-2 uppercase">
-                    <span className={row.irn_status === 'active' ? 'text-emerald-400' : 'text-rose-400'}>
-                      {row.irn_status}
-                    </span>
+                    <div className="flex flex-col gap-0.5">
+                      <span className={row.irn_status === 'active' ? 'text-emerald-400' : 'text-rose-400'}>
+                        {row.irn_status}
+                      </span>
+                      {row.cancel_retry_pending && (
+                        <span
+                          className="text-[10px] text-amber-400 font-normal normal-case"
+                          title={row.cancel_error || 'Cancel failed earlier — retry pending'}
+                        >
+                          Cancel Retry Pending
+                        </span>
+                      )}
+                    </div>
                   </td>
                   <td className="p-2">
                     {row.ewaybill_status === 'generated' ? (
@@ -530,6 +540,17 @@ export function EInvoiceWorkbench({ entities, testMode }: EInvoiceWorkbenchProps
                     )}
                   </td>
                   <td className="p-2 text-right space-x-1.5">
+                    {row.cancel_retry_pending && row.irn_status === 'active' && (
+                      <Button
+                        variant="terminal"
+                        size="sm"
+                        isLoading={busyKey === `cnl-${row.irn}`}
+                        onClick={() => handleCancelIrn(row)}
+                        className="h-6 px-2 text-3xs border-amber-600 text-amber-300"
+                      >
+                        <RefreshCw className="w-3 h-3 mr-1" /> Retry Cancel
+                      </Button>
+                    )}
                     {row.ewaybill_status === 'failed' && (
                       <Button
                         variant="terminal"
@@ -552,7 +573,7 @@ export function EInvoiceWorkbench({ entities, testMode }: EInvoiceWorkbenchProps
                         <Download className="w-3 h-3 mr-1" /> EWB PDF
                       </Button>
                     )}
-                    {row.irn_status === 'active' && (
+                    {row.irn_status === 'active' && !row.cancel_retry_pending && (
                       <Button
                         variant="terminal"
                         size="sm"

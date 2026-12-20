@@ -195,6 +195,9 @@ function ListInboundToStorefrontContent() {
     setConfirmBelowCost(false)
     setMaterial(selectedProduct.material || '')
     setEdition(selectedProduct.edition || '')
+    const existingHsn =
+      (selectedProduct.variants.find((v: any) => v.hsn_code) as any)?.hsn_code || ''
+    setHsnCode(String(existingHsn))
     setDescription(selectedProduct.description || '')
     setIsTryOnEligible((selectedProduct as any).is_try_on_eligible !== false)
 
@@ -399,6 +402,7 @@ function ListInboundToStorefrontContent() {
             is_try_on_eligible: isTryOnEligible,
             material: material.trim(),
             edition: edition.trim(),
+            hsn_code: hsnCode.trim() || null,
             description: description.trim(),
             image_url: normalizedMedia[0]?.url || null,
             media: normalizedMedia,

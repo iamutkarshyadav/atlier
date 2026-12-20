@@ -26,6 +26,7 @@ export default function DashboardOverviewPage() {
   const [primaryBinByProductId, setPrimaryBinByProductId] = useState<Record<string, string>>({})
   const [isLoading, setIsLoading] = useState(true)
   const [loadError, setLoadError] = useState<string | null>(null)
+  const [period, setPeriod] = useState<'today' | '7d' | '30d'>('7d')
 
   const loadData = useCallback(async () => {
     setIsLoading(true)
@@ -74,11 +75,57 @@ export default function DashboardOverviewPage() {
   }, [loadData])
 
   const scopedOrders = useMemo(() => {
-    if (!activeLocationId) return orders
-    return orders.filter(
-      (o) => o.source_location_id === activeLocationId || o.fulfillment_location_id === activeLocationId
-    )
-  }, [orders, activeLocationId])
+    const now = new Date()
+    const cutoffMs =
+      period === 'today'
+        ? new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime()
+        : now.getTime() - (period === '7d' ? 7 : 30) * 86400000
+
+    return orders.filter((o) => {
+      if (
+        activeLocationId &&
+        o.source_location_id !== activeLocationId &&
+        o.fulfillment_location_id !== activeLocationId
+      ) {
+        return false
+      }
+      const ts = o.created_at ? new Date(o.created_at).getTime() : now.getTime()
+      return ts >= cutoffMs
+    })
+  }, [orders, activeLocationId, period])
+
+  const trendSeries = useMemo(() => {
+    const days = period === 'today' ? 1 : period === '7d' ? 7 : 30
+    const buckets: Array<{ label: string; revenue: number; count: number }> = []
+    const now = new Date()
+    for (let i = days - 1; i >= 0; i--) {
+      const d = new Date(now.getTime() - i * 86400000)
+      const key = d.toISOString().slice(0, 10)
+      const label =
+        days === 1
+          ? 'Today'
+          : d.toLocaleDateString('en-IN', { day: '2-digit', month: 'short' })
+      buckets.push({ label: key, revenue: 0, count: 0 })
+      buckets[buckets.length - 1]!.label = label
+    }
+    const indexByDate = new Map<string, number>()
+    for (let i = days - 1; i >= 0; i--) {
+      const d = new Date(now.getTime() - i * 86400000)
+      indexByDate.set(d.toISOString().slice(0, 10), days - 1 - i)
+    }
+    for (const o of scopedOrders) {
+      if (o.status === 'cancelled') continue
+      const key = o.created_at ? String(o.created_at).slice(0, 10) : now.toISOString().slice(0, 10)
+      const idx = indexByDate.get(key)
+      if (idx !== undefined && buckets[idx]) {
+        buckets[idx]!.revenue += Number(o.total) || 0
+        buckets[idx]!.count += 1
+      }
+    }
+    const maxRev = Math.max(1, ...buckets.map((b) => b.revenue))
+    const maxCnt = Math.max(1, ...buckets.map((b) => b.count))
+    return { buckets, maxRev, maxCnt }
+  }, [scopedOrders, period])
 
   // Derived metrics (exclude cancelled orders from realized gross revenue)
   const grossRevenue = scopedOrders
@@ -116,6 +163,26 @@ export default function DashboardOverviewPage() {
         </div>
 
         <div className="flex items-center gap-2">
+          <div className="flex items-center border border-chrome-800 bg-chrome-950 p-0.5 text-3xs">
+            {([
+              { id: 'today', label: 'Today' },
+              { id: '7d', label: '7D' },
+              { id: '30d', label: '30D' },
+            ] as const).map((p) => (
+              <button
+                key={p.id}
+                type="button"
+                onClick={() => setPeriod(p.id)}
+                className={`px-2 py-1 uppercase font-semibold transition-colors ${
+                  period === p.id
+                    ? 'bg-emerald-950/60 text-emerald-400 border border-emerald-800/60'
+                    : 'text-zinc-500 hover:text-zinc-200 border border-transparent'
+                }`}
+              >
+                {p.label}
+              </button>
+            ))}
+          </div>
           <Button
             variant="terminal"
             size="sm"
@@ -202,6 +269,67 @@ export default function DashboardOverviewPage() {
           <span className="text-sm font-semibold text-cyan-400 tabular-nums">
             {activeNodesCount} Active
           </span>
+        </div>
+      </div>
+
+      {/* Split View: Revenue & Order Trend Charts */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        <div className="bg-chrome-900 border border-chrome-800 p-3 space-y-2">
+          <div className="flex items-center justify-between text-3xs uppercase tracking-wider text-zinc-400 font-semibold">
+            <span>Revenue Trend ({period.toUpperCase()})</span>
+            <span className="text-emerald-400 tabular-nums">{formatINR(grossRevenue)}</span>
+          </div>
+          <div className="h-28 flex items-end gap-1 pt-2 border-t border-chrome-800">
+            {trendSeries.buckets.map((b, idx) => {
+              const pct = Math.max(b.revenue > 0 ? 6 : 2, Math.round((b.revenue / trendSeries.maxRev) * 100))
+              return (
+                <div
+                  key={idx}
+                  className="flex-1 flex flex-col items-center justify-end h-full group"
+                  title={`${b.label}: ${formatINR(b.revenue)} (${b.count} orders)`}
+                >
+                  <div
+                    className={`w-full transition-all ${b.revenue > 0 ? 'bg-emerald-500/80 group-hover:bg-emerald-400' : 'bg-chrome-800'}`}
+                    style={{ height: `${pct}%` }}
+                  />
+                </div>
+              )
+            })}
+          </div>
+          <div className="flex justify-between text-[9px] text-zinc-500">
+            <span>{trendSeries.buckets[0]?.label}</span>
+            <span>{trendSeries.buckets[trendSeries.buckets.length - 1]?.label}</span>
+          </div>
+        </div>
+
+        <div className="bg-chrome-900 border border-chrome-800 p-3 space-y-2">
+          <div className="flex items-center justify-between text-3xs uppercase tracking-wider text-zinc-400 font-semibold">
+            <span>Order Volume Trend ({period.toUpperCase()})</span>
+            <span className="text-cyan-400 tabular-nums">
+              {scopedOrders.filter((o) => o.status !== 'cancelled').length} orders
+            </span>
+          </div>
+          <div className="h-28 flex items-end gap-1 pt-2 border-t border-chrome-800">
+            {trendSeries.buckets.map((b, idx) => {
+              const pct = Math.max(b.count > 0 ? 8 : 2, Math.round((b.count / trendSeries.maxCnt) * 100))
+              return (
+                <div
+                  key={idx}
+                  className="flex-1 flex flex-col items-center justify-end h-full group"
+                  title={`${b.label}: ${b.count} orders`}
+                >
+                  <div
+                    className={`w-full transition-all ${b.count > 0 ? 'bg-cyan-500/80 group-hover:bg-cyan-400' : 'bg-chrome-800'}`}
+                    style={{ height: `${pct}%` }}
+                  />
+                </div>
+              )
+            })}
+          </div>
+          <div className="flex justify-between text-[9px] text-zinc-500">
+            <span>{trendSeries.buckets[0]?.label}</span>
+            <span>{trendSeries.buckets[trendSeries.buckets.length - 1]?.label}</span>
+          </div>
         </div>
       </div>
 

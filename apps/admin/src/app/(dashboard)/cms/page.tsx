@@ -13,6 +13,7 @@ import {
   Plus,
   Trash2,
   Save,
+  Pencil,
   ArrowUp,
   ArrowDown,
   Upload,
@@ -52,6 +53,7 @@ export default function StorefrontCMSCommandCenter() {
   // 2. Hero Carousel Banners State
   const [banners, setBanners] = useState<PromotionalBanner[]>([])
   const [isAddingBanner, setIsAddingBanner] = useState(false)
+  const [editingBannerId, setEditingBannerId] = useState<string | null>(null)
   const [uploadingImage, setUploadingImage] = useState(false)
   const [newBanner, setNewBanner] = useState({
     title: 'Heavyweight Boxy Fleece & Tailored Drape',
@@ -164,23 +166,56 @@ export default function StorefrontCMSCommandCenter() {
     e.preventDefault()
     try {
       const supabase = createBrowserClient()
-      const { data, error } = await createPromotionalBanner(supabase, {
-        ...newBanner,
-        display_order: banners.length + 1,
-      })
-      if (error || !data) {
-        setFeedback({ type: 'error', message: error || 'Failed to create banner slide' })
+      if (editingBannerId) {
+        const { success, error } = await updatePromotionalBanner(supabase, editingBannerId, {
+          ...newBanner,
+        })
+        if (!success || error) {
+          setFeedback({ type: 'error', message: error || 'Failed to update banner slide' })
+        } else {
+          setBanners((prev) =>
+            prev.map((b) => (b.id === editingBannerId ? { ...b, ...newBanner } : b))
+          )
+          setIsAddingBanner(false)
+          setEditingBannerId(null)
+          await triggerStorefrontRevalidation({ path: '/' })
+          setFeedback({ type: 'success', message: 'Hero slide updated and synced to Storefront!' })
+        }
       } else {
-        setBanners((prev) => [...prev, data])
-        setIsAddingBanner(false)
-        await triggerStorefrontRevalidation({ path: '/' })
-        setFeedback({ type: 'success', message: 'Hero slide published and synced to Storefront!' })
+        const { data, error } = await createPromotionalBanner(supabase, {
+          ...newBanner,
+          display_order: banners.length + 1,
+        })
+        if (error || !data) {
+          setFeedback({ type: 'error', message: error || 'Failed to create banner slide' })
+        } else {
+          setBanners((prev) => [...prev, data])
+          setIsAddingBanner(false)
+          await triggerStorefrontRevalidation({ path: '/' })
+          setFeedback({ type: 'success', message: 'Hero slide published and synced to Storefront!' })
+        }
       }
     } catch (err: any) {
-      setFeedback({ type: 'error', message: err?.message || 'Error creating hero slide' })
+      setFeedback({ type: 'error', message: err?.message || 'Error saving hero slide' })
     } finally {
       setTimeout(() => setFeedback(null), 5000)
     }
+  }
+
+  const handleStartEditBanner = (b: PromotionalBanner) => {
+    setEditingBannerId(b.id)
+    setNewBanner({
+      title: b.title || '',
+      subtitle: b.subtitle || '',
+      badge_text: b.badge_text || '',
+      image_url: b.image_url || '',
+      cta_label: b.cta_label || '',
+      cta_link: b.cta_link || '',
+      secondary_cta_label: (b as any).secondary_cta_label || '',
+      secondary_cta_link: (b as any).secondary_cta_link || '',
+      is_active: b.is_active !== false,
+    })
+    setIsAddingBanner(true)
   }
 
   const handleToggleBannerActive = async (banner: PromotionalBanner) => {
@@ -510,7 +545,26 @@ export default function StorefrontCMSCommandCenter() {
             </div>
 
             <Button
-              onClick={() => setIsAddingBanner((prev) => !prev)}
+              onClick={() => {
+                if (isAddingBanner) {
+                  setIsAddingBanner(false)
+                  setEditingBannerId(null)
+                } else {
+                  setEditingBannerId(null)
+                  setNewBanner({
+                    title: 'Heavyweight Boxy Fleece & Tailored Drape',
+                    subtitle: 'Custom-milled 480 GSM organic cotton loopback French Terry.',
+                    badge_text: 'PERMANENT ARCHIVE // 2026',
+                    image_url: 'https://images.unsplash.com/photo-1556905055-8f358a7a47b2?auto=format&fit=crop&w=1800&q=85',
+                    cta_label: 'Shop Collection',
+                    cta_link: '/shop',
+                    secondary_cta_label: 'Explore Lookbook',
+                    secondary_cta_link: '/about',
+                    is_active: true,
+                  })
+                  setIsAddingBanner(true)
+                }
+              }}
               size="sm"
               className="bg-emerald-600 hover:bg-emerald-500 text-white font-bold rounded-none flex items-center gap-1.5 text-2xs"
             >
@@ -519,10 +573,12 @@ export default function StorefrontCMSCommandCenter() {
             </Button>
           </div>
 
-          {/* Add Slide Drawer / Card */}
+          {/* Add / Edit Slide Drawer / Card */}
           {isAddingBanner && (
             <div className="bg-chrome-900 border border-cyan-800/80 p-5 space-y-4">
-              <h3 className="text-xs font-semibold text-cyan-300 uppercase tracking-wider">New Editorial Hero Slide</h3>
+              <h3 className="text-xs font-semibold text-cyan-300 uppercase tracking-wider">
+                {editingBannerId ? 'Edit Editorial Hero Slide' : 'New Editorial Hero Slide'}
+              </h3>
               <form onSubmit={handleCreateBanner} className="space-y-4 text-xs">
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div>
@@ -629,11 +685,19 @@ export default function StorefrontCMSCommandCenter() {
                 </div>
 
                 <div className="flex justify-end gap-2 pt-2 border-t border-chrome-800">
-                  <Button type="button" variant="terminal" size="sm" onClick={() => setIsAddingBanner(false)}>
+                  <Button
+                    type="button"
+                    variant="terminal"
+                    size="sm"
+                    onClick={() => {
+                      setIsAddingBanner(false)
+                      setEditingBannerId(null)
+                    }}
+                  >
                     Cancel
                   </Button>
                   <Button type="submit" size="sm" className="bg-emerald-600 hover:bg-emerald-500 text-white font-bold rounded-none">
-                    Publish Slide to Carousel
+                    {editingBannerId ? 'Save Slide Changes' : 'Publish Slide to Carousel'}
                   </Button>
                 </div>
               </form>
@@ -707,6 +771,16 @@ export default function StorefrontCMSCommandCenter() {
 
                 {/* Actions */}
                 <div className="flex items-center gap-2 self-end md:self-center">
+                  <button
+                    type="button"
+                    onClick={() => handleStartEditBanner(b)}
+                    className="px-2.5 py-1 text-2xs font-bold border bg-chrome-800 hover:bg-chrome-750 border-chrome-700 text-zinc-200 flex items-center gap-1"
+                    title="Edit Slide"
+                  >
+                    <Pencil className="w-3 h-3 text-cyan-400" />
+                    <span>Edit</span>
+                  </button>
+
                   <button
                     type="button"
                     onClick={() => handleToggleBannerActive(b)}

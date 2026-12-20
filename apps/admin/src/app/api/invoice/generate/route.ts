@@ -125,7 +125,14 @@ export async function POST(req: NextRequest) {
       )
     }
 
-    const pdfBuffer = await generateInvoicePdfBuffer(order)
+    const { data: eInv } = await (supabase as any)
+      .from('gst_einvoices')
+      .select('irn, ack_no, ack_date, ewaybill_no, ewaybill_valid_upto, signed_qr_text')
+      .eq('order_id', order.id)
+      .eq('irn_status', 'active')
+      .maybeSingle()
+
+    const pdfBuffer = await generateInvoicePdfBuffer(order, eInv || null)
     const fileName = `${order.invoice_number || `INV-2026-${order.id.slice(0, 6)}`}.pdf`
 
     let publicUrl: string | null = null

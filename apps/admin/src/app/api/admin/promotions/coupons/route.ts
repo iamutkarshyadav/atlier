@@ -51,6 +51,88 @@ export async function GET(req: NextRequest) {
   }
 }
 
+const updateCouponSchema = z.object({
+  id: uuidSchema,
+  code: z.string().trim().min(1).max(64).optional(),
+  is_active: z.boolean().optional(),
+  is_single_use: z.boolean().optional(),
+  max_uses: z.coerce.number().int().min(1).nullable().optional(),
+  assigned_customer_email: z.string().trim().email().nullable().optional(),
+})
+
+export async function PATCH(req: NextRequest) {
+  try {
+    const auth = await requireAdminStaff()
+    if (!auth.ok) return auth.response
+
+    const parsed = await parseJsonBody(req, updateCouponSchema)
+    if (!parsed.ok) return parsed.response
+
+    const { id, code, is_active, is_single_use, max_uses, assigned_customer_email } = parsed.data
+    const patch: Record<string, any> = {}
+    if (code !== undefined) patch.code = code.toUpperCase()
+    if (is_active !== undefined) patch.is_active = is_active
+    if (is_single_use !== undefined) patch.is_single_use = is_single_use
+    if (max_uses !== undefined) patch.max_uses = max_uses
+    if (assigned_customer_email !== undefined) {
+      patch.assigned_customer_email = assigned_customer_email ? assigned_customer_email.toLowerCase() : null
+    }
+
+    if (Object.keys(patch).length === 0) {
+      return NextResponse.json({ error: 'No fields to update' }, { status: 400 })
+    }
+
+    const supabase = createServiceRoleClient()
+    const { data, error } = await (supabase as any)
+      .from('promotion_coupons')
+      .update(patch)
+      .eq('id', id)
+      .select('*')
+      .single()
+
+    if (error || !data) {
+      return NextResponse.json({ error: error?.message || 'Coupon not found' }, { status: 400 })
+    }
+
+    return NextResponse.json({ success: true, coupon: data })
+  } catch (err: any) {
+    return NextResponse.json(
+      { error: err?.message || 'Failed to update coupon' },
+      { status: 500 }
+    )
+  }
+}
+
+export async function DELETE(req: NextRequest) {
+  try {
+    const auth = await requireAdminStaff()
+    if (!auth.ok) return auth.response
+
+    const idParam = new URL(req.url).searchParams.get('id')
+    const parsedId = uuidSchema.safeParse(idParam)
+    if (!parsedId.success) {
+      return NextResponse.json({ error: 'Valid coupon id query param required' }, { status: 400 })
+    }
+
+    const supabase = createServiceRoleClient()
+    const { error } = await supabase
+      .from('promotion_coupons')
+      .delete()
+      .eq('id', parsedId.data)
+
+    if (error) {
+      return NextResponse.json({ error: error.message }, { status: 400 })
+    }
+
+    return NextResponse.json({ success: true })
+  } catch (err: any) {
+    return NextResponse.json(
+      { error: err?.message || 'Failed to delete coupon' },
+      { status: 500 }
+    )
+  }
+}
+
 export async function POST(req: NextRequest) {
   try {
     const auth = await requireAdminStaff()

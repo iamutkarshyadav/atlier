@@ -14,6 +14,8 @@ import {
   CheckCircle2,
   AlertCircle,
   ExternalLink,
+  Pencil,
+  Activity,
 } from 'lucide-react'
 import {
   Table,
@@ -33,15 +35,17 @@ import {
 import { ConfirmModal } from '@/components/ui/ConfirmModal'
 
 export default function BoltControlCenterPage() {
-  const [activeTab, setActiveTab] = useState<'pincodes' | 'timeslots'>('pincodes')
+  const [activeTab, setActiveTab] = useState<'sessions' | 'pincodes' | 'timeslots'>('sessions')
   const [pincodes, setPincodes] = useState<Array<BoltPincode & { location?: StoreLocation }>>([])
   const [timeslots, setTimeslots] = useState<BoltTimeslot[]>([])
   const [locations, setLocations] = useState<StoreLocation[]>([])
+  const [liveSessions, setLiveSessions] = useState<any[]>([])
   const [isLoading, setIsLoading] = useState(true)
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null)
 
   // PIN Form State
   const [isAddingPin, setIsAddingPin] = useState(false)
+  const [editingPinId, setEditingPinId] = useState<string | null>(null)
   const [pinCode, setPinCode] = useState('')
   const [pinCity, setPinCity] = useState('Bengaluru')
   const [pinState, setPinState] = useState('Karnataka')
@@ -50,6 +54,7 @@ export default function BoltControlCenterPage() {
 
   // Timeslot Form State
   const [isAddingSlot, setIsAddingSlot] = useState(false)
+  const [editingSlotId, setEditingSlotId] = useState<string | null>(null)
   const [slotLabel, setSlotLabel] = useState('')
   const [slotStart, setSlotStart] = useState('10:00:00')
   const [slotEnd, setSlotEnd] = useState('12:00:00')
@@ -78,6 +83,7 @@ export default function BoltControlCenterPage() {
       setPincodes(pins)
       setTimeslots(slots)
       setLocations(locs)
+      setLiveSessions(Array.isArray(json.liveSessions) ? json.liveSessions : [])
       if (locs.length > 0 && !pinHubId) {
         setPinHubId(locs[0]!.id)
       }
@@ -101,29 +107,46 @@ export default function BoltControlCenterPage() {
       return
     }
 
+    const isEdit = Boolean(editingPinId)
     const res = await fetch('/api/admin/bolt', {
-      method: 'POST',
+      method: isEdit ? 'PATCH' : 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         kind: 'pincode',
+        ...(isEdit ? { id: editingPinId } : { is_active: true }),
         pincode: cleanPin,
         city: pinCity.trim(),
         state: pinState.trim() || 'Karnataka',
         hub_location_id: pinHubId || null,
         max_daily_orders: parseInt(pinMaxOrders, 10) || 50,
-        is_active: true,
       }),
     })
     const json = await res.json().catch(() => ({}))
 
     if (!res.ok || !json.success) {
-      setFeedback({ type: 'error', message: json.error || 'Failed to create PIN code' })
+      setFeedback({ type: 'error', message: json.error || `Failed to ${isEdit ? 'update' : 'create'} PIN code` })
     } else {
-      setFeedback({ type: 'success', message: `PIN code ${cleanPin} provisioned for Bolt Try-On!` })
+      setFeedback({
+        type: 'success',
+        message: isEdit
+          ? `PIN code ${cleanPin} updated!`
+          : `PIN code ${cleanPin} provisioned for Bolt Try-On!`,
+      })
       setPinCode('')
+      setEditingPinId(null)
       setIsAddingPin(false)
       loadAll()
     }
+  }
+
+  const startEditPincode = (pin: BoltPincode & { location?: StoreLocation }) => {
+    setEditingPinId(pin.id)
+    setPinCode(pin.pincode)
+    setPinCity(pin.city || '')
+    setPinState(pin.state || '')
+    setPinHubId(pin.hub_location_id || '')
+    setPinMaxOrders(String((pin as any).max_daily_orders ?? 50))
+    setIsAddingPin(true)
   }
 
   const handleTogglePincode = async (pin: BoltPincode) => {
@@ -157,29 +180,44 @@ export default function BoltControlCenterPage() {
     e.preventDefault()
     if (!slotLabel.trim()) return
 
+    const isEdit = Boolean(editingSlotId)
     const res = await fetch('/api/admin/bolt', {
-      method: 'POST',
+      method: isEdit ? 'PATCH' : 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         kind: 'timeslot',
+        ...(isEdit ? { id: editingSlotId } : { is_active: true }),
         label: slotLabel.trim(),
         slot_start: slotStart,
         slot_end: slotEnd,
         cutoff_time: slotCutoff,
         max_daily_capacity: parseInt(slotCapacity, 10) || 15,
-        is_active: true,
       }),
     })
     const json = await res.json().catch(() => ({}))
 
     if (!res.ok || !json.success) {
-      setFeedback({ type: 'error', message: json.error || 'Failed to create timeslot' })
+      setFeedback({ type: 'error', message: json.error || `Failed to ${isEdit ? 'update' : 'create'} timeslot` })
     } else {
-      setFeedback({ type: 'success', message: `Timeslot "${slotLabel}" activated on checkout!` })
+      setFeedback({
+        type: 'success',
+        message: isEdit ? `Timeslot "${slotLabel}" updated!` : `Timeslot "${slotLabel}" activated on checkout!`,
+      })
       setSlotLabel('')
+      setEditingSlotId(null)
       setIsAddingSlot(false)
       loadAll()
     }
+  }
+
+  const startEditTimeslot = (slot: BoltTimeslot) => {
+    setEditingSlotId(slot.id)
+    setSlotLabel(slot.label || '')
+    setSlotStart(slot.slot_start || '10:00:00')
+    setSlotEnd(slot.slot_end || '12:00:00')
+    setSlotCutoff(slot.cutoff_time || '09:00:00')
+    setSlotCapacity(String(slot.max_daily_capacity ?? 15))
+    setIsAddingSlot(true)
   }
 
   const handleToggleTimeslot = async (slot: BoltTimeslot) => {
@@ -287,32 +325,153 @@ export default function BoltControlCenterPage() {
         </div>
       )}
 
-      {/* 2 Main Operation Tabs */}
-      <div className="flex border-b border-chrome-800 bg-chrome-950">
+      {/* 3 Main Operation Tabs */}
+      <div className="flex border-b border-chrome-800 bg-chrome-950 overflow-x-auto">
+        <button
+          onClick={() => setActiveTab('sessions')}
+          className={`flex items-center gap-2 px-5 py-2.5 text-2xs font-bold uppercase tracking-wider transition-colors border-b-2 whitespace-nowrap ${
+            activeTab === 'sessions'
+              ? 'border-emerald-400 text-emerald-400 bg-chrome-900'
+              : 'border-transparent text-zinc-400 hover:text-zinc-200'
+          }`}
+        >
+          <Activity className="w-3.5 h-3.5" />
+          <span>1. Live Sessions ({liveSessions.filter((s) => !s.isClosed).length} Active)</span>
+        </button>
+
         <button
           onClick={() => setActiveTab('pincodes')}
-          className={`flex items-center gap-2 px-5 py-2.5 text-2xs font-bold uppercase tracking-wider transition-colors border-b-2 ${
+          className={`flex items-center gap-2 px-5 py-2.5 text-2xs font-bold uppercase tracking-wider transition-colors border-b-2 whitespace-nowrap ${
             activeTab === 'pincodes'
               ? 'border-amber-400 text-amber-400 bg-chrome-900'
               : 'border-transparent text-zinc-400 hover:text-zinc-200'
           }`}
         >
           <MapPin className="w-3.5 h-3.5" />
-          <span>1. Serviceable PIN Codes ({pincodes.length})</span>
+          <span>2. Serviceable PIN Codes ({pincodes.length})</span>
         </button>
 
         <button
           onClick={() => setActiveTab('timeslots')}
-          className={`flex items-center gap-2 px-5 py-2.5 text-2xs font-bold uppercase tracking-wider transition-colors border-b-2 ${
+          className={`flex items-center gap-2 px-5 py-2.5 text-2xs font-bold uppercase tracking-wider transition-colors border-b-2 whitespace-nowrap ${
             activeTab === 'timeslots'
               ? 'border-amber-400 text-amber-400 bg-chrome-900'
               : 'border-transparent text-zinc-400 hover:text-zinc-200'
           }`}
         >
           <Clock className="w-3.5 h-3.5" />
-          <span>2. Fitting Timeslots ({timeslots.length})</span>
+          <span>3. Fitting Timeslots ({timeslots.length})</span>
         </button>
       </div>
+
+      {/* TAB 0: LIVE BOLT SESSIONS */}
+      {activeTab === 'sessions' && (
+        <div className="space-y-4">
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-2xs">
+            <div className="p-3 bg-chrome-900 border border-chrome-800">
+              <span className="text-zinc-500 uppercase block">Active Fittings</span>
+              <span className="text-lg font-bold text-emerald-400">
+                {liveSessions.filter((s) => !s.isClosed).length}
+              </span>
+            </div>
+            <div className="p-3 bg-chrome-900 border border-chrome-800">
+              <span className="text-zinc-500 uppercase block">SLA Breached (&gt;45m)</span>
+              <span className="text-lg font-bold text-rose-400">
+                {liveSessions.filter((s) => s.slaBreached).length}
+              </span>
+            </div>
+            <div className="p-3 bg-chrome-900 border border-chrome-800">
+              <span className="text-zinc-500 uppercase block">Reconciled / Closed</span>
+              <span className="text-lg font-bold text-zinc-200">
+                {liveSessions.filter((s) => s.isClosed).length}
+              </span>
+            </div>
+            <div className="p-3 bg-chrome-900 border border-chrome-800">
+              <span className="text-zinc-500 uppercase block">Total Tracked</span>
+              <span className="text-lg font-bold text-cyan-400">{liveSessions.length}</span>
+            </div>
+          </div>
+
+          <div className="border border-chrome-800 bg-chrome-900 overflow-x-auto">
+            <Table>
+              <TableHeader>
+                <TableRow className="border-b border-chrome-800 bg-chrome-950">
+                  <TableHead className="text-zinc-400 font-semibold">Order</TableHead>
+                  <TableHead className="text-zinc-400 font-semibold">Status & Try-On</TableHead>
+                  <TableHead className="text-zinc-400 font-semibold">45-Min SLA</TableHead>
+                  <TableHead className="text-zinc-400 font-semibold">Assigned Courier</TableHead>
+                  <TableHead className="text-zinc-400 font-semibold">Reconciliation</TableHead>
+                  <TableHead className="text-right text-zinc-400 font-semibold">Value</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {liveSessions.map((sess) => (
+                  <TableRow key={sess.id} className="border-b border-chrome-850 hover:bg-chrome-850">
+                    <TableCell className="text-xs">
+                      <a
+                        href={`/orders?search=${encodeURIComponent(sess.order_number)}`}
+                        className="font-bold text-cyan-300 hover:underline flex items-center gap-1"
+                      >
+                        <span>{sess.order_number}</span>
+                        <ExternalLink className="w-3 h-3" />
+                      </a>
+                      <div className="text-3xs text-zinc-500 truncate max-w-[200px]">
+                        {sess.shipping_address || 'Doorstep session'}
+                      </div>
+                    </TableCell>
+                    <TableCell className="text-3xs uppercase space-y-1">
+                      <div className="text-zinc-200 font-semibold">{sess.status}</div>
+                      <div className="text-amber-400">{String(sess.try_on_status).replace(/_/g, ' ')}</div>
+                    </TableCell>
+                    <TableCell className="text-xs font-mono">
+                      {sess.isClosed ? (
+                        <Badge variant="outline" className="text-3xs text-zinc-400 border-chrome-750">
+                          Closed
+                        </Badge>
+                      ) : sess.slaBreached ? (
+                        <Badge variant="outline" className="text-3xs bg-rose-950/60 text-rose-300 border-rose-700">
+                          BREACH ({Math.abs(sess.remainingMinutes)}m over)
+                        </Badge>
+                      ) : (
+                        <Badge variant="outline" className="text-3xs bg-emerald-950/50 text-emerald-300 border-emerald-700">
+                          {sess.remainingMinutes}m left
+                        </Badge>
+                      )}
+                    </TableCell>
+                    <TableCell className="text-2xs text-zinc-300">
+                      {sess.courier ? (
+                        <div>
+                          <div className="font-semibold">{sess.courier.name || 'Courier'}</div>
+                          <div className="text-3xs text-zinc-500">{sess.courier.phone || sess.courier.email}</div>
+                        </div>
+                      ) : (
+                        <span className="text-zinc-500">Unassigned</span>
+                      )}
+                    </TableCell>
+                    <TableCell className="text-3xs font-mono">
+                      <span className="text-emerald-400">Kept: {sess.keptCount}</span>
+                      {' · '}
+                      <span className="text-rose-400">Ret: {sess.rejectedCount}</span>
+                      {' · '}
+                      <span className="text-zinc-400">Pend: {sess.pendingCount}</span>
+                    </TableCell>
+                    <TableCell className="text-right text-xs font-bold tabular-nums text-zinc-100">
+                      ₹{sess.total.toLocaleString('en-IN')}
+                    </TableCell>
+                  </TableRow>
+                ))}
+                {liveSessions.length === 0 && !isLoading && (
+                  <TableRow>
+                    <TableCell colSpan={6} className="py-12 text-center text-xs text-zinc-500">
+                      No Bolt 45-min doorstep try-on sessions recorded yet.
+                    </TableCell>
+                  </TableRow>
+                )}
+              </TableBody>
+            </Table>
+          </div>
+        </div>
+      )}
 
       {/* TAB 1: PINCODES */}
       {activeTab === 'pincodes' && (
@@ -473,6 +632,14 @@ export default function BoltControlCenterPage() {
                     </TableCell>
                     <TableCell className="text-right">
                       <div className="flex items-center justify-end gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => startEditPincode(pin)}
+                          className="p-1 text-zinc-400 hover:text-cyan-300 transition-colors"
+                          title="Edit PIN"
+                        >
+                          <Pencil className="w-3.5 h-3.5" />
+                        </button>
                         <button
                           type="button"
                           onClick={() => handleTogglePincode(pin)}
@@ -654,6 +821,14 @@ export default function BoltControlCenterPage() {
                     </TableCell>
                     <TableCell className="text-right">
                       <div className="flex items-center justify-end gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => startEditTimeslot(slot)}
+                          className="p-1 text-zinc-400 hover:text-cyan-300 transition-colors"
+                          title="Edit Timeslot"
+                        >
+                          <Pencil className="w-3.5 h-3.5" />
+                        </button>
                         <button
                           type="button"
                           onClick={() => handleToggleTimeslot(slot)}

@@ -61,6 +61,7 @@ export default function GarmentEditStudioPage() {
   const [isTryOnEligible, setIsTryOnEligible] = useState<boolean>(true)
   const [material, setMaterial] = useState('')
   const [edition, setEdition] = useState('')
+  const [hsnCode, setHsnCode] = useState('')
   const [primaryImageUrl, setPrimaryImageUrl] = useState('')
   const [isPublished, setIsPublished] = useState(true)
   const [slug, setSlug] = useState('')
@@ -115,6 +116,8 @@ export default function GarmentEditStudioPage() {
         const loadedMedia: ProductMedia[] = Array.isArray(dossier?.media) ? dossier.media : []
 
         setVariants(loadedVars)
+        const existingHsn = loadedVars.find((v: any) => v.hsn_code)?.hsn_code || ''
+        setHsnCode(String(existingHsn))
         setMediaList(
           loadedMedia.length > 0
             ? loadedMedia.map((m) => ({
@@ -293,6 +296,7 @@ export default function GarmentEditStudioPage() {
         is_try_on_eligible: isTryOnEligible,
         material,
         edition,
+        hsn_code: hsnCode.trim() || null,
         image_url: primaryImageUrl || mediaList[0]?.url || null,
         variants: variants.map((v) => ({
           id: v.id,
@@ -656,6 +660,18 @@ export default function GarmentEditStudioPage() {
                     className="w-full bg-chrome-950 border border-chrome-750 px-3.5 py-2 text-xs text-white focus:border-amber-400 focus:outline-none"
                   />
                 </div>
+              </div>
+
+              <div>
+                <label className="block text-[10px] uppercase text-neutral-400 mb-1">HSN / SAC Code (GST Classification)</label>
+                <input
+                  type="text"
+                  value={hsnCode}
+                  onChange={(e) => setHsnCode(e.target.value)}
+                  placeholder="e.g. 62064000"
+                  className="w-full bg-chrome-950 border border-chrome-750 px-3.5 py-2 text-xs text-emerald-300 focus:border-amber-400 focus:outline-none font-mono"
+                />
+                <span className="text-[10px] text-neutral-500 font-sans mt-0.5 block">Applied to all variants of this garment for GSTR-1 HSN summary and E-Invoicing.</span>
               </div>
 
               {/* Bolt 45-Min Doorstep Try-On Service Eligibility */}

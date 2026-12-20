@@ -82,7 +82,7 @@ export async function POST(req: NextRequest) {
           location_id: body.locationId,
           supplier_invoice_no: body.docNo || null,
           receiving_mode: 'blind',
-          asn_status: 'scheduled',
+          asn_status: 'expected',
           status: 'draft',
           notes: `Pre-filled from Incoming E-Way Bill #${body.ewaybillNo}${body.docDate ? ` (Doc Date: ${body.docDate})` : ''}`,
           is_received: false,

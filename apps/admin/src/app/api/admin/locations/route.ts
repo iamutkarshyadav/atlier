@@ -25,6 +25,57 @@ const createLocationSchema = z.object({
   online_safety_buffer: z.coerce.number().int().min(0).max(1000).optional().default(1),
 })
 
+const updateLocationSchema = z.object({
+  id: z.string().regex(UUID_REGEX, 'Valid location ID is required'),
+  code: z.string().trim().min(2).max(20).optional(),
+  name: z.string().trim().min(2).max(200).optional(),
+  type: z.enum(['warehouse', 'boutique', 'quarantine']).optional(),
+  gstin: z.string().trim().min(1).max(15).optional(),
+  state_code: z.string().trim().min(1).max(5).optional(),
+  address_line1: z.string().trim().min(1).max(300).optional(),
+  address_line2: z.string().trim().max(300).optional().nullable(),
+  city: z.string().trim().min(1).max(100).optional(),
+  state: z.string().trim().min(1).max(100).optional(),
+  pincode: z.string().trim().min(4).max(10).optional(),
+  phone: z.string().trim().min(5).max(20).optional(),
+  email: z.string().trim().email().max(100).optional().nullable(),
+  is_active: z.boolean().optional(),
+  online_fulfillment_priority: z.coerce.number().int().min(0).max(10000).optional(),
+  online_safety_buffer: z.coerce.number().int().min(0).max(1000).optional(),
+})
+
+export async function PATCH(req: NextRequest) {
+  try {
+    const auth = await requireAdminStaff()
+    if (!auth.ok) return auth.response
+
+    const parsed = await parseJsonBody(req, updateLocationSchema)
+    if (!parsed.ok) return parsed.response
+
+    const { id, ...fields } = parsed.data
+    const patch: Record<string, any> = {
+      ...fields,
+      updated_at: new Date().toISOString(),
+    }
+
+    const supabase = createServiceRoleClient()
+    const { data, error } = await (supabase as any)
+      .from('locations')
+      .update(patch)
+      .eq('id', id)
+      .select('*')
+      .single()
+
+    if (error || !data) {
+      return NextResponse.json({ error: error?.message || 'Location not found' }, { status: 400 })
+    }
+
+    return NextResponse.json({ success: true, location: data }, { status: 200 })
+  } catch (err: any) {
+    return NextResponse.json({ error: err?.message || 'Failed to update location' }, { status: 500 })
+  }
+}
+
 export async function GET(req: NextRequest) {
   try {
     const auth = await requireAdminStaff()

@@ -1,6 +1,7 @@
 'use client'
 
 import React, { useCallback, useEffect, useState, useMemo } from 'react'
+import Link from 'next/link'
 import {
   RefreshCw,
   Search,
@@ -8,6 +9,9 @@ import {
   ArrowUpRight,
   History,
   AlertCircle,
+  Download,
+  ChevronLeft,
+  ChevronRight,
 } from 'lucide-react'
 import { Button } from '@repo/ui'
 import {
@@ -22,11 +26,34 @@ interface EnrichedLedgerMeta {
   shelfCoordById: Record<string, string>
 }
 
+const PAGE_SIZE = 50
+
+function resolveReferenceHref(docType?: string | null, docId?: string | null): string | null {
+  const ref = String(docId || '').trim()
+  const type = String(docType || '').toUpperCase()
+  if (!ref) return null
+  if (type.includes('ORDER') || type === 'POS' || /^ORD-|^POS-/.test(ref)) {
+    return `/orders?search=${encodeURIComponent(ref)}`
+  }
+  if (type === 'PO' || /^PO-/.test(ref)) {
+    return `/inbound?tab=po`
+  }
+  if (type === 'GRN' || type === 'INBOUND' || /^GRN-|^INB-|^ASN-/.test(ref)) {
+    return `/inbound?tab=history`
+  }
+  if (type === 'TRF' || type.includes('TRANSFER') || /^TRF-/.test(ref)) {
+    return `/transfers`
+  }
+  return null
+}
+
 export default function InventoryLedgerPage() {
   const { activeLocationId } = useLocation()
   const [ledgerEntries, setLedgerEntries] = useState<InventoryLedgerEntry[]>([])
   const [locations, setLocations] = useState<StoreLocation[]>([])
   const [meta, setMeta] = useState<EnrichedLedgerMeta>({ skuByVariantId: {}, shelfCoordById: {} })
+  const [totalCount, setTotalCount] = useState(0)
+  const [page, setPage] = useState(1)
   const [isLoading, setIsLoading] = useState(true)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [searchQuery, setSearchQuery] = useState('')
@@ -36,7 +63,8 @@ export default function InventoryLedgerPage() {
     setIsLoading(true)
     setLoadError(null)
     try {
-      const params = new URLSearchParams({ limit: '200' })
+      const offset = (page - 1) * PAGE_SIZE
+      const params = new URLSearchParams({ limit: String(PAGE_SIZE), offset: String(offset) })
       if (activeLocationId) params.set('locationId', activeLocationId)
 
       const res = await fetch(`/api/admin/ledger?${params.toString()}`, { cache: 'no-store' })
@@ -51,12 +79,48 @@ export default function InventoryLedgerPage() {
       })
       setLedgerEntries(json.entries || [])
       setLocations(json.locations || [])
+      setTotalCount(Number(json.totalCount) || (json.entries || []).length)
     } catch (err: any) {
       setLoadError(err?.message || 'Failed to load inventory audit ledger')
     } finally {
       setIsLoading(false)
     }
+  }, [activeLocationId, page])
+
+  useEffect(() => {
+    setPage(1)
   }, [activeLocationId])
+
+  const handleExportCsv = () => {
+    const escape = (v: unknown) => {
+      const s = String(v ?? '')
+      return s.includes(',') || s.includes('"') || s.includes('\n') ? `"${s.replace(/"/g, '""')}"` : s
+    }
+    const headers = ['Timestamp', 'Movement Type', 'SKU', 'From Bin', 'To Bin', 'Location', 'Delta', 'Balance After', 'Doc Type', 'Doc Ref', 'Notes']
+    const rows = filteredEntries.map((entry) => {
+      const loc = locations.find((l) => l.id === entry.location_id)
+      return [
+        entry.transaction_timestamp || '',
+        entry.movement_type,
+        meta.skuByVariantId[entry.variant_id] || entry.variant_id,
+        entry.from_shelf_id ? meta.shelfCoordById[entry.from_shelf_id] || '' : '',
+        entry.to_shelf_id ? meta.shelfCoordById[entry.to_shelf_id] || '' : '',
+        loc?.code || '',
+        entry.quantity,
+        entry.balance_after ?? '',
+        entry.reference_doc_type || '',
+        entry.reference_doc_id || '',
+        entry.notes || '',
+      ].map(escape).join(',')
+    })
+    const blob = new Blob([[headers.join(','), ...rows].join('\n')], { type: 'text/csv;charset=utf-8;' })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = `inventory-ledger-page-${page}.csv`
+    a.click()
+    URL.revokeObjectURL(url)
+  }
 
   useEffect(() => {
     loadLedger()
@@ -103,6 +167,15 @@ export default function InventoryLedgerPage() {
         </div>
 
         <div className="flex items-center gap-2">
+          <Button
+            variant="terminal"
+            size="sm"
+            onClick={handleExportCsv}
+            disabled={filteredEntries.length === 0}
+            className="h-7 px-2.5 text-2xs flex items-center gap-1.5"
+          >
+            <Download className="w-3 h-3" /> Export CSV
+          </Button>
           <Button
             variant="terminal"
             size="sm"
@@ -258,9 +331,25 @@ export default function InventoryLedgerPage() {
 
                   {/* Document Reference */}
                   <td className="py-2 px-3 font-mono text-2xs text-zinc-300">
-                    <span className="bg-chrome-800 px-1.5 py-0.5 border border-chrome-750">
-                      {entry.reference_doc_id || entry.reference_doc_type || '—'}
-                    </span>
+                    {(() => {
+                      const href = resolveReferenceHref(entry.reference_doc_type, entry.reference_doc_id)
+                      const label = entry.reference_doc_id || entry.reference_doc_type || '—'
+                      if (href) {
+                        return (
+                          <Link
+                            href={href}
+                            className="bg-chrome-800 hover:bg-chrome-750 text-cyan-300 px-1.5 py-0.5 border border-cyan-800/60 hover:underline inline-block"
+                          >
+                            {label}
+                          </Link>
+                        )
+                      }
+                      return (
+                        <span className="bg-chrome-800 px-1.5 py-0.5 border border-chrome-750">
+                          {label}
+                        </span>
+                      )
+                    })()}
                   </td>
 
                   {/* Audit Notes */}
@@ -280,6 +369,36 @@ export default function InventoryLedgerPage() {
             )}
           </tbody>
         </table>
+      </div>
+
+      {/* Server-Side Pagination Controls */}
+      <div className="flex items-center justify-between text-2xs text-zinc-400">
+        <span>
+          Showing {ledgerEntries.length === 0 ? 0 : (page - 1) * PAGE_SIZE + 1}–{(page - 1) * PAGE_SIZE + ledgerEntries.length} of {totalCount} ledger entries
+        </span>
+        <div className="flex items-center gap-2">
+          <Button
+            variant="terminal"
+            size="sm"
+            disabled={page <= 1 || isLoading}
+            onClick={() => setPage((p) => Math.max(1, p - 1))}
+            className="h-7 px-2.5 text-3xs flex items-center gap-1"
+          >
+            <ChevronLeft className="w-3 h-3" /> Prev
+          </Button>
+          <span className="text-zinc-300 font-semibold px-1 tabular-nums">
+            Page {page} / {Math.max(1, Math.ceil(totalCount / PAGE_SIZE))}
+          </span>
+          <Button
+            variant="terminal"
+            size="sm"
+            disabled={page >= Math.max(1, Math.ceil(totalCount / PAGE_SIZE)) || isLoading}
+            onClick={() => setPage((p) => p + 1)}
+            className="h-7 px-2.5 text-3xs flex items-center gap-1"
+          >
+            Next <ChevronRight className="w-3 h-3" />
+          </Button>
+        </div>
       </div>
     </div>
   )

@@ -4,6 +4,8 @@ import React, { useEffect, useState } from 'react'
 import {
   Building2,
   Plus,
+  Archive,
+  RotateCcw,
   RefreshCw,
   Edit2,
   Trash2,
@@ -35,6 +37,8 @@ export default function SuppliersPage() {
   const [drawerOpen, setDrawerOpen] = useState(false)
   const [editingSupplier, setEditingSupplier] = useState<Supplier | null>(null)
   const [searchQuery, setSearchQuery] = useState('')
+  const [statusFilter, setStatusFilter] = useState<'active' | 'archived' | 'all'>('active')
+  const [togglingId, setTogglingId] = useState<string | null>(null)
 
   // Form State
   const [vendorCode, setVendorCode] = useState('')
@@ -367,7 +371,52 @@ export default function SuppliersPage() {
     }
   }
 
+  const handleToggleArchiveSupplier = async (sup: SupplierWithStats) => {
+    setTogglingId(sup.id)
+    setPageError(null)
+    try {
+      const nextActive = sup.is_active === false
+      const res = await fetch('/api/admin/suppliers', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: sup.id,
+          isUpdate: true,
+          vendor_code: sup.vendor_code,
+          name: sup.name,
+          gstin: sup.gstin,
+          contact_person: sup.contact_person,
+          email: sup.email,
+          phone: sup.phone,
+          address_line1: sup.address_line1,
+          city: sup.city,
+          state: sup.state,
+          state_code: sup.state_code,
+          pincode: sup.pincode,
+          lead_time_days: sup.lead_time_days,
+          payment_terms: sup.payment_terms,
+          is_active: nextActive,
+        }),
+      })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) {
+        setPageError(data.error || 'Failed to update supplier status')
+        return
+      }
+      setSuppliers((prev) =>
+        prev.map((s) => (s.id === sup.id ? { ...s, is_active: nextActive } : s))
+      )
+    } catch (err: any) {
+      setPageError(err?.message || 'Failed to update supplier status')
+    } finally {
+      setTogglingId(null)
+    }
+  }
+
   const filtered = suppliers.filter((s) => {
+    const isActive = s.is_active !== false
+    if (statusFilter === 'active' && !isActive) return false
+    if (statusFilter === 'archived' && isActive) return false
     if (!searchQuery.trim()) return true
     const q = searchQuery.toLowerCase().trim()
     return (
@@ -426,16 +475,34 @@ export default function SuppliersPage() {
       )}
 
       {/* Filter / Search Bar */}
-      <div className="p-2 bg-chrome-900 border border-chrome-800 flex items-center justify-between gap-3 text-xs">
-        <div className="flex-1 max-w-sm relative">
-          <Search className="w-3.5 h-3.5 text-zinc-500 absolute left-2.5 top-2.5" />
-          <input
-            type="text"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Search vendor code, supplier name, GSTIN..."
-            className="w-full bg-chrome-950 border border-chrome-800 pl-8 pr-3 py-1.5 text-xs text-zinc-100 placeholder-zinc-500 focus:outline-none focus:border-zinc-400"
-          />
+      <div className="p-2 bg-chrome-900 border border-chrome-800 flex flex-wrap items-center justify-between gap-3 text-xs">
+        <div className="flex items-center gap-2 flex-1 min-w-[260px]">
+          <div className="flex-1 max-w-sm relative">
+            <Search className="w-3.5 h-3.5 text-zinc-500 absolute left-2.5 top-2.5" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Search vendor code, supplier name, GSTIN..."
+              className="w-full bg-chrome-950 border border-chrome-800 pl-8 pr-3 py-1.5 text-xs text-zinc-100 placeholder-zinc-500 focus:outline-none focus:border-zinc-400"
+            />
+          </div>
+          <div className="flex items-center border border-chrome-800 bg-chrome-950 p-0.5 text-3xs">
+            {(['active', 'archived', 'all'] as const).map((st) => (
+              <button
+                key={st}
+                type="button"
+                onClick={() => setStatusFilter(st)}
+                className={`px-2 py-1 uppercase font-semibold transition-colors ${
+                  statusFilter === st
+                    ? 'bg-chrome-800 text-zinc-100'
+                    : 'text-zinc-500 hover:text-zinc-300'
+                }`}
+              >
+                {st}
+              </button>
+            ))}
+          </div>
         </div>
         <div className="text-2xs text-zinc-500 tabular-nums">
           Showing {filtered.length} of {suppliers.length} vendors
@@ -539,6 +606,22 @@ export default function SuppliersPage() {
                       title="Edit Supplier Record"
                     >
                       <Edit2 className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      disabled={togglingId === sup.id}
+                      onClick={() => handleToggleArchiveSupplier(sup)}
+                      className={`p-1 transition-colors ${
+                        sup.is_active === false
+                          ? 'text-emerald-400 hover:bg-emerald-950/40'
+                          : 'text-amber-400 hover:bg-amber-950/40'
+                      }`}
+                      title={sup.is_active === false ? 'Restore Supplier' : 'Archive / Deactivate Supplier'}
+                    >
+                      {sup.is_active === false ? (
+                        <RotateCcw className="w-3.5 h-3.5" />
+                      ) : (
+                        <Archive className="w-3.5 h-3.5" />
+                      )}
                     </button>
                     <button
                       onClick={() => handleDeleteSupplier(sup.id, sup.name)}

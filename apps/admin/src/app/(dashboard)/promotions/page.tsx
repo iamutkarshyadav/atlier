@@ -20,6 +20,7 @@ import {
   ExternalLink,
   Pencil,
   ImageIcon,
+  Trash2,
 } from 'lucide-react'
 import Image from 'next/image'
 import { Button } from '@repo/ui'
@@ -67,6 +68,75 @@ export default function PromotionsPage() {
   const [isGeneratingCoupons, setIsGeneratingCoupons] = useState(false)
   const [generatedCouponsList, setGeneratedCouponsList] = useState<any[]>([])
   const [copiedCode, setCopiedCode] = useState<string | null>(null)
+  const [editingCouponId, setEditingCouponId] = useState<string | null>(null)
+  const [editCouponCode, setEditCouponCode] = useState('')
+  const [editCouponEmail, setEditCouponEmail] = useState('')
+  const [editCouponMaxUses, setEditCouponMaxUses] = useState('')
+  const [busyCouponId, setBusyCouponId] = useState<string | null>(null)
+
+  const handleToggleCouponActive = async (cp: any) => {
+    setBusyCouponId(cp.id)
+    try {
+      const res = await fetch('/api/admin/promotions/coupons', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: cp.id, is_active: !cp.is_active }),
+      })
+      const json = await res.json().catch(() => ({}))
+      if (res.ok && json.success) {
+        setGeneratedCouponsList((prev) =>
+          prev.map((c) => (c.id === cp.id ? json.coupon : c))
+        )
+        loadPromotions()
+      }
+    } finally {
+      setBusyCouponId(null)
+    }
+  }
+
+  const handleSaveCouponEdit = async (couponId: string) => {
+    setBusyCouponId(couponId)
+    try {
+      const res = await fetch('/api/admin/promotions/coupons', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: couponId,
+          code: editCouponCode.trim().toUpperCase(),
+          assigned_customer_email: editCouponEmail.trim() || null,
+          max_uses: editCouponMaxUses.trim() ? Number(editCouponMaxUses) : null,
+        }),
+      })
+      const json = await res.json().catch(() => ({}))
+      if (res.ok && json.success) {
+        setGeneratedCouponsList((prev) =>
+          prev.map((c) => (c.id === couponId ? json.coupon : c))
+        )
+        setEditingCouponId(null)
+        loadPromotions()
+      } else {
+        alert(json.error || 'Failed to update coupon')
+      }
+    } finally {
+      setBusyCouponId(null)
+    }
+  }
+
+  const handleDeleteCoupon = async (cp: any) => {
+    if (!confirm(`Delete coupon code "${cp.code}"?`)) return
+    setBusyCouponId(cp.id)
+    try {
+      const res = await fetch(`/api/admin/promotions/coupons?id=${encodeURIComponent(cp.id)}`, {
+        method: 'DELETE',
+      })
+      if (res.ok) {
+        setGeneratedCouponsList((prev) => prev.filter((c) => c.id !== cp.id))
+        loadPromotions()
+      }
+    } finally {
+      setBusyCouponId(null)
+    }
+  }
 
   const loadPromotions = async () => {
     setIsLoading(true)
@@ -538,36 +608,140 @@ export default function PromotionsPage() {
             {generatedCouponsList.length === 0 ? (
               <p className="text-xs font-mono text-muted-foreground">No codes issued yet.</p>
             ) : (
-              <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
+              <div className="space-y-2 max-h-80 overflow-y-auto pr-1">
                 {generatedCouponsList.map((cp) => (
                   <div
                     key={cp.id}
-                    className="flex items-center justify-between p-2.5 rounded border border-border/60 bg-card text-xs font-mono"
+                    className={`p-2.5 rounded border text-xs font-mono space-y-2 ${
+                      cp.is_active === false
+                        ? 'border-border/40 bg-muted/20 opacity-70'
+                        : 'border-border/60 bg-card'
+                    }`}
                   >
-                    <div>
-                      <span className="font-semibold">{cp.code}</span>
-                      {cp.assigned_customer_email && (
-                        <p className="text-[10px] text-muted-foreground">
-                          Reserved: {cp.assigned_customer_email}
-                        </p>
-                      )}
-                      <p className="text-[10px] text-muted-foreground">
-                        Used: {cp.times_used} {cp.max_uses ? `/ ${cp.max_uses}` : ''}
-                      </p>
-                    </div>
+                    {editingCouponId === cp.id ? (
+                      <div className="space-y-2">
+                        <input
+                          type="text"
+                          value={editCouponCode}
+                          onChange={(e) => setEditCouponCode(e.target.value.toUpperCase())}
+                          className="w-full px-2 py-1 bg-background border border-border/60 rounded text-xs uppercase"
+                        />
+                        <div className="grid grid-cols-2 gap-2">
+                          <input
+                            type="email"
+                            placeholder="VIP Email lock (optional)"
+                            value={editCouponEmail}
+                            onChange={(e) => setEditCouponEmail(e.target.value)}
+                            className="px-2 py-1 bg-background border border-border/60 rounded text-[11px]"
+                          />
+                          <input
+                            type="number"
+                            min="1"
+                            placeholder="Max uses"
+                            value={editCouponMaxUses}
+                            onChange={(e) => setEditCouponMaxUses(e.target.value)}
+                            className="px-2 py-1 bg-background border border-border/60 rounded text-[11px]"
+                          />
+                        </div>
+                        <div className="flex justify-end gap-1.5">
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            onClick={() => setEditingCouponId(null)}
+                            className="h-6 px-2 text-[10px]"
+                          >
+                            Cancel
+                          </Button>
+                          <Button
+                            size="sm"
+                            disabled={busyCouponId === cp.id}
+                            onClick={() => handleSaveCouponEdit(cp.id)}
+                            className="h-6 px-2 text-[10px]"
+                          >
+                            Save
+                          </Button>
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="flex items-center justify-between gap-2">
+                        <div>
+                          <div className="flex items-center gap-1.5">
+                            <span className="font-semibold">{cp.code}</span>
+                            <span
+                              className={`text-[9px] px-1 py-0.2 rounded uppercase ${
+                                cp.is_active === false
+                                  ? 'bg-rose-500/10 text-rose-400'
+                                  : 'bg-emerald-500/10 text-emerald-500'
+                              }`}
+                            >
+                              {cp.is_active === false ? 'Inactive' : 'Active'}
+                            </span>
+                          </div>
+                          {cp.assigned_customer_email && (
+                            <p className="text-[10px] text-muted-foreground">
+                              Reserved: {cp.assigned_customer_email}
+                            </p>
+                          )}
+                          <p className="text-[10px] text-muted-foreground">
+                            Used: {cp.times_used} {cp.max_uses ? `/ ${cp.max_uses}` : ''}
+                          </p>
+                        </div>
 
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      onClick={() => copyToClipboard(cp.code)}
-                      className="h-7 px-2"
-                    >
-                      {copiedCode === cp.code ? (
-                        <Check className="h-3.5 w-3.5 text-emerald-500" />
-                      ) : (
-                        <Copy className="h-3.5 w-3.5 text-muted-foreground" />
-                      )}
-                    </Button>
+                        <div className="flex items-center gap-0.5">
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            onClick={() => copyToClipboard(cp.code)}
+                            className="h-7 px-1.5"
+                            title="Copy code"
+                          >
+                            {copiedCode === cp.code ? (
+                              <Check className="h-3.5 w-3.5 text-emerald-500" />
+                            ) : (
+                              <Copy className="h-3.5 w-3.5 text-muted-foreground" />
+                            )}
+                          </Button>
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            onClick={() => {
+                              setEditingCouponId(cp.id)
+                              setEditCouponCode(cp.code || '')
+                              setEditCouponEmail(cp.assigned_customer_email || '')
+                              setEditCouponMaxUses(cp.max_uses ? String(cp.max_uses) : '')
+                            }}
+                            className="h-7 px-1.5"
+                            title="Edit coupon"
+                          >
+                            <Pencil className="h-3 w-3 text-muted-foreground" />
+                          </Button>
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            disabled={busyCouponId === cp.id}
+                            onClick={() => handleToggleCouponActive(cp)}
+                            className="h-7 px-1.5"
+                            title={cp.is_active === false ? 'Activate coupon' : 'Deactivate coupon'}
+                          >
+                            {cp.is_active === false ? (
+                              <ToggleLeft className="h-3.5 w-3.5 text-emerald-500" />
+                            ) : (
+                              <ToggleRight className="h-3.5 w-3.5 text-amber-500" />
+                            )}
+                          </Button>
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            disabled={busyCouponId === cp.id}
+                            onClick={() => handleDeleteCoupon(cp)}
+                            className="h-7 px-1.5 text-rose-500 hover:bg-rose-500/10"
+                            title="Delete coupon"
+                          >
+                            <Trash2 className="h-3 w-3" />
+                          </Button>
+                        </div>
+                      </div>
+                    )}
                   </div>
                 ))}
               </div>

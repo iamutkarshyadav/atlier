@@ -749,6 +749,39 @@ export function PopupStudioEditor({ initialData, isEditing = false }: PopupStudi
                 </select>
               </div>
             </div>
+
+            {/* Schedule Window */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs pt-2 border-t border-chrome-800">
+              <div>
+                <label className="block text-[11px] font-mono uppercase text-muted-foreground font-bold mb-1">
+                  Start Date & Time (Optional)
+                </label>
+                <input
+                  type="datetime-local"
+                  value={startsAt ? startsAt.slice(0, 16) : ''}
+                  onChange={(e) => setStartsAt(e.target.value ? new Date(e.target.value).toISOString() : '')}
+                  className="w-full bg-chrome-950 border border-chrome-750 rounded-xs p-2 text-xs font-mono text-foreground focus:border-chrome-700 focus:outline-hidden"
+                />
+                <span className="text-[10px] text-muted-foreground font-mono mt-0.5 block">
+                  Leave blank to launch immediately when active.
+                </span>
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-mono uppercase text-muted-foreground font-bold mb-1">
+                  End Date & Time (Optional)
+                </label>
+                <input
+                  type="datetime-local"
+                  value={endsAt ? endsAt.slice(0, 16) : ''}
+                  onChange={(e) => setEndsAt(e.target.value ? new Date(e.target.value).toISOString() : '')}
+                  className="w-full bg-chrome-950 border border-chrome-750 rounded-xs p-2 text-xs font-mono text-foreground focus:border-chrome-700 focus:outline-hidden"
+                />
+                <span className="text-[10px] text-muted-foreground font-mono mt-0.5 block">
+                  Automatically stops showing after this timestamp.
+                </span>
+              </div>
+            </div>
           </div>
         </form>
 

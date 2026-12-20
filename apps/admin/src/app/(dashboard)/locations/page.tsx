@@ -11,6 +11,8 @@ import {
   ArrowRight,
   CheckCircle2,
   AlertCircle,
+  Edit2,
+  Power,
 } from 'lucide-react'
 import { Button } from '@repo/ui'
 import { createBrowserClient } from '@repo/supabase/browser'
@@ -52,7 +54,9 @@ function LocationsWmsContent() {
   const [isLoading, setIsLoading] = useState(true)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [drawerOpen, setDrawerOpen] = useState(false)
+  const [editingLocation, setEditingLocation] = useState<LocationWithStats | null>(null)
   const [isSubmitting, setIsSubmitting] = useState(false)
+  const [busyLocId, setBusyLocId] = useState<string | null>(null)
   const [formError, setFormError] = useState<string | null>(null)
   const [formSuccess, setFormSuccess] = useState<string | null>(null)
 
@@ -126,6 +130,59 @@ function LocationsWmsContent() {
     loadLocations()
   }, [shelfQuery])
 
+  const openAddDrawer = () => {
+    setEditingLocation(null)
+    setCode('')
+    setName('')
+    setType('boutique')
+    setAddress('')
+    setCity('')
+    setState('')
+    setPincode('')
+    setGstin('')
+    setFormError(null)
+    setFormSuccess(null)
+    setDrawerOpen(true)
+  }
+
+  const openEditDrawer = (loc: LocationWithStats) => {
+    setEditingLocation(loc)
+    setCode(loc.code)
+    setName(loc.name)
+    setType(loc.type as any)
+    setAddress(loc.address_line1 || '')
+    setCity(loc.city || '')
+    setState(loc.state || '')
+    setPincode(loc.pincode || '')
+    setGstin(loc.gstin || '')
+    setFormError(null)
+    setFormSuccess(null)
+    setDrawerOpen(true)
+  }
+
+  const handleToggleLocationActive = async (loc: LocationWithStats) => {
+    setBusyLocId(loc.id)
+    setLoadError(null)
+    try {
+      const res = await fetch('/api/admin/locations', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: loc.id, is_active: !loc.is_active }),
+      })
+      const json = await res.json().catch(() => ({}))
+      if (!res.ok || !json.success) {
+        throw new Error(json.error || 'Failed to update location status')
+      }
+      setLocations((prev) =>
+        prev.map((l) => (l.id === loc.id ? { ...l, is_active: !loc.is_active } : l))
+      )
+    } catch (err: any) {
+      setLoadError(err?.message || 'Failed to toggle location status')
+    } finally {
+      setBusyLocId(null)
+    }
+  }
+
   const handleCreateLocation = async (e: React.FormEvent) => {
     e.preventDefault()
     setIsSubmitting(true)
@@ -134,35 +191,41 @@ function LocationsWmsContent() {
 
     try {
       const cleanCode = code.trim().toUpperCase()
+      const isEdit = Boolean(editingLocation)
 
       const res = await fetch('/api/admin/locations', {
-        method: 'POST',
+        method: isEdit ? 'PATCH' : 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
+          ...(isEdit ? { id: editingLocation!.id } : {}),
           code: cleanCode,
           name: name.trim(),
           type,
           address_line1: address.trim() || 'Address On File',
           city: city.trim() || 'Bengaluru',
           state: state.trim() || 'Karnataka',
-          state_code: state.trim().slice(0, 2).toUpperCase() || '29',
+          state_code:
+            (gstin.trim().length >= 2 ? gstin.trim().slice(0, 2) : state.trim().slice(0, 2).toUpperCase()) || '29',
           pincode: pincode.trim() || '560001',
-          phone: '+91 80 4000 0000',
-          gstin: gstin.trim() || '29AAAAA0000A1Z5',
-          is_active: true,
-          online_fulfillment_priority: 20,
-          online_safety_buffer: 1,
+          phone: editingLocation?.phone || '+91 80 4000 0000',
+          gstin: gstin.trim().toUpperCase() || '29AAAAA0000A1Z5',
+          ...(isEdit ? {} : { is_active: true, online_fulfillment_priority: 20, online_safety_buffer: 1 }),
         }),
       })
 
       const result = await res.json().catch(() => ({}))
       if (!res.ok || !result.success) {
-        throw new Error(result.error || 'Failed to create location')
+        throw new Error(result.error || `Failed to ${isEdit ? 'update' : 'create'} location`)
       }
 
-      setFormSuccess(`Location ${cleanCode} and default WMS zones created successfully.`)
+      setFormSuccess(
+        isEdit
+          ? `Location ${cleanCode} updated successfully.`
+          : `Location ${cleanCode} and default WMS zones created successfully.`
+      )
       setTimeout(() => {
         setDrawerOpen(false)
+        setEditingLocation(null)
         setCode('')
         setName('')
         setAddress('')
@@ -174,7 +237,7 @@ function LocationsWmsContent() {
         loadLocations()
       }, 600)
     } catch (err: any) {
-      setFormError(err?.message || 'Failed to create location')
+      setFormError(err?.message || 'Failed to save location')
     } finally {
       setIsSubmitting(false)
     }
@@ -207,7 +270,7 @@ function LocationsWmsContent() {
           <Button
             variant="default"
             size="sm"
-            onClick={() => setDrawerOpen(true)}
+            onClick={openAddDrawer}
             className="h-7 px-3 text-2xs bg-zinc-100 hover:bg-white text-zinc-950 font-semibold flex items-center gap-1.5 rounded-none"
           >
             <Plus className="w-3.5 h-3.5" /> Add Location
@@ -323,21 +386,44 @@ function LocationsWmsContent() {
 
                 {/* Actions */}
                 <td className="py-2.5 px-3 text-right">
-                  <Link
-                    href={
-                      loc.matchingShelfCoordinate
-                        ? `/locations/${loc.id}/shelves?shelf=${encodeURIComponent(loc.matchingShelfCoordinate)}`
-                        : `/locations/${loc.id}/shelves`
-                    }
-                    className={`inline-flex items-center gap-1 px-2.5 py-1 text-2xs border transition-colors font-semibold ${
-                      loc.matchingShelfId
-                        ? 'bg-cyan-500 text-zinc-950 border-cyan-400 hover:bg-cyan-400'
-                        : 'bg-chrome-800 hover:bg-chrome-750 text-zinc-200 border-chrome-700'
-                    }`}
-                  >
-                    <span>{loc.matchingShelfId ? 'Open Matched Shelf' : 'Manage Shelves'}</span>
-                    <ArrowRight className="w-3 h-3" />
-                  </Link>
+                  <div className="inline-flex items-center justify-end gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => openEditDrawer(loc)}
+                      className="p-1.5 text-zinc-400 hover:text-zinc-100 hover:bg-chrome-800 border border-chrome-800 transition-colors"
+                      title="Edit Location"
+                    >
+                      <Edit2 className="w-3 h-3" />
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busyLocId === loc.id}
+                      onClick={() => handleToggleLocationActive(loc)}
+                      className={`p-1.5 border border-chrome-800 transition-colors ${
+                        loc.is_active
+                          ? 'text-amber-400 hover:bg-amber-950/40'
+                          : 'text-emerald-400 hover:bg-emerald-950/40'
+                      }`}
+                      title={loc.is_active ? 'Deactivate Location' : 'Activate Location'}
+                    >
+                      <Power className="w-3 h-3" />
+                    </button>
+                    <Link
+                      href={
+                        loc.matchingShelfCoordinate
+                          ? `/locations/${loc.id}/shelves?shelf=${encodeURIComponent(loc.matchingShelfCoordinate)}`
+                          : `/locations/${loc.id}/shelves`
+                      }
+                      className={`inline-flex items-center gap-1 px-2.5 py-1 text-2xs border transition-colors font-semibold ${
+                        loc.matchingShelfId
+                          ? 'bg-cyan-500 text-zinc-950 border-cyan-400 hover:bg-cyan-400'
+                          : 'bg-chrome-800 hover:bg-chrome-750 text-zinc-200 border-chrome-700'
+                      }`}
+                    >
+                      <span>{loc.matchingShelfId ? 'Open Matched Shelf' : 'Manage Shelves'}</span>
+                      <ArrowRight className="w-3 h-3" />
+                    </Link>
+                  </div>
                 </td>
               </tr>
             ))}
@@ -353,12 +439,19 @@ function LocationsWmsContent() {
         </table>
       </div>
 
-      {/* Add Location Slide-Over Drawer */}
+      {/* Add / Edit Location Slide-Over Drawer */}
       <SlideOverDrawer
         isOpen={drawerOpen}
-        onClose={() => setDrawerOpen(false)}
-        title="Establish Operational Location Node"
-        description="Creates an authoritative mother warehouse, physical boutique, or returns hub with automatic WMS zone generation."
+        onClose={() => {
+          setDrawerOpen(false)
+          setEditingLocation(null)
+        }}
+        title={editingLocation ? `Edit Location: ${editingLocation.code}` : 'Establish Operational Location Node'}
+        description={
+          editingLocation
+            ? 'Update hub details, GSTIN, address, and operational classification.'
+            : 'Creates an authoritative mother warehouse, physical boutique, or returns hub with automatic WMS zone generation.'
+        }
         width="max-w-xl"
       >
         <form onSubmit={handleCreateLocation} className="space-y-4">

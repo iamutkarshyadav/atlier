@@ -1,15 +1,21 @@
-import { NextResponse } from 'next/server'
+import { NextRequest, NextResponse } from 'next/server'
 import { createServiceRoleClient } from '@repo/supabase/server'
 import { requireAdminStaff } from '@/lib/adminAuth'
 import { gstinApiRequest, hasGstinApiKey, isGstTestMode } from '@/lib/gstinapi'
+import {
+  computeInclusiveGstBreakdown,
+  orderBelongsToLocationSet,
+  resolveLocationIdsForGstin,
+} from '@/lib/gstOutwardUtils'
 
 export const dynamic = 'force-dynamic'
 
-export async function GET() {
+export async function GET(req: NextRequest) {
   const auth = await requireAdminStaff()
   if (!auth.ok) return auth.response
 
   try {
+    const requestedGstin = (new URL(req.url).searchParams.get('gstin') || '').trim().toUpperCase()
     const supabase = createServiceRoleClient() as any
     const apiKeyConfigured = hasGstinApiKey()
     const testMode = isGstTestMode()
@@ -80,27 +86,45 @@ export async function GET() {
       const retPeriod = `${String(now.getUTCMonth() + 1).padStart(2, '0')}${now.getUTCFullYear()}`
       const soonIso = new Date(now.getTime() + 10 * 86400000).toISOString().slice(0, 10)
 
+      const activeGstin =
+        requestedGstin || entities.find((e: any) => e.is_primary)?.gstin || entities[0]?.gstin || ''
+      const locationIds = activeGstin ? await resolveLocationIdsForGstin(supabase, activeGstin) : []
+      const locSet = new Set(locationIds)
+
+      let crnQuery = supabase
+        .from('gst_credit_debit_notes')
+        .select('igst, cgst, sgst')
+        .eq('ret_period', retPeriod)
+        .eq('direction', 'outward_crn')
+        .neq('status', 'cancelled')
+      let ptiQuery = supabase
+        .from('purchase_tax_invoices')
+        .select('igst, cgst, sgst, match_status, itc_eligibility, gst_payment_hold, msme_due_date')
+        .eq('ret_period', retPeriod)
+
+      if (activeGstin) {
+        crnQuery = crnQuery.eq('entity_gstin', activeGstin)
+        ptiQuery = ptiQuery.eq('entity_gstin', activeGstin)
+      }
+
       const [ordersRes, crnRes, ptiRes] = await Promise.all([
         supabase
           .from('orders')
-          .select('total, tax_amount, status')
+          .select('total, tax_amount, status, fulfillment_location_id, source_location_id')
           .neq('status', 'cancelled')
           .gte('created_at', startIso)
           .lt('created_at', endIso),
-        supabase
-          .from('gst_credit_debit_notes')
-          .select('igst, cgst, sgst')
-          .eq('ret_period', retPeriod)
-          .eq('direction', 'outward_crn')
-          .neq('status', 'cancelled'),
-        supabase
-          .from('purchase_tax_invoices')
-          .select('igst, cgst, sgst, match_status, itc_eligibility, gst_payment_hold, msme_due_date')
-          .eq('ret_period', retPeriod),
+        crnQuery,
+        ptiQuery,
       ])
 
-      const grossTax = (ordersRes.data || []).reduce(
-        (s: number, o: any) => s + Number(o.tax_amount ?? Math.round((Number(o.total || 0) * 12) / 112)),
+      const scopedOrders = activeGstin
+        ? (ordersRes.data || []).filter((o: any) => orderBelongsToLocationSet(o, locSet))
+        : ordersRes.data || []
+
+      const grossTax = scopedOrders.reduce(
+        (s: number, o: any) =>
+          s + computeInclusiveGstBreakdown(Number(o.total || 0), { storedTaxAmount: o.tax_amount }).tax,
         0
       )
       const crnTax = (crnRes.data || []).reduce(

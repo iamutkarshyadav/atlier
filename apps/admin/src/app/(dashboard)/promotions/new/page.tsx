@@ -59,6 +59,9 @@ export default function NewPromotionPage() {
     'coupon' | 'automatic_cart' | 'tiered_threshold' | 'buy_x_get_y' | 'shipping_waiver'
   >('coupon')
   const [tier, setTier] = useState<1 | 2 | 3>(2)
+  const [bxgyBuyQty, setBxgyBuyQty] = useState<number>(2)
+  const [bxgyGetQty, setBxgyGetQty] = useState<number>(1)
+  const [bxgyDiscountPct, setBxgyDiscountPct] = useState<number>(100)
   const [discountType, setDiscountType] = useState<'percentage' | 'fixed_amount' | 'free_shipping'>('percentage')
   const [discountValue, setDiscountValue] = useState<number>(10)
   const [maxDiscountAmount, setMaxDiscountAmount] = useState<number | ''>('')
@@ -266,11 +269,20 @@ export default function NewPromotionPage() {
         target_id: r.target_values[0] || null,
         target_values: r.target_values,
         match_operator: r.match_operator,
+        ...(promotionType === 'buy_x_get_y' ? { min_quantity: Math.max(1, Number(bxgyBuyQty) || 1) } : {}),
         rule_group_id:
           typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
             ? crypto.randomUUID()
             : null,
       }))
+
+      const bxgySummary =
+        promotionType === 'buy_x_get_y'
+          ? `Buy ${bxgyBuyQty} Get ${bxgyGetQty} at ${bxgyDiscountPct}% OFF`
+          : null
+      const effectiveDescription = [bxgySummary, description.trim()].filter(Boolean).join(' — ') || null
+      const effectiveDiscountValue =
+        promotionType === 'buy_x_get_y' ? Number(bxgyDiscountPct) || 100 : Number(discountValue) || 0
 
       const coupons = []
       if (promotionType === 'coupon' && initialCouponCode.trim()) {
@@ -297,12 +309,12 @@ export default function NewPromotionPage() {
         promotion: {
           name: name.trim(),
           slug: slug.trim().toLowerCase(),
-          description: description.trim() || null,
+          description: effectiveDescription,
           banner_image_url: bannerImageUrl.trim() || null,
           promotion_type: promotionType,
           tier: tier,
-          discount_type: discountType,
-          discount_value: Number(discountValue) || 0,
+          discount_type: promotionType === 'buy_x_get_y' ? 'percentage' : discountType,
+          discount_value: effectiveDiscountValue,
           max_discount_amount: maxDiscountAmount ? Number(maxDiscountAmount) : null,
           min_order_subtotal: minOrderSubtotal ? Number(minOrderSubtotal) : null,
           usage_limit_total: usageLimitTotal ? Number(usageLimitTotal) : null,
@@ -477,6 +489,59 @@ export default function NewPromotionPage() {
                   </select>
                 </div>
               </div>
+
+              {/* BXGY Configuration Fields */}
+              {promotionType === 'buy_x_get_y' && (
+                <div className="p-3.5 rounded border border-amber-500/30 bg-amber-500/5 space-y-2.5">
+                  <div className="text-[11px] font-mono uppercase font-bold text-amber-500">
+                    Buy X Get Y (BXGY) Configuration
+                  </div>
+                  <div className="grid grid-cols-3 gap-3">
+                    <div>
+                      <label className="text-[10px] font-mono text-muted-foreground uppercase">
+                        Buy Qty (X) *
+                      </label>
+                      <input
+                        type="number"
+                        min={1}
+                        max={50}
+                        value={bxgyBuyQty}
+                        onChange={(e) => setBxgyBuyQty(Math.max(1, Number(e.target.value) || 1))}
+                        className="w-full mt-1 px-2.5 py-1.5 text-xs font-mono bg-background border border-border/60 rounded"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-[10px] font-mono text-muted-foreground uppercase">
+                        Get Qty (Y) *
+                      </label>
+                      <input
+                        type="number"
+                        min={1}
+                        max={20}
+                        value={bxgyGetQty}
+                        onChange={(e) => setBxgyGetQty(Math.max(1, Number(e.target.value) || 1))}
+                        className="w-full mt-1 px-2.5 py-1.5 text-xs font-mono bg-background border border-border/60 rounded"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-[10px] font-mono text-muted-foreground uppercase">
+                        Discount % on Y *
+                      </label>
+                      <input
+                        type="number"
+                        min={1}
+                        max={100}
+                        value={bxgyDiscountPct}
+                        onChange={(e) => setBxgyDiscountPct(Math.min(100, Math.max(1, Number(e.target.value) || 100)))}
+                        className="w-full mt-1 px-2.5 py-1.5 text-xs font-mono bg-background border border-border/60 rounded"
+                      />
+                    </div>
+                  </div>
+                  <p className="text-[10px] text-muted-foreground font-mono">
+                    Preview: Buy {bxgyBuyQty} qualifying piece(s), get {bxgyGetQty} at {bxgyDiscountPct}% off{bxgyDiscountPct === 100 ? ' (FREE)' : ''}.
+                  </p>
+                </div>
+              )}
 
               {/* 3-Tier Waterfall Architecture Selector */}
               <div className="space-y-2 pt-2 border-t border-border/40">

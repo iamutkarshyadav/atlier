@@ -22,6 +22,7 @@ export function Gstr3bWorkbench({ entities }: Gstr3bWorkbenchProps) {
   const [periodRow, setPeriodRow] = useState<any>(null)
   const [balances, setBalances] = useState<any>(null)
   const [radar, setRadar] = useState<any>(null)
+  const [autoCompiledSummary, setAutoCompiledSummary] = useState<any>(null)
   const [adminOverride, setAdminOverride] = useState(false)
   const [busyAction, setBusyAction] = useState<string | null>(null)
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null)
@@ -62,7 +63,10 @@ export function Gstr3bWorkbench({ entities }: Gstr3bWorkbenchProps) {
     const json = await pRes.json().catch(() => ({}))
     if (pRes.ok && json.success) {
       setPeriodRow(json.period || null)
-      const osup = json.period?.saved_summary_json?.sup_details?.osup_det
+      setAutoCompiledSummary(json.autoCompiledSummary || null)
+      const osup =
+        json.period?.saved_summary_json?.sup_details?.osup_det ||
+        json.autoCompiledSummary?.osup_det
       if (osup) {
         setLiabIgst(String(osup.iamt ?? 0))
         setLiabCgst(String(osup.camt ?? 0))
@@ -221,6 +225,7 @@ export function Gstr3bWorkbench({ entities }: Gstr3bWorkbenchProps) {
       } else {
         if (json.balances) setBalances(json.balances)
         if (json.period) setPeriodRow(json.period)
+        if (json.autoCompiledSummary) setAutoCompiledSummary(json.autoCompiledSummary)
         setFeedback({ type: 'success', message: `GSTR-3B ${action} completed.` })
       }
     } finally {
@@ -310,7 +315,7 @@ export function Gstr3bWorkbench({ entities }: Gstr3bWorkbenchProps) {
               onClick={() => runAction('save')}
               className="h-8 px-3 rounded-none"
             >
-              1. Save GSTR-3B
+              1. Save Auto-Compiled GSTR-3B
             </Button>
             <Button
               variant="terminal"
@@ -330,6 +335,23 @@ export function Gstr3bWorkbench({ entities }: Gstr3bWorkbenchProps) {
               <Calculator className="w-3 h-3 mr-1" /> Auto-Calculate Optimal Set-Off
             </Button>
           </div>
+
+          {autoCompiledSummary && (
+            <div className="p-2.5 bg-chrome-950 border border-cyan-900/60 text-3xs grid grid-cols-2 sm:grid-cols-3 gap-2">
+              <div>
+                <span className="text-zinc-500 block">Auto-Compiled Outward ({autoCompiledSummary.orderCount} orders / {autoCompiledSummary.locationCount} loc)</span>
+                <span className="font-mono text-zinc-100 font-semibold">
+                  Tx: ₹{autoCompiledSummary.osup_det?.txval ?? 0} · I: ₹{autoCompiledSummary.osup_det?.iamt ?? 0} · C: ₹{autoCompiledSummary.osup_det?.camt ?? 0} · S: ₹{autoCompiledSummary.osup_det?.samt ?? 0}
+                </span>
+              </div>
+              <div>
+                <span className="text-zinc-500 block">Matched Eligible ITC ({autoCompiledSummary.eligiblePurchaseCount} inv)</span>
+                <span className="font-mono text-emerald-400 font-semibold">
+                  I: ₹{autoCompiledSummary.itc_net?.iamt ?? 0} · C: ₹{autoCompiledSummary.itc_net?.camt ?? 0} · S: ₹{autoCompiledSummary.itc_net?.samt ?? 0}
+                </span>
+              </div>
+            </div>
+          )}
 
           {balances && (
             <div className="p-2.5 bg-chrome-950 border border-chrome-800 grid grid-cols-2 gap-2">

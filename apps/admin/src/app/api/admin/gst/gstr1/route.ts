@@ -4,7 +4,12 @@ import { z } from 'zod'
 import { requireAdminStaff } from '@/lib/adminAuth'
 import { parseJsonBody } from '@/lib/validation'
 import { gstinApiRequest, isGstTestMode, mapGstinStatusMessage } from '@/lib/gstinapi'
-import { routeCreditNotesForGstr1 } from '@/lib/gstOutwardUtils'
+import {
+  computeInclusiveGstBreakdown,
+  orderBelongsToLocationSet,
+  resolveLocationIdsForGstin,
+  routeCreditNotesForGstr1,
+} from '@/lib/gstOutwardUtils'
 
 export const dynamic = 'force-dynamic'
 
@@ -52,11 +57,12 @@ async function compileGstr1FromOrders(supabase: any, gstin: string, retPeriod: s
   const end = new Date(Date.UTC(yyyy, mm, 1)).toISOString()
   const sellerState = gstin.slice(0, 2)
 
-  const [{ data: orders }, { data: creditNotes }, { data: activeIrns }] = await Promise.all([
+  const [locationIds, { data: orders }, { data: creditNotes }, { data: activeIrns }] = await Promise.all([
+    resolveLocationIdsForGstin(supabase, gstin),
     supabase
       .from('orders')
       .select(
-        'id, order_number, invoice_number, total, original_total, tax_amount, status, shipping_address_json, created_at, order_items(*, product:products(id, title), variant:product_variants(hsn_code))'
+        'id, order_number, invoice_number, total, original_total, tax_amount, status, fulfillment_location_id, source_location_id, shipping_address_json, created_at, order_items(*, product:products(id, title), variant:product_variants(hsn_code))'
       )
       .neq('status', 'cancelled')
       .gte('created_at', start)
@@ -79,7 +85,8 @@ async function compileGstr1FromOrders(supabase: any, gstin: string, retPeriod: s
     if (r.order_id) irnByOrderId.set(r.order_id, r)
   }
 
-  const list = orders || []
+  const locSet = new Set(locationIds)
+  const list = (orders || []).filter((o: any) => orderBelongsToLocationSet(o, locSet))
   const b2bByCtin = new Map<string, any[]>()
   const b2csMap = new Map<string, { sply_ty: string; rt: number; typ: string; pos: string; txval: number; iamt: number; camt: number; samt: number; csamt: number }>()
   const hsnMap = new Map<string, { hsn_sc: string; uqc: string; qty: number; txval: number; iamt: number; camt: number; samt: number; csamt: number }>()
@@ -94,8 +101,9 @@ async function compileGstr1FromOrders(supabase: any, gstin: string, retPeriod: s
     if (irnMeta?.irn_status === 'cancelled') continue
 
     const gross = Number(ord.total || 0)
-    const tax = Number(ord.tax_amount ?? Math.round((gross * 12) / 112))
-    const taxable = Number((gross - tax).toFixed(2))
+    const { rate: ordRate, taxable, tax } = computeInclusiveGstBreakdown(gross, {
+      storedTaxAmount: ord.tax_amount,
+    })
     totalValue += gross
     totalTax += tax
 
@@ -106,7 +114,7 @@ async function compileGstr1FromOrders(supabase: any, gstin: string, retPeriod: s
       : String(ord.shipping_address_json?.state_code || sellerState).padStart(2, '0')
     const isInter = pos !== sellerState
     const sply_ty = isInter ? 'INTER' : 'INTRA'
-    const rt = 12
+    const rt = ordRate
 
     if (isB2B) {
       b2bTaxable += taxable
@@ -120,7 +128,7 @@ async function compileGstr1FromOrders(supabase: any, gstin: string, retPeriod: s
         ...(irnMeta?.irn && irnMeta.irn_status === 'active' ? { irn: irnMeta.irn, irngendate: toNicDate(ord.created_at) } : {}),
         itms: [
           {
-            num: 1201,
+            num: rt * 100 + 1,
             itm_det: {
               txval: taxable,
               rt,
@@ -165,9 +173,13 @@ async function compileGstr1FromOrders(supabase: any, gstin: string, retPeriod: s
 
     for (const it of items) {
       const qty = Number(it.quantity || 1)
-      const lineGross = Number(it.final_unit_price ?? it.unit_price ?? 0) * qty
-      const lineTaxable = Number((lineGross / 1.12).toFixed(2))
-      const lineTax = Number((lineGross - lineTaxable).toFixed(2))
+      const unitGross = Number(it.final_unit_price ?? it.unit_price ?? 0)
+      const lineGross = unitGross * qty
+      const { taxable: lineTaxable, tax: lineTax } = computeInclusiveGstBreakdown(lineGross, {
+        explicitRate: it.gst_rate ?? it.tax_rate ?? null,
+        unitGross,
+        quantity: qty,
+      })
       const rawHsn = it.hsn_code || it.variant?.hsn_code || '62064000'
       const hsnSc = String(rawHsn).replace(/\D/g, '').slice(0, 8) || '62064000'
       const curHsn = hsnMap.get(hsnSc) || {

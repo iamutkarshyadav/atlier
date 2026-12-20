@@ -4,7 +4,7 @@ import { z } from 'zod'
 import { requireAdminStaff } from '@/lib/adminAuth'
 import { parseJsonBody } from '@/lib/validation'
 import { gstinApiRequest, isGstTestMode, mapGstinStatusMessage } from '@/lib/gstinapi'
-import { runNoticeRadarForPeriod } from '@/lib/gstOutwardUtils'
+import { compileGstr3bAutoPayload, runNoticeRadarForPeriod } from '@/lib/gstOutwardUtils'
 
 export const dynamic = 'force-dynamic'
 
@@ -71,15 +71,23 @@ export async function GET(req: NextRequest) {
   }
 
   const supabase = createServiceRoleClient() as any
-  const { data: periodRow } = await supabase
-    .from('gst_return_periods')
-    .select('*')
-    .eq('gstin', gstin)
-    .eq('ret_period', retPeriod)
-    .eq('return_type', 'GSTR3B')
-    .maybeSingle()
+  const [{ data: periodRow }, compiled] = await Promise.all([
+    supabase
+      .from('gst_return_periods')
+      .select('*')
+      .eq('gstin', gstin)
+      .eq('ret_period', retPeriod)
+      .eq('return_type', 'GSTR3B')
+      .maybeSingle(),
+    compileGstr3bAutoPayload(supabase, gstin, retPeriod),
+  ])
 
-  return NextResponse.json({ success: true, period: periodRow || null })
+  return NextResponse.json({
+    success: true,
+    period: periodRow || null,
+    autoCompiledSummary: compiled.summary,
+    autoCompiledPayload: compiled.payload,
+  })
 }
 
 export async function POST(req: NextRequest) {
@@ -98,11 +106,10 @@ export async function POST(req: NextRequest) {
   const testMode = isGstTestMode()
 
   if (body.action === 'save') {
-    const payload = body.payload || {
-      gstin,
-      ret_period: body.retPeriod,
-      sup_details: { osup_det: { txval: 0, iamt: 0, camt: 0, samt: 0, csamt: 0 } },
-    }
+    const autoCompiled = body.payload
+      ? null
+      : await compileGstr3bAutoPayload(supabase, gstin, body.retPeriod)
+    const payload = body.payload || autoCompiled!.payload
 
     const apiRes = await gstinApiRequest({
       method: 'POST',
@@ -142,6 +149,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({
       success: true,
       period: savedPeriod,
+      autoCompiledSummary: autoCompiled?.summary || null,
       autoLiability: apiRes.data?.auto_liability || null,
       systemInterest: apiRes.data?.system_interest || null,
     })

@@ -931,14 +931,92 @@ export function PurchaseOrdersWorkbench({
                   {/* Actions */}
                   <td className="py-2.5 px-3 text-right">
                     <div className="flex items-center justify-end gap-1.5">
+                      {/* Draft PO: Approve/Issue & Edit Date */}
+                      {po.status === 'draft' && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              const nextDate = window.prompt(
+                                `Edit expected delivery date for ${po.po_number} (YYYY-MM-DD):`,
+                                po.expected_delivery_date || ''
+                              )
+                              if (!nextDate || !nextDate.trim()) return
+                              const res = await fetch('/api/admin/purchase-orders', {
+                                method: 'PATCH',
+                                headers: { 'Content-Type': 'application/json' },
+                                body: JSON.stringify({
+                                  action: 'edit',
+                                  poId: po.id,
+                                  expected_delivery_date: nextDate.trim(),
+                                }),
+                              })
+                              const json = await res.json().catch(() => ({}))
+                              if (!res.ok) {
+                                alert(json.error || 'Failed to update draft PO')
+                              } else {
+                                void loadData()
+                              }
+                            }}
+                            className="px-2 py-1 text-2xs bg-chrome-800 hover:bg-chrome-750 text-zinc-200 border border-chrome-700 transition-colors"
+                          >
+                            Edit Draft
+                          </button>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              if (!confirm(`Approve and issue ${po.po_number}?`)) return
+                              const res = await fetch('/api/admin/purchase-orders', {
+                                method: 'PATCH',
+                                headers: { 'Content-Type': 'application/json' },
+                                body: JSON.stringify({ action: 'approve', poId: po.id }),
+                              })
+                              const json = await res.json().catch(() => ({}))
+                              if (!res.ok) {
+                                alert(json.error || 'Failed to approve PO')
+                              } else {
+                                void loadData()
+                              }
+                            }}
+                            className="px-2 py-1 text-2xs bg-cyan-950/50 hover:bg-cyan-900/50 text-cyan-300 border border-cyan-700/70 transition-colors font-semibold"
+                          >
+                            Approve & Issue
+                          </button>
+                        </>
+                      )}
+
                       {/* Receive & Split GRN Trigger */}
-                      {po.status !== 'received' && po.status !== 'cancelled' && (
+                      {po.status !== 'received' && po.status !== 'cancelled' && po.status !== 'draft' && (
                         <button
                           onClick={() => openGrnWorkspace(po)}
                           className="px-2 py-1 text-2xs bg-emerald-950/40 hover:bg-emerald-900/40 text-emerald-400 border border-emerald-800/60 transition-colors flex items-center gap-1 font-semibold"
                         >
                           <Split className="w-3 h-3" />
                           <span>Receive & Split GRN</span>
+                        </button>
+                      )}
+
+                      {/* Cancel PO */}
+                      {po.status !== 'received' && po.status !== 'cancelled' && (
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            if (!confirm(`Cancel Purchase Order ${po.po_number}? This cannot be undone.`)) return
+                            const res = await fetch('/api/admin/purchase-orders', {
+                              method: 'PATCH',
+                              headers: { 'Content-Type': 'application/json' },
+                              body: JSON.stringify({ action: 'cancel', poId: po.id }),
+                            })
+                            const json = await res.json().catch(() => ({}))
+                            if (!res.ok) {
+                              alert(json.error || 'Failed to cancel PO')
+                            } else {
+                              void loadData()
+                            }
+                          }}
+                          className="px-2 py-1 text-2xs bg-rose-950/30 hover:bg-rose-900/40 text-rose-400 border border-rose-800/60 transition-colors"
+                        >
+                          Cancel
                         </button>
                       )}
 

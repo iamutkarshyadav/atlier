@@ -27,6 +27,7 @@ import {
   ArrowRight,
   ShieldCheck,
   Star,
+  Upload,
 } from 'lucide-react'
 import { Button } from '@repo/ui'
 import { createBrowserClient } from '@repo/supabase/browser'
@@ -173,8 +174,32 @@ export function LayoutBuilder() {
 
   const [isLoading, setIsLoading] = useState(true)
   const [isSaving, setIsSaving] = useState(false)
+  const [isUploadingBlockImg, setIsUploadingBlockImg] = useState(false)
   const [toastMessage, setToastMessage] = useState<string | null>(null)
   const [showAddMenu, setShowAddMenu] = useState(false)
+
+  const handleUploadBlockImage = async (file: File, propKey: 'bgImageUrl' | 'imageUrl') => {
+    setIsUploadingBlockImg(true)
+    try {
+      const fd = new FormData()
+      fd.append('file', file)
+      fd.append('folder', 'banners')
+      const res = await fetch('/api/admin/upload', { method: 'POST', body: fd })
+      const json = await res.json().catch(() => ({}))
+      if (!res.ok || !json.success || !json.publicUrl) {
+        throw new Error(json.error || 'Image upload failed')
+      }
+      updateSelectedNode((prev) => ({
+        ...prev,
+        props: { ...prev.props, [propKey]: json.publicUrl },
+      }))
+      showToast('Uploaded block image to storage')
+    } catch (err: any) {
+      showToast(`Upload error: ${err?.message || 'Failed'}`)
+    } finally {
+      setIsUploadingBlockImg(false)
+    }
+  }
 
   // CSS Key-Value Editor helper state
   const [newCssProp, setNewCssProp] = useState('')
@@ -342,16 +367,64 @@ export function LayoutBuilder() {
   }
 
   const handleResetToDefault = () => {
-    if (confirm('Revert current layout tree back to factory default?')) {
-      if (activeSlug === 'home') {
-        const defaultNodes = (DEFAULT_HOME_LAYOUT.layout_json as unknown as LayoutNode[]) || []
-        setNodes(defaultNodes)
-        if (defaultNodes.length > 0 && defaultNodes[0]) {
-          setSelectedNodeId(defaultNodes[0].id)
-        }
-        showToast('Restored default home layout')
-      }
+    if (!confirm(`Revert "${activeSlug}" layout tree back to factory default?`)) return
+    let defaultNodes: LayoutNode[] = []
+    if (activeSlug === 'home') {
+      defaultNodes = (DEFAULT_HOME_LAYOUT.layout_json as unknown as LayoutNode[]) || []
+    } else if (activeSlug === 'shop') {
+      defaultNodes = [
+        {
+          id: 'shop-banner-default',
+          type: 'TextBanner',
+          name: 'Catalog Header Banner',
+          isVisible: true,
+          className: COMPONENT_BLUEPRINTS.TextBanner.defaultClass,
+          styles: {},
+          props: {
+            kicker: 'ARCHIVE CATALOG',
+            title: 'Permanent Collection & Seasonal Drops',
+            text: 'Explore heavyweight tailored silhouettes and Bolt 45m eligible pieces.',
+          },
+        },
+        {
+          id: 'shop-grid-default',
+          type: 'ProductGrid',
+          name: 'Catalog Product Grid',
+          isVisible: true,
+          className: COMPONENT_BLUEPRINTS.ProductGrid.defaultClass,
+          styles: {},
+          props: { title: 'ALL GARMENTS', categoryFilter: 'all', limit: 12, columns: 3 },
+        },
+      ]
+    } else {
+      defaultNodes = [
+        {
+          id: 'about-hero-default',
+          type: 'TextBanner',
+          name: 'About Atelier Banner',
+          isVisible: true,
+          className: COMPONENT_BLUEPRINTS.TextBanner.defaultClass,
+          styles: {},
+          props: {
+            kicker: 'THE HOUSE',
+            title: 'Crafted in Bengaluru. Designed to Endure.',
+            text: 'Small-batch textiles engineered with full supply-chain provenance.',
+          },
+        },
+        {
+          id: 'about-split-default',
+          type: 'EditorialSplit',
+          name: 'Atelier Story Split',
+          isVisible: true,
+          className: COMPONENT_BLUEPRINTS.EditorialSplit.defaultClass,
+          styles: {},
+          props: JSON.parse(JSON.stringify(COMPONENT_BLUEPRINTS.EditorialSplit.defaultProps)),
+        },
+      ]
     }
+    setNodes(defaultNodes)
+    setSelectedNodeId(defaultNodes[0]?.id ?? null)
+    showToast(`Restored factory default "${activeSlug}" layout`)
   }
 
   return (
@@ -740,16 +813,82 @@ export function LayoutBuilder() {
 
                         <div className="space-y-1">
                           <label className="text-3xs uppercase text-zinc-400 font-semibold block">Background Image URL</label>
+                          <div className="flex gap-1.5">
+                            <input
+                              type="text"
+                              value={selectedNode.props.bgImageUrl || ''}
+                              onChange={(e) =>
+                                updateSelectedNode((prev) => ({
+                                  ...prev,
+                                  props: { ...prev.props, bgImageUrl: e.target.value },
+                                }))
+                              }
+                              className="flex-1 bg-chrome-950 border border-chrome-750 px-2 py-1 text-2xs text-zinc-100 font-mono"
+                            />
+                            <label className="px-2 py-1 bg-chrome-850 hover:bg-chrome-800 border border-chrome-750 text-3xs text-cyan-300 flex items-center gap-1 cursor-pointer shrink-0">
+                              <Upload className="w-3 h-3" />
+                              <span>{isUploadingBlockImg ? '...' : 'Upload'}</span>
+                              <input
+                                type="file"
+                                accept="image/*"
+                                className="hidden"
+                                onChange={(e) => {
+                                  const f = e.target.files?.[0]
+                                  if (f) handleUploadBlockImage(f, 'bgImageUrl')
+                                }}
+                              />
+                            </label>
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-3">
+                        <div className="space-y-1">
+                          <label className="text-3xs uppercase text-zinc-400 font-semibold block">Secondary Button Label & Link</label>
+                          <div className="flex gap-2">
+                            <input
+                              type="text"
+                              value={selectedNode.props.secondaryCtaLabel || ''}
+                              onChange={(e) =>
+                                updateSelectedNode((prev) => ({
+                                  ...prev,
+                                  props: { ...prev.props, secondaryCtaLabel: e.target.value },
+                                }))
+                              }
+                              placeholder="Explore Atelier"
+                              className="w-1/2 bg-chrome-950 border border-chrome-750 px-2 py-1 text-2xs text-zinc-100"
+                            />
+                            <input
+                              type="text"
+                              value={selectedNode.props.secondaryCtaLink || ''}
+                              onChange={(e) =>
+                                updateSelectedNode((prev) => ({
+                                  ...prev,
+                                  props: { ...prev.props, secondaryCtaLink: e.target.value },
+                                }))
+                              }
+                              placeholder="/about"
+                              className="w-1/2 bg-chrome-950 border border-chrome-750 px-2 py-1 text-2xs text-zinc-100"
+                            />
+                          </div>
+                        </div>
+                        <div className="space-y-1">
+                          <label className="text-3xs uppercase text-zinc-400 font-semibold block">
+                            Overlay Opacity ({Math.round((Number(selectedNode.props.overlayOpacity ?? 0.4)) * 100)}%)
+                          </label>
                           <input
-                            type="text"
-                            value={selectedNode.props.bgImageUrl || ''}
+                            type="range"
+                            min={0}
+                            max={0.9}
+                            step={0.05}
+                            value={selectedNode.props.overlayOpacity ?? 0.4}
                             onChange={(e) =>
                               updateSelectedNode((prev) => ({
                                 ...prev,
-                                props: { ...prev.props, bgImageUrl: e.target.value },
+                                props: { ...prev.props, overlayOpacity: Number(e.target.value) },
                               }))
                             }
-                            className="w-full bg-chrome-950 border border-chrome-750 px-2 py-1 text-2xs text-zinc-100 font-mono"
+                            className="w-full accent-cyan-400"
                           />
                         </div>
                       </div>
@@ -808,17 +947,32 @@ export function LayoutBuilder() {
                       <div className="grid grid-cols-2 gap-3">
                         <div className="space-y-1">
                           <label className="text-3xs uppercase text-zinc-400 font-semibold block">Image URL</label>
-                          <input
-                            type="text"
-                            value={selectedNode.props.imageUrl || ''}
-                            onChange={(e) =>
-                              updateSelectedNode((prev) => ({
-                                ...prev,
-                                props: { ...prev.props, imageUrl: e.target.value },
-                              }))
-                            }
-                            className="w-full bg-chrome-950 border border-chrome-750 px-2 py-1 text-2xs text-zinc-100 font-mono"
-                          />
+                          <div className="flex gap-1.5">
+                            <input
+                              type="text"
+                              value={selectedNode.props.imageUrl || ''}
+                              onChange={(e) =>
+                                updateSelectedNode((prev) => ({
+                                  ...prev,
+                                  props: { ...prev.props, imageUrl: e.target.value },
+                                }))
+                              }
+                              className="flex-1 bg-chrome-950 border border-chrome-750 px-2 py-1 text-2xs text-zinc-100 font-mono"
+                            />
+                            <label className="px-2 py-1 bg-chrome-850 hover:bg-chrome-800 border border-chrome-750 text-3xs text-cyan-300 flex items-center gap-1 cursor-pointer shrink-0">
+                              <Upload className="w-3 h-3" />
+                              <span>{isUploadingBlockImg ? '...' : 'Upload'}</span>
+                              <input
+                                type="file"
+                                accept="image/*"
+                                className="hidden"
+                                onChange={(e) => {
+                                  const f = e.target.files?.[0]
+                                  if (f) handleUploadBlockImage(f, 'imageUrl')
+                                }}
+                              />
+                            </label>
+                          </div>
                         </div>
                         <div className="space-y-1">
                           <label className="text-3xs uppercase text-zinc-400 font-semibold block">Image Position</label>
@@ -955,6 +1109,119 @@ export function LayoutBuilder() {
                       </div>
                     </div>
                   )}
+
+                  {/* CATEGORY CAROUSEL PROPS */}
+                  {selectedNode.type === 'CategoryCarousel' && (
+                    <div className="grid grid-cols-2 gap-3">
+                      <div className="space-y-1">
+                        <label className="text-3xs uppercase text-zinc-400 font-semibold block">Section Title</label>
+                        <input
+                          type="text"
+                          value={selectedNode.props.title || ''}
+                          onChange={(e) =>
+                            updateSelectedNode((prev) => ({ ...prev, props: { ...prev.props, title: e.target.value } }))
+                          }
+                          className="w-full bg-chrome-950 border border-chrome-750 px-2 py-1 text-2xs text-zinc-100"
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <label className="text-3xs uppercase text-zinc-400 font-semibold block">Max Categories</label>
+                        <input
+                          type="number"
+                          min={2}
+                          max={12}
+                          value={selectedNode.props.limit ?? 4}
+                          onChange={(e) =>
+                            updateSelectedNode((prev) => ({ ...prev, props: { ...prev.props, limit: Number(e.target.value) } }))
+                          }
+                          className="w-full bg-chrome-950 border border-chrome-750 px-2 py-1 text-2xs text-zinc-100"
+                        />
+                      </div>
+                    </div>
+                  )}
+
+                  {/* REVIEWS SHOWCASE PROPS */}
+                  {selectedNode.type === 'ReviewsShowcase' && (
+                    <div className="space-y-1">
+                      <label className="text-3xs uppercase text-zinc-400 font-semibold block">Showcase Title</label>
+                      <input
+                        type="text"
+                        value={selectedNode.props.title || ''}
+                        onChange={(e) =>
+                          updateSelectedNode((prev) => ({ ...prev, props: { ...prev.props, title: e.target.value } }))
+                        }
+                        className="w-full bg-chrome-950 border border-chrome-750 px-2 py-1 text-2xs text-zinc-100"
+                      />
+                    </div>
+                  )}
+
+                  {/* TEXT BANNER PROPS */}
+                  {selectedNode.type === 'TextBanner' && (
+                    <div className="space-y-3">
+                      <div className="grid grid-cols-2 gap-3">
+                        <div className="space-y-1">
+                          <label className="text-3xs uppercase text-zinc-400 font-semibold block">Kicker</label>
+                          <input
+                            type="text"
+                            value={selectedNode.props.kicker || ''}
+                            onChange={(e) =>
+                              updateSelectedNode((prev) => ({ ...prev, props: { ...prev.props, kicker: e.target.value } }))
+                            }
+                            className="w-full bg-chrome-950 border border-chrome-750 px-2 py-1 text-2xs text-zinc-100"
+                          />
+                        </div>
+                        <div className="space-y-1">
+                          <label className="text-3xs uppercase text-zinc-400 font-semibold block">Headline</label>
+                          <input
+                            type="text"
+                            value={selectedNode.props.title || ''}
+                            onChange={(e) =>
+                              updateSelectedNode((prev) => ({ ...prev, props: { ...prev.props, title: e.target.value } }))
+                            }
+                            className="w-full bg-chrome-950 border border-chrome-750 px-2 py-1 text-2xs text-zinc-100"
+                          />
+                        </div>
+                      </div>
+                      <div className="space-y-1">
+                        <label className="text-3xs uppercase text-zinc-400 font-semibold block">Body Copy</label>
+                        <textarea
+                          rows={2}
+                          value={selectedNode.props.text || ''}
+                          onChange={(e) =>
+                            updateSelectedNode((prev) => ({ ...prev, props: { ...prev.props, text: e.target.value } }))
+                          }
+                          className="w-full bg-chrome-950 border border-chrome-750 p-2 text-2xs text-zinc-100"
+                        />
+                      </div>
+                    </div>
+                  )}
+
+                  {/* SPACER PROPS */}
+                  {selectedNode.type === 'Spacer' && (
+                    <div className="space-y-1">
+                      <label className="text-3xs uppercase text-zinc-400 font-semibold block">
+                        Height ({selectedNode.props.heightPx ?? 48}px)
+                      </label>
+                      <input
+                        type="range"
+                        min={8}
+                        max={200}
+                        step={4}
+                        value={selectedNode.props.heightPx ?? 48}
+                        onChange={(e) =>
+                          updateSelectedNode((prev) => ({ ...prev, props: { ...prev.props, heightPx: Number(e.target.value) } }))
+                        }
+                        className="w-full accent-cyan-400"
+                      />
+                    </div>
+                  )}
+
+                  {/* CONTAINER PROPS */}
+                  {selectedNode.type === 'Container' && (
+                    <div className="p-3 bg-chrome-950 border border-chrome-800 text-2xs text-zinc-400">
+                      Layout container block — adjust max-width, padding, and background in the Tailwind or Inline CSS tabs.
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -1088,6 +1355,95 @@ export function LayoutBuilder() {
           ) : (
             <div className="py-24 text-center text-zinc-500 text-2xs">
               Select any component node from the tree on the left to inspect and modify its DOM properties.
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Responsive Block Preview Frame */}
+      <div className="bg-chrome-900 border border-chrome-800 p-4 space-y-2">
+        <div className="flex items-center justify-between text-3xs uppercase text-zinc-400 font-semibold">
+          <span>
+            Live Responsive Wireframe Preview ({viewportMode === 'desktop' ? '100%' : viewportMode === 'tablet' ? '768px' : '375px'})
+          </span>
+          <span className="text-cyan-400">Page: /{activeSlug === 'home' ? '' : activeSlug}</span>
+        </div>
+        <div
+          className={`mx-auto border border-chrome-750 bg-[#faf9f6] text-neutral-900 overflow-hidden transition-all duration-300 ${
+            viewportMode === 'desktop'
+              ? 'w-full'
+              : viewportMode === 'tablet'
+                ? 'max-w-[768px]'
+                : 'max-w-[375px]'
+          }`}
+        >
+          {nodes.filter((n) => n.isVisible).length === 0 ? (
+            <div className="p-8 text-center text-xs text-neutral-500">No visible blocks.</div>
+          ) : (
+            <div className="divide-y divide-neutral-200">
+              {nodes
+                .filter((n) => n.isVisible)
+                .map((node) => (
+                  <button
+                    key={node.id}
+                    type="button"
+                    onClick={() => setSelectedNodeId(node.id)}
+                    className={`w-full text-left p-4 transition-colors ${
+                      selectedNodeId === node.id ? 'ring-2 ring-inset ring-cyan-500 bg-cyan-50/40' : 'hover:bg-neutral-100/70'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between text-[10px] font-mono uppercase text-neutral-500 mb-1">
+                      <span>{node.name || node.type}</span>
+                      <span>{node.type}</span>
+                    </div>
+                    {node.type === 'HeroBanner' && (
+                      <div className="bg-neutral-900 text-white p-4 rounded-xs space-y-1">
+                        <div className="text-[10px] tracking-widest text-neutral-400">{node.props.kicker}</div>
+                        <div className="text-base font-bold">{node.props.titleLine1} {node.props.titleLine2}</div>
+                        <div className="text-xs text-neutral-300 line-clamp-1">{node.props.description}</div>
+                      </div>
+                    )}
+                    {node.type === 'MarqueeTicker' && (
+                      <div className="bg-neutral-900 text-white px-3 py-1.5 text-[10px] font-mono truncate">
+                        {(node.props.items || []).join('  •  ')}
+                      </div>
+                    )}
+                    {node.type === 'EditorialSplit' && (
+                      <div className="flex items-center justify-between gap-3">
+                        <div className="space-y-0.5 flex-1">
+                          <div className="text-[10px] text-neutral-500">{node.props.kicker}</div>
+                          <div className="text-sm font-semibold">{node.props.headline}</div>
+                        </div>
+                        <div className="w-16 h-10 bg-neutral-300 rounded-xs shrink-0" />
+                      </div>
+                    )}
+                    {node.type === 'ProductGrid' && (
+                      <div className="space-y-1.5">
+                        <div className="text-xs font-bold">{node.props.title || 'PRODUCT GRID'}</div>
+                        <div className={`grid gap-1.5 ${viewportMode === 'mobile' ? 'grid-cols-2' : 'grid-cols-3'}`}>
+                          {Array.from({ length: Math.min(node.props.columns || 3, 4) }).map((_, i) => (
+                            <div key={i} className="h-10 bg-neutral-200 border border-neutral-300" />
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                    {node.type === 'TextBanner' && (
+                      <div className="text-center space-y-0.5">
+                        <div className="text-[9px] text-neutral-500 uppercase">{node.props.kicker}</div>
+                        <div className="text-sm font-bold">{node.props.title}</div>
+                        <div className="text-xs text-neutral-600">{node.props.text}</div>
+                      </div>
+                    )}
+                    {node.type === 'Spacer' && (
+                      <div style={{ height: `${Math.min(64, Number(node.props.heightPx ?? 32))}px` }} className="bg-neutral-100 border border-dashed border-neutral-300" />
+                    )}
+                    {(node.type === 'CategoryCarousel' || node.type === 'ReviewsShowcase' || node.type === 'CustomDivBlock' || node.type === 'Container') && (
+                      <div className="p-2 bg-neutral-100 border border-neutral-200 text-xs text-neutral-600">
+                        {node.props.title || node.name || node.type}
+                      </div>
+                    )}
+                  </button>
+                ))}
             </div>
           )}
         </div>

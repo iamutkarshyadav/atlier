@@ -2,6 +2,188 @@ import crypto from 'node:crypto'
 
 export const GSTIN_FORMAT_REGEX_EXPORT = /^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[1-9A-Z]{1}Z[0-9A-Z]{1}$/
 
+/**
+ * Indian apparel GST slab helper:
+ * - Explicit HSN/item rate (> 0) always wins.
+ * - Otherwise: 5% when unit/taxable value <= ₹1,000, 12% when > ₹1,000.
+ */
+export function resolveApparelGstRate(unitOrTaxableValue: number, explicitRate?: number | null): number {
+  const rate = Number(explicitRate)
+  if (Number.isFinite(rate) && rate > 0 && rate <= 28) return rate
+  return Number(unitOrTaxableValue || 0) <= 1000 ? 5 : 12
+}
+
+/**
+ * Computes tax-inclusive breakdown using Indian apparel slab rules (or explicit rate).
+ */
+export function computeInclusiveGstBreakdown(
+  grossTotal: number,
+  options?: { explicitRate?: number | null; unitGross?: number | null; quantity?: number | null; storedTaxAmount?: number | null }
+): { rate: number; taxable: number; tax: number } {
+  const gross = Math.max(0, Number(grossTotal) || 0)
+  const qty = Math.max(1, Number(options?.quantity) || 1)
+  const perUnitGross = options?.unitGross != null ? Number(options.unitGross) : gross / qty
+
+  const explicit = Number(options?.explicitRate)
+  const rate =
+    Number.isFinite(explicit) && explicit > 0 && explicit <= 28
+      ? explicit
+      : perUnitGross / 1.05 <= 1000
+        ? 5
+        : 12
+
+  if (options?.storedTaxAmount != null && Number.isFinite(Number(options.storedTaxAmount)) && Number(options.storedTaxAmount) >= 0) {
+    const tax = Math.round(Number(options.storedTaxAmount) * 100) / 100
+    const taxable = Math.max(0, Math.round((gross - tax) * 100) / 100)
+    const inferredRate = taxable > 0 ? Math.round((tax / taxable) * 100) : rate
+    const slabRate = inferredRate === 5 || inferredRate === 12 || inferredRate === 18 || inferredRate === 28 ? inferredRate : rate
+    return { rate: slabRate, taxable, tax }
+  }
+
+  const taxable = Math.round((gross / (1 + rate / 100)) * 100) / 100
+  const tax = Math.round((gross - taxable) * 100) / 100
+  return { rate, taxable, tax }
+}
+
+/**
+ * Computes tax-exclusive breakdown using Indian apparel slab rules (or explicit rate).
+ */
+export function computeExclusiveGstBreakdown(
+  taxableTotal: number,
+  options?: { explicitRate?: number | null; unitTaxable?: number | null; quantity?: number | null }
+): { rate: number; taxable: number; tax: number } {
+  const taxable = Math.max(0, Math.round((Number(taxableTotal) || 0) * 100) / 100)
+  const qty = Math.max(1, Number(options?.quantity) || 1)
+  const perUnitTaxable = options?.unitTaxable != null ? Number(options.unitTaxable) : taxable / qty
+  const rate = resolveApparelGstRate(perUnitTaxable, options?.explicitRate)
+  const tax = Math.round(((taxable * rate) / 100) * 100) / 100
+  return { rate, taxable, tax }
+}
+
+/**
+ * Resolves all warehouse/store location IDs registered under a given entity GSTIN.
+ */
+export async function resolveLocationIdsForGstin(supabase: any, gstin: string): Promise<string[]> {
+  const cleanGstin = String(gstin || '').trim().toUpperCase()
+  if (!cleanGstin) return []
+  const { data } = await supabase.from('locations').select('id, gstin')
+  return (data || [])
+    .filter((l: any) => String(l.gstin || '').trim().toUpperCase() === cleanGstin)
+    .map((l: any) => l.id as string)
+}
+
+export function orderBelongsToLocationSet(order: any, locationIds: Set<string>): boolean {
+  if (locationIds.size === 0) return false
+  const fId = order?.fulfillment_location_id
+  const sId = order?.source_location_id
+  return Boolean((fId && locationIds.has(fId)) || (sId && locationIds.has(sId)))
+}
+
+export async function compileGstr3bAutoPayload(supabase: any, gstin: string, retPeriod: string) {
+  const cleanGstin = String(gstin || '').trim().toUpperCase()
+  const mm = parseInt(retPeriod.slice(0, 2), 10)
+  const yyyy = parseInt(retPeriod.slice(2, 6), 10)
+  const start = new Date(Date.UTC(yyyy, mm - 1, 1)).toISOString()
+  const end = new Date(Date.UTC(yyyy, mm, 1)).toISOString()
+  const sellerState = cleanGstin.slice(0, 2)
+
+  const [locationIds, ordersRes, crnRes, ptiRes] = await Promise.all([
+    resolveLocationIdsForGstin(supabase, cleanGstin),
+    supabase
+      .from('orders')
+      .select('id, total, tax_amount, status, fulfillment_location_id, source_location_id, shipping_address_json, order_items(quantity, unit_price, final_unit_price)')
+      .neq('status', 'cancelled')
+      .gte('created_at', start)
+      .lt('created_at', end),
+    supabase
+      .from('gst_credit_debit_notes')
+      .select('taxable_value, igst, cgst, sgst, cess, status')
+      .eq('entity_gstin', cleanGstin)
+      .eq('ret_period', retPeriod)
+      .eq('direction', 'outward_crn')
+      .neq('status', 'cancelled'),
+    supabase
+      .from('purchase_tax_invoices')
+      .select('taxable_value, igst, cgst, sgst, cess, match_status, itc_eligibility')
+      .eq('entity_gstin', cleanGstin)
+      .eq('ret_period', retPeriod),
+  ])
+
+  const locSet = new Set(locationIds)
+  const scopedOrders = (ordersRes.data || []).filter((o: any) => orderBelongsToLocationSet(o, locSet))
+
+  let outTxval = 0
+  let outIgst = 0
+  let outCgst = 0
+  let outSgst = 0
+
+  for (const ord of scopedOrders) {
+    const rawBuyerGstin = String(ord.shipping_address_json?.gstin || '').trim().toUpperCase()
+    const isB2B = GSTIN_FORMAT_REGEX_EXPORT.test(rawBuyerGstin)
+    const pos = isB2B
+      ? rawBuyerGstin.slice(0, 2)
+      : String(ord.shipping_address_json?.state_code || sellerState).padStart(2, '0')
+    const isInter = pos !== sellerState
+
+    const gross = Number(ord.total || 0)
+    const { taxable, tax } = computeInclusiveGstBreakdown(gross, {
+      storedTaxAmount: ord.tax_amount,
+    })
+    outTxval += taxable
+    if (isInter) outIgst += tax
+    else {
+      const half = Math.round((tax / 2) * 100) / 100
+      outCgst += half
+      outSgst += Math.round((tax - half) * 100) / 100
+    }
+  }
+
+  for (const crn of crnRes.data || []) {
+    outTxval -= Number(crn.taxable_value || 0)
+    outIgst -= Number(crn.igst || 0)
+    outCgst -= Number(crn.cgst || 0)
+    outSgst -= Number(crn.sgst || 0)
+  }
+
+  const eligiblePurchases = (ptiRes.data || []).filter(
+    (p: any) => p.match_status === 'MATCHED' && p.itc_eligibility === 'eligible'
+  )
+  const itcIgst = eligiblePurchases.reduce((s: number, p: any) => s + Number(p.igst || 0), 0)
+  const itcCgst = eligiblePurchases.reduce((s: number, p: any) => s + Number(p.cgst || 0), 0)
+  const itcSgst = eligiblePurchases.reduce((s: number, p: any) => s + Number(p.sgst || 0), 0)
+
+  const r2 = (n: number) => Math.max(0, Math.round(n * 100) / 100)
+  const osup_det = {
+    txval: r2(outTxval),
+    iamt: r2(outIgst),
+    camt: r2(outCgst),
+    samt: r2(outSgst),
+    csamt: 0,
+  }
+  const itc_net = {
+    iamt: r2(itcIgst),
+    camt: r2(itcCgst),
+    samt: r2(itcSgst),
+    csamt: 0,
+  }
+
+  return {
+    payload: {
+      gstin: cleanGstin,
+      ret_period: retPeriod,
+      sup_details: { osup_det },
+      itc_elg: { itc_net },
+    },
+    summary: {
+      orderCount: scopedOrders.length,
+      locationCount: locationIds.length,
+      eligiblePurchaseCount: eligiblePurchases.length,
+      osup_det,
+      itc_net,
+    },
+  }
+}
+
 export function deriveRetPeriod(dateInput?: string | null): string {
   const fallback = new Date()
   const parsed = dateInput ? new Date(`${dateInput.slice(0, 10)}T00:00:00Z`) : fallback
@@ -277,6 +459,10 @@ export function routeCreditNotesForGstr1(params: {
     const grossVal = Number((taxable + igst + cgst + samt + cess).toFixed(2))
     const pos = String(cn.place_of_supply || (GSTIN_FORMAT_REGEX_EXPORT.test(ctin) ? ctin.slice(0, 2) : params.sellerState)).padStart(2, '0')
     const isInter = Boolean(cn.is_inter_state ?? pos !== params.sellerState)
+    const totalTax = igst + cgst + samt
+    const inferredRt = taxable > 0 ? Math.round((totalTax / taxable) * 100) : resolveApparelGstRate(taxable)
+    const rt = inferredRt === 5 || inferredRt === 12 || inferredRt === 18 || inferredRt === 28 ? inferredRt : resolveApparelGstRate(taxable)
+    const itemNum = rt * 100 + 1
 
     if (GSTIN_FORMAT_REGEX_EXPORT.test(ctin)) {
       cdnrValue += grossVal
@@ -291,10 +477,10 @@ export function routeCreditNotesForGstr1(params: {
         inv_typ: 'R',
         itms: [
           {
-            num: 1201,
+            num: itemNum,
             itm_det: {
               txval: taxable,
-              rt: 12,
+              rt,
               iamt: isInter ? igst : 0,
               camt: isInter ? 0 : cgst,
               samt: isInter ? 0 : samt,
@@ -315,10 +501,10 @@ export function routeCreditNotesForGstr1(params: {
         pos,
         itms: [
           {
-            num: 1201,
+            num: itemNum,
             itm_det: {
               txval: taxable,
-              rt: 12,
+              rt,
               iamt: igst,
               csamt: cess,
             },
@@ -328,7 +514,6 @@ export function routeCreditNotesForGstr1(params: {
     } else {
       b2csNettedValue += grossVal
       const sply_ty = isInter ? 'INTER' : 'INTRA'
-      const rt = 12
       const key = `${pos}:${sply_ty}:${rt}`
       const cur = params.b2csMap.get(key) || {
         sply_ty,
@@ -435,10 +620,11 @@ export async function runNoticeRadarForPeriod(supabase: any, gstin: string, retP
   const start = new Date(Date.UTC(yyyy, mm - 1, 1)).toISOString()
   const end = new Date(Date.UTC(yyyy, mm, 1)).toISOString()
 
-  const [ordersRes, crnRes, gstr3bRes, purchaseRes, ewbRes] = await Promise.all([
+  const [locationIds, ordersRes, crnRes, gstr3bRes, purchaseRes, ewbRes] = await Promise.all([
+    resolveLocationIdsForGstin(supabase, gstin),
     supabase
       .from('orders')
-      .select('total, tax_amount, status')
+      .select('total, tax_amount, status, fulfillment_location_id, source_location_id')
       .neq('status', 'cancelled')
       .gte('created_at', start)
       .lt('created_at', end),
@@ -470,24 +656,25 @@ export async function runNoticeRadarForPeriod(supabase: any, gstin: string, retP
       .lt('created_at', end),
   ])
 
-  const orders = ordersRes.data || []
+  const locSet = new Set(locationIds)
+  const orders = (ordersRes.data || []).filter((o: any) => orderBelongsToLocationSet(o, locSet))
   const crns = crnRes.data || []
   const purchases = purchaseRes.data || []
 
-  const grossTax = orders.reduce(
-    (s: number, o: any) => s + Number(o.tax_amount ?? Math.round((Number(o.total || 0) * 12) / 112)),
-    0
-  )
+  let grossTax = 0
+  let grossTaxable = 0
+  for (const o of orders) {
+    const breakdown = computeInclusiveGstBreakdown(Number(o.total || 0), {
+      storedTaxAmount: o.tax_amount,
+    })
+    grossTax += breakdown.tax
+    grossTaxable += breakdown.taxable
+  }
   const crnTax = crns.reduce(
     (s: number, c: any) => s + Number(c.igst || 0) + Number(c.cgst || 0) + Number(c.sgst || 0),
     0
   )
   const gstr1OutwardTax = Math.max(0, Number((grossTax - crnTax).toFixed(2)))
-  const grossTaxable = orders.reduce(
-    (s: number, o: any) =>
-      s + (Number(o.total || 0) - Number(o.tax_amount ?? Math.round((Number(o.total || 0) * 12) / 112))),
-    0
-  )
   const crnTaxable = crns.reduce((s: number, c: any) => s + Number(c.taxable_value || 0), 0)
   const gstr1TaxableTurnover = Math.max(0, Number((grossTaxable - crnTaxable).toFixed(2)))
 

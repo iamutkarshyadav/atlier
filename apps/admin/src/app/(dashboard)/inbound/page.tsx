@@ -2017,9 +2017,44 @@ function InboundPageContent() {
                         </span>
                       )}
                     </div>
-                    <span className="text-2xs text-zinc-500">
-                      {new Date(sh.received_at).toLocaleString()}
-                    </span>
+                    <div className="flex items-center gap-3">
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const nextInv = window.prompt(
+                            `Update Supplier Invoice # for ${sh.inbound_number}:`,
+                            sh.supplier_invoice_no || ''
+                          )
+                          if (nextInv === null) return
+                          const nextNotes = window.prompt(
+                            `Update Notes for ${sh.inbound_number}:`,
+                            sh.notes || ''
+                          )
+                          if (nextNotes === null) return
+                          const res = await fetch(`/api/admin/inbound/${sh.id}`, {
+                            method: 'PATCH',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({
+                              targetType: 'shipment',
+                              supplierInvoiceNo: nextInv.trim() || null,
+                              notes: nextNotes.trim() || null,
+                            }),
+                          })
+                          if (res.ok) {
+                            await loadInboundWorkspace()
+                          } else {
+                            const j = await res.json().catch(() => ({}))
+                            alert(j.error || 'Failed to update shipment header')
+                          }
+                        }}
+                        className="px-2 py-0.5 text-3xs uppercase border border-chrome-750 bg-chrome-900 hover:bg-chrome-800 text-zinc-300"
+                      >
+                        Edit Header
+                      </button>
+                      <span className="text-2xs text-zinc-500">
+                        {new Date(sh.received_at).toLocaleString()}
+                      </span>
+                    </div>
                   </div>
 
                   <div className="overflow-x-auto">
