@@ -4,6 +4,7 @@ import { z } from 'zod'
 import { requireAdminStaff } from '@/lib/adminAuth'
 import { parseJsonBody } from '@/lib/validation'
 import { gstinApiRequest, isGstTestMode, mapGstinStatusMessage } from '@/lib/gstinapi'
+import { runNoticeRadarForPeriod } from '@/lib/gstOutwardUtils'
 
 export const dynamic = 'force-dynamic'
 
@@ -53,6 +54,7 @@ const gstr3bActionSchema = z.discriminatedUnion('action', [
     retPeriod: z.string().regex(/^\d{6}$/),
     pan: z.string().trim().length(10),
     evcOtp: z.string().trim().min(4).max(10),
+    adminOverride: z.boolean().optional().default(false),
   }),
 ])
 
@@ -272,6 +274,20 @@ export async function POST(req: NextRequest) {
   // file
   if (existing.status === 'FILED') {
     return NextResponse.json({ success: false, error: 'GSTR-3B already FILED' }, { status: 409 })
+  }
+
+  // Notice-Prevention Radar pre-filing audit gate
+  const radar = await runNoticeRadarForPeriod(supabase, gstin, body.retPeriod)
+  if (!radar.pass && !body.adminOverride) {
+    return NextResponse.json(
+      {
+        success: false,
+        error: `NOTICE_RADAR_BLOCKED: Resolve pre-filing audit blockers before filing GSTR-3B (${radar.blockers.join(' | ')})`,
+        code: 'NOTICE_RADAR_BLOCKED',
+        radar,
+      },
+      { status: 422 }
+    )
   }
 
   const summaryForFiling = existing.offset_summary_json || existing.saved_summary_json

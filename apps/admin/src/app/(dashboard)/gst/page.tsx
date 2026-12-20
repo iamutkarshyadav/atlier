@@ -49,6 +49,7 @@ export default function GstComplianceWorkspacePage() {
   const [migrationMissing, setMigrationMissing] = useState(false)
   const [entities, setEntities] = useState<GstEntity[]>([])
   const [usageStats, setUsageStats] = useState<any>(null)
+  const [cashflowPredictor, setCashflowPredictor] = useState<any>(null)
   const [auditLogs, setAuditLogs] = useState<any[]>([])
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null)
 
@@ -88,6 +89,7 @@ export default function GstComplianceWorkspacePage() {
       setMigrationMissing(Boolean(json.migrationMissing))
       setEntities(json.entities || [])
       setUsageStats(json.usageStats || null)
+      setCashflowPredictor(json.cashflowPredictor || null)
       setAuditLogs(json.auditLogs || [])
     } catch (err: any) {
       setFeedback({ type: 'error', message: err?.message || 'Failed to load GST compliance state' })
@@ -344,6 +346,55 @@ export default function GstComplianceWorkspacePage() {
               </span>
             </div>
           </div>
+
+          {/* Live MTD Cashflow & Liability Predictor */}
+          {cashflowPredictor && (
+            <div className="bg-chrome-900 border border-chrome-800 p-4 space-y-2">
+              <div className="flex items-center justify-between text-2xs">
+                <span className="uppercase font-semibold text-zinc-200">
+                  Real-Time GST Cashflow & Liability Predictor ({cashflowPredictor.retPeriod})
+                </span>
+                <a
+                  href={`/api/admin/gst/export?type=purchases&retPeriod=${encodeURIComponent(cashflowPredictor.retPeriod)}`}
+                  className="text-3xs text-cyan-400 underline"
+                >
+                  Export CA CSV (Purchases)
+                </a>
+              </div>
+              <div className="grid grid-cols-2 lg:grid-cols-5 gap-3 text-2xs">
+                <div className="p-2.5 bg-chrome-950 border border-chrome-800">
+                  <span className="text-3xs text-zinc-500 block">MTD Outward Tax</span>
+                  <span className="text-sm font-bold text-zinc-100 tabular-nums">
+                    ₹{Number(cashflowPredictor.mtdOutwardTax || 0).toLocaleString('en-IN')}
+                  </span>
+                </div>
+                <div className="p-2.5 bg-chrome-950 border border-chrome-800">
+                  <span className="text-3xs text-zinc-500 block">Matched Eligible ITC</span>
+                  <span className="text-sm font-bold text-emerald-400 tabular-nums">
+                    ₹{Number(cashflowPredictor.mtdMatchedItc || 0).toLocaleString('en-IN')}
+                  </span>
+                </div>
+                <div className="p-2.5 bg-chrome-950 border border-cyan-800/60">
+                  <span className="text-3xs text-cyan-400 block">Est. Cash Payable (20th)</span>
+                  <span className="text-sm font-bold text-cyan-300 tabular-nums">
+                    ₹{Number(cashflowPredictor.estimatedCashPayable || 0).toLocaleString('en-IN')}
+                  </span>
+                </div>
+                <div className="p-2.5 bg-chrome-950 border border-amber-800/60">
+                  <span className="text-3xs text-amber-400 block">Held Vendor GST</span>
+                  <span className="text-sm font-bold text-amber-300 tabular-nums">
+                    ₹{Number(cashflowPredictor.heldGstPayable || 0).toLocaleString('en-IN')}
+                  </span>
+                </div>
+                <div className="p-2.5 bg-chrome-950 border border-chrome-800">
+                  <span className="text-3xs text-zinc-500 block">MSME 43B(h) Due ≤10d</span>
+                  <span className="text-sm font-bold text-zinc-100 tabular-nums">
+                    {cashflowPredictor.msmeDueSoonCount || 0} inv
+                  </span>
+                </div>
+              </div>
+            </div>
+          )}
 
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
             {/* Live GSTIN Verification Tool */}

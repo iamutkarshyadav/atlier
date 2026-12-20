@@ -81,6 +81,27 @@ export async function POST(req: NextRequest) {
     }
 
     const supabase = createServiceRoleClient()
+
+    // Phase 1 PO Block Gate: prevent issuing POs against Cancelled/Suspended suppliers
+    const { data: supplierRow } = await (supabase as any)
+      .from('suppliers')
+      .select('id, name, gstin, gst_status')
+      .eq('id', sanitizedPoData.supplier_id)
+      .maybeSingle()
+
+    if (
+      supplierRow &&
+      (supplierRow.gst_status === 'Cancelled' || supplierRow.gst_status === 'Suspended')
+    ) {
+      return NextResponse.json(
+        {
+          error: `SUPPLIER_GST_BLOCKED: Cannot issue PO to ${supplierRow.name} (${supplierRow.gstin}) because GSTIN status is ${supplierRow.gst_status}.`,
+          code: 'SUPPLIER_GST_BLOCKED',
+        },
+        { status: 422 }
+      )
+    }
+
     const result = await createPurchaseOrderWithItems(
       supabase,
       sanitizedPoData,

@@ -3,6 +3,7 @@ import { createServiceRoleClient } from '@repo/supabase/server'
 import { processBorisReturn } from '@repo/supabase/utils'
 import { z } from 'zod'
 import { requireAdminStaff } from '@/lib/adminAuth'
+import { createOutwardCreditNoteForReturn } from '@/lib/gstOutwardHooks'
 import { withIdempotency } from '@/lib/idempotency'
 import { triggerStorefrontRevalidation } from '@/lib/revalidate'
 import { optionalUuidSchema, parseJsonBody, parseSearchParams, UUID_REGEX, uuidSchema } from '@/lib/validation'
@@ -218,6 +219,24 @@ export async function POST(req: NextRequest) {
             { success: false, error: res.error || 'BORIS return failed' },
             { status: 422 }
           )
+        }
+
+        // Auto-issue outward Credit Note for accepted/refunded BORIS return
+        if (condition === 'accepted') {
+          const { data: oiRow } = await adminClient
+            .from('order_items')
+            .select('unit_price, quantity')
+            .eq('id', orderItemId)
+            .maybeSingle()
+          const grossAmt = Number(oiRow?.unit_price || 0) * Math.max(1, Number(oiRow?.quantity || 1))
+          if (grossAmt > 0) {
+            await createOutwardCreditNoteForReturn(adminClient as any, {
+              orderId,
+              grossRefundAmount: grossAmt,
+              reason: notes || `BORIS return (${refundMode})`,
+              userId: operatorUuid,
+            })
+          }
         }
 
         await Promise.allSettled([

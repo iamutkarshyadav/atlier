@@ -50,6 +50,18 @@ export default function SuppliersPage() {
   const [pincode, setPincode] = useState('')
   const [paymentTerms, setPaymentTerms] = useState('NET_30')
   const [leadTimeDays, setLeadTimeDays] = useState('14')
+  const [defaultDiscountPercent, setDefaultDiscountPercent] = useState('0')
+  const [defaultMarginPercent, setDefaultMarginPercent] = useState('70')
+  const [taxRegime, setTaxRegime] = useState<'igst' | 'cgst_sgst'>('igst')
+  const [einvoiceEnabled, setEinvoiceEnabled] = useState(false)
+  const [filingFrequency, setFilingFrequency] = useState<'Monthly' | 'Quarterly' | 'Unknown'>('Unknown')
+  const [gstStatus, setGstStatus] = useState<'Active' | 'Cancelled' | 'Suspended' | 'Unknown'>('Unknown')
+  const [complianceScore, setComplianceScore] = useState<number | null>(null)
+  const [udyamNo, setUdyamNo] = useState('')
+  const [msmeCategory, setMsmeCategory] = useState<'Micro' | 'Small' | 'Medium' | null>(null)
+  const [lastGstVerifiedAt, setLastGstVerifiedAt] = useState<string | null>(null)
+  const [taxRegimeLockedNote, setTaxRegimeLockedNote] = useState<string | null>(null)
+  const [isVerifyingUdyam, setIsVerifyingUdyam] = useState(false)
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [isVerifyingGstin, setIsVerifyingGstin] = useState(false)
   const [formError, setFormError] = useState<string | null>(null)
@@ -64,13 +76,16 @@ export default function SuppliersPage() {
     setFormError(null)
     setFormSuccess(null)
     try {
-      const res = await fetch(`/api/admin/gst/lookup?gstin=${encodeURIComponent(gstin)}`)
+      const res = await fetch(
+        `/api/admin/gst/lookup?mode=full_compliance&gstin=${encodeURIComponent(gstin)}`
+      )
       const json = await res.json().catch(() => ({}))
       if (!res.ok || !json.success) {
         setFormError(json.error || 'GSTIN verification failed')
         return
       }
       const p = json.profile || {}
+      const d = json.derived || {}
       const addr = p.address_details || {}
       if (!name.trim() && (p.trade_name || p.legal_name)) {
         setName(p.trade_name || p.legal_name)
@@ -83,13 +98,65 @@ export default function SuppliersPage() {
       if (addr.city || addr.district || p.city) setCity(addr.city || addr.district || p.city)
       if (addr.state) setState(addr.state)
       if (addr.pincode || p.pincode) setPincode(String(addr.pincode || p.pincode))
+
+      if (d.taxRegime === 'cgst_sgst' || d.taxRegime === 'igst') {
+        setTaxRegime(d.taxRegime)
+        setTaxRegimeLockedNote(
+          d.hubStateCode
+            ? `Auto-locked: Supplier (${d.supplierStateCode}) vs Hub (${d.hubStateCode}) → ${d.taxRegime === 'cgst_sgst' ? 'CGST+SGST' : 'IGST'}`
+            : null
+        )
+      }
+      setEinvoiceEnabled(Boolean(d.einvoiceEnabled))
+      if (d.gstStatus) setGstStatus(d.gstStatus)
+      if (d.filingFrequency) setFilingFrequency(d.filingFrequency)
+      setComplianceScore(typeof d.complianceScore === 'number' ? d.complianceScore : null)
+      setLastGstVerifiedAt(d.lastGstVerifiedAt || new Date().toISOString())
+
+      const warningSuffix =
+        Array.isArray(json.warnings) && json.warnings.length > 0
+          ? ` · Note: ${json.warnings.join('; ')}`
+          : ''
       setFormSuccess(
-        `Verified: ${p.legal_name || gstin} (${p.status || 'Unknown'})${
-          p.einvoice_status ? ` · E-Invoice: ${p.einvoice_status}` : ''
-        }`
+        `Verified: ${p.legal_name || gstin} (${d.gstStatus || p.status || 'Unknown'}) · E-Inv: ${
+          d.einvoiceEnabled ? 'Yes' : 'No'
+        } · Filing: ${d.filingFrequency || 'Unknown'}${
+          typeof d.complianceScore === 'number' ? ` · Score: ${d.complianceScore}/100` : ''
+        }${warningSuffix}`
       )
     } finally {
       setIsVerifyingGstin(false)
+    }
+  }
+
+  const handleVerifyUdyam = async () => {
+    const trimmed = udyamNo.trim().toUpperCase()
+    if (!trimmed) {
+      setFormError('Enter an Udyam registration number first (e.g. UDYAM-GJ-01-0123456).')
+      return
+    }
+    setIsVerifyingUdyam(true)
+    setFormError(null)
+    try {
+      const res = await fetch(`/api/admin/gst/lookup?udyam=${encodeURIComponent(trimmed)}`)
+      const json = await res.json().catch(() => ({}))
+      if (!res.ok || !json.success) {
+        setFormError(json.error || 'Udyam verification failed')
+        return
+      }
+      setUdyamNo(json.udyamNo || trimmed)
+      setMsmeCategory(json.msmeCategory || null)
+      setFormSuccess(
+        json.found
+          ? `Udyam Verified: ${json.enterpriseName || trimmed} (${json.msmeCategory || 'MSME'})${
+              json.msmeCategory === 'Micro' || json.msmeCategory === 'Small'
+                ? ' · 45-day Sec 43B(h) timer active'
+                : ''
+            }`
+          : `No active MSME registration found for ${trimmed}.`
+      )
+    } finally {
+      setIsVerifyingUdyam(false)
     }
   }
 
@@ -171,12 +238,24 @@ export default function SuppliersPage() {
     setPincode('560001')
     setPaymentTerms('NET_30')
     setLeadTimeDays('14')
+    setDefaultDiscountPercent('0')
+    setDefaultMarginPercent('70')
+    setTaxRegime('igst')
+    setEinvoiceEnabled(false)
+    setFilingFrequency('Unknown')
+    setGstStatus('Unknown')
+    setComplianceScore(null)
+    setUdyamNo('')
+    setMsmeCategory(null)
+    setLastGstVerifiedAt(null)
+    setTaxRegimeLockedNote(null)
     setFormError(null)
     setFormSuccess(null)
     setDrawerOpen(true)
   }
 
   const openEditDrawer = (s: Supplier) => {
+    const ext = s as any
     setEditingSupplier(s)
     setVendorCode(s.vendor_code)
     setName(s.name)
@@ -191,6 +270,17 @@ export default function SuppliersPage() {
     setPincode(s.pincode)
     setPaymentTerms(s.payment_terms)
     setLeadTimeDays(s.lead_time_days.toString())
+    setDefaultDiscountPercent(String(ext.default_discount_percent ?? 0))
+    setDefaultMarginPercent(String(ext.default_margin_percent ?? 70))
+    setTaxRegime((ext.tax_regime as 'igst' | 'cgst_sgst') || 'igst')
+    setEinvoiceEnabled(Boolean(ext.einvoice_enabled))
+    setFilingFrequency(ext.filing_frequency || 'Unknown')
+    setGstStatus(ext.gst_status || 'Unknown')
+    setComplianceScore(typeof ext.compliance_score === 'number' ? ext.compliance_score : null)
+    setUdyamNo(ext.udyam_no || '')
+    setMsmeCategory(ext.msme_category || null)
+    setLastGstVerifiedAt(ext.last_gst_verified_at || null)
+    setTaxRegimeLockedNote(null)
     setFormError(null)
     setFormSuccess(null)
     setDrawerOpen(true)
@@ -224,6 +314,16 @@ export default function SuppliersPage() {
         pincode: pincode.trim() || '560001',
         payment_terms: paymentTerms,
         lead_time_days: parseInt(leadTimeDays, 10) || 14,
+        default_discount_percent: parseFloat(defaultDiscountPercent) || 0,
+        default_margin_percent: parseFloat(defaultMarginPercent) || 70,
+        tax_regime: taxRegime,
+        einvoice_enabled: einvoiceEnabled,
+        filing_frequency: filingFrequency,
+        gst_status: gstStatus,
+        compliance_score: complianceScore,
+        udyam_no: udyamNo.trim().toUpperCase() || null,
+        msme_category: msmeCategory,
+        last_gst_verified_at: lastGstVerifiedAt,
         is_active: true,
       }
 
@@ -347,10 +447,10 @@ export default function SuppliersPage() {
         <table className="w-full text-left text-xs border-collapse">
           <thead>
             <tr className="border-b border-chrome-800 bg-chrome-950 text-3xs uppercase tracking-wider text-zinc-400">
-              <th className="py-2.5 px-3 font-semibold">Vendor Code</th>
-              <th className="py-2.5 px-3 font-semibold">Supplier Name</th>
+              <th className="py-2.5 px-3 font-semibold">Party Code</th>
+              <th className="py-2.5 px-3 font-semibold">Party Name</th>
               <th className="py-2.5 px-3 font-semibold">GSTIN</th>
-              <th className="py-2.5 px-3 font-semibold">State Code</th>
+              <th className="py-2.5 px-3 font-semibold">Tax / Disc / Margin</th>
               <th className="py-2.5 px-3 font-semibold">Contact Person</th>
               <th className="py-2.5 px-3 font-semibold">Phone & Email</th>
               <th className="py-2.5 px-3 font-semibold text-center">Lead Time</th>
@@ -369,10 +469,49 @@ export default function SuppliersPage() {
                   {sup.name}
                 </td>
                 <td className="py-2.5 px-3 text-2xs text-zinc-400 font-mono tabular-nums">
-                  {sup.gstin}
+                  <div>{sup.gstin}</div>
+                  <div className="flex flex-wrap gap-1 mt-1">
+                    {(sup as any).gst_status === 'Cancelled' && (
+                      <span className="px-1.5 py-0.5 text-3xs bg-rose-950/70 text-rose-300 border border-rose-700/70 font-semibold">
+                        CANCELLED
+                      </span>
+                    )}
+                    {(sup as any).gst_status === 'Suspended' && (
+                      <span className="px-1.5 py-0.5 text-3xs bg-amber-950/70 text-amber-300 border border-amber-700/70 font-semibold">
+                        SUSPENDED
+                      </span>
+                    )}
+                    {(sup as any).gst_status === 'Active' && (
+                      <span className="px-1.5 py-0.5 text-3xs bg-emerald-950/60 text-emerald-300 border border-emerald-700/60">
+                        ACTIVE
+                      </span>
+                    )}
+                    {(sup as any).einvoice_enabled && (
+                      <span className="px-1.5 py-0.5 text-3xs bg-cyan-950/60 text-cyan-300 border border-cyan-700/60">
+                        E-INV REQ
+                      </span>
+                    )}
+                    {(sup as any).filing_frequency === 'Quarterly' && (
+                      <span className="px-1.5 py-0.5 text-3xs bg-violet-950/60 text-violet-300 border border-violet-700/60">
+                        QRMP
+                      </span>
+                    )}
+                    {(sup as any).msme_category && (
+                      <span className="px-1.5 py-0.5 text-3xs bg-amber-950/50 text-amber-300 border border-amber-700/50">
+                        {(sup as any).msme_category} 43B(h)
+                      </span>
+                    )}
+                    {typeof (sup as any).compliance_score === 'number' && (
+                      <span className="px-1.5 py-0.5 text-3xs bg-chrome-800 text-zinc-200 border border-chrome-700">
+                        Score {(sup as any).compliance_score}
+                      </span>
+                    )}
+                  </div>
                 </td>
                 <td className="py-2.5 px-3 text-2xs text-zinc-300 font-mono">
-                  {sup.state_code}
+                  <span className="uppercase text-cyan-300">{(sup as any).tax_regime === 'cgst_sgst' ? 'CGST+SGST' : 'IGST'}</span>
+                  {' · '}Disc {(sup as any).default_discount_percent ?? 0}%
+                  {' · '}Mgn {(sup as any).default_margin_percent ?? 70}%
                 </td>
                 <td className="py-2.5 px-3 text-2xs text-zinc-300">
                   {sup.contact_person || 'Representative'}
@@ -450,13 +589,13 @@ export default function SuppliersPage() {
           <div className="grid grid-cols-2 gap-3">
             <div className="space-y-1">
               <label className="text-2xs uppercase tracking-wider text-zinc-400 font-semibold block">
-                Vendor Code *
+                Party Code (Vendor Code) *
               </label>
               <input
                 type="text"
                 value={vendorCode}
                 onChange={(e) => setVendorCode(e.target.value.toUpperCase())}
-                placeholder="SUP-CERRUTI-01"
+                placeholder="J-03"
                 maxLength={20}
                 required
                 className="w-full bg-chrome-950 border border-chrome-800 px-3 py-1.5 text-xs text-zinc-100 focus:outline-none uppercase font-mono"
@@ -658,6 +797,113 @@ export default function SuppliersPage() {
                 onChange={(e) => setLeadTimeDays(e.target.value)}
                 className="w-full bg-chrome-950 border border-chrome-800 px-3 py-1.5 text-xs text-zinc-100 focus:outline-none tabular-nums"
               />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-3 gap-3 p-3 bg-chrome-950 border border-chrome-800">
+            <div className="space-y-1">
+              <label className="text-2xs uppercase tracking-wider text-zinc-400 font-semibold block">
+                Default Disc (%)
+              </label>
+              <input
+                type="number"
+                min="0"
+                max="100"
+                step="0.5"
+                value={defaultDiscountPercent}
+                onChange={(e) => setDefaultDiscountPercent(e.target.value)}
+                className="w-full bg-chrome-900 border border-chrome-800 px-2.5 py-1.5 text-xs text-zinc-100 focus:outline-none tabular-nums"
+              />
+            </div>
+            <div className="space-y-1">
+              <label className="text-2xs uppercase tracking-wider text-zinc-400 font-semibold block">
+                Default Margin (%)
+              </label>
+              <input
+                type="number"
+                min="0"
+                max="500"
+                step="1"
+                value={defaultMarginPercent}
+                onChange={(e) => setDefaultMarginPercent(e.target.value)}
+                className="w-full bg-chrome-900 border border-chrome-800 px-2.5 py-1.5 text-xs text-zinc-100 focus:outline-none tabular-nums"
+              />
+            </div>
+            <div className="space-y-1">
+              <label className="text-2xs uppercase tracking-wider text-zinc-400 font-semibold block">
+                GST Tax Regime
+              </label>
+              <select
+                value={taxRegime}
+                onChange={(e) => setTaxRegime(e.target.value as 'igst' | 'cgst_sgst')}
+                className="w-full bg-chrome-900 border border-chrome-800 px-2.5 py-1.5 text-xs text-zinc-100 focus:outline-none"
+              >
+                <option value="igst">IGST (Inter-State)</option>
+                <option value="cgst_sgst">CGST + SGST</option>
+              </select>
+              {taxRegimeLockedNote && (
+                <span className="text-3xs text-cyan-400 block">{taxRegimeLockedNote}</span>
+              )}
+            </div>
+          </div>
+
+          <div className="p-3 bg-chrome-950 border border-chrome-800 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-2xs">
+              <span className="uppercase tracking-wider text-zinc-300 font-semibold">
+                GST Compliance & MSME 43B(h) Profile
+              </span>
+              <div className="flex items-center gap-1.5 text-3xs">
+                <span className="px-1.5 py-0.5 bg-chrome-900 border border-chrome-800 text-zinc-300">
+                  Status: {gstStatus}
+                </span>
+                <span className="px-1.5 py-0.5 bg-chrome-900 border border-chrome-800 text-zinc-300">
+                  Filing: {filingFrequency}
+                </span>
+                <span className="px-1.5 py-0.5 bg-chrome-900 border border-chrome-800 text-zinc-300">
+                  E-Inv: {einvoiceEnabled ? 'Required' : 'No'}
+                </span>
+              </div>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+              <div className="sm:col-span-2 space-y-1">
+                <label className="text-3xs uppercase text-zinc-400 block">
+                  Udyam Registration No. (Optional)
+                </label>
+                <div className="flex gap-1.5">
+                  <input
+                    type="text"
+                    value={udyamNo}
+                    onChange={(e) => setUdyamNo(e.target.value.toUpperCase())}
+                    placeholder="UDYAM-GJ-01-0123456"
+                    className="flex-1 bg-chrome-900 border border-chrome-800 px-2.5 py-1.5 text-xs text-zinc-100 uppercase font-mono focus:outline-none"
+                  />
+                  <Button
+                    type="button"
+                    variant="terminal"
+                    size="sm"
+                    isLoading={isVerifyingUdyam}
+                    onClick={handleVerifyUdyam}
+                    className="h-auto px-2.5 text-3xs shrink-0"
+                  >
+                    Verify Udyam
+                  </Button>
+                </div>
+              </div>
+              <div className="space-y-1">
+                <label className="text-3xs uppercase text-zinc-400 block">MSME Category</label>
+                <select
+                  value={msmeCategory || ''}
+                  onChange={(e) =>
+                    setMsmeCategory((e.target.value || null) as 'Micro' | 'Small' | 'Medium' | null)
+                  }
+                  className="w-full bg-chrome-900 border border-chrome-800 px-2.5 py-1.5 text-xs text-zinc-100 focus:outline-none"
+                >
+                  <option value="">None / Non-MSME</option>
+                  <option value="Micro">Micro (45d)</option>
+                  <option value="Small">Small (45d)</option>
+                  <option value="Medium">Medium</option>
+                </select>
+              </div>
             </div>
           </div>
 

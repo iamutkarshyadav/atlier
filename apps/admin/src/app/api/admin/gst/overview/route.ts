@@ -64,6 +64,77 @@ export async function GET() {
       }
     }
 
+    let cashflowPredictor: {
+      retPeriod: string
+      mtdOutwardTax: number
+      mtdMatchedItc: number
+      estimatedCashPayable: number
+      heldGstPayable: number
+      msmeDueSoonCount: number
+    } | null = null
+
+    try {
+      const now = new Date()
+      const startIso = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1)).toISOString()
+      const endIso = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1)).toISOString()
+      const retPeriod = `${String(now.getUTCMonth() + 1).padStart(2, '0')}${now.getUTCFullYear()}`
+      const soonIso = new Date(now.getTime() + 10 * 86400000).toISOString().slice(0, 10)
+
+      const [ordersRes, crnRes, ptiRes] = await Promise.all([
+        supabase
+          .from('orders')
+          .select('total, tax_amount, status')
+          .neq('status', 'cancelled')
+          .gte('created_at', startIso)
+          .lt('created_at', endIso),
+        supabase
+          .from('gst_credit_debit_notes')
+          .select('igst, cgst, sgst')
+          .eq('ret_period', retPeriod)
+          .eq('direction', 'outward_crn')
+          .neq('status', 'cancelled'),
+        supabase
+          .from('purchase_tax_invoices')
+          .select('igst, cgst, sgst, match_status, itc_eligibility, gst_payment_hold, msme_due_date')
+          .eq('ret_period', retPeriod),
+      ])
+
+      const grossTax = (ordersRes.data || []).reduce(
+        (s: number, o: any) => s + Number(o.tax_amount ?? Math.round((Number(o.total || 0) * 12) / 112)),
+        0
+      )
+      const crnTax = (crnRes.data || []).reduce(
+        (s: number, c: any) => s + Number(c.igst || 0) + Number(c.cgst || 0) + Number(c.sgst || 0),
+        0
+      )
+      const mtdOutwardTax = Math.max(0, Math.round((grossTax - crnTax) * 100) / 100)
+      const purchases = ptiRes.data || []
+      const mtdMatchedItc = Math.round(
+        purchases
+          .filter((p: any) => p.match_status === 'MATCHED' && p.itc_eligibility === 'eligible')
+          .reduce((s: number, p: any) => s + Number(p.igst || 0) + Number(p.cgst || 0) + Number(p.sgst || 0), 0) * 100
+      ) / 100
+      const heldGstPayable = Math.round(
+        purchases
+          .filter((p: any) => p.gst_payment_hold)
+          .reduce((s: number, p: any) => s + Number(p.igst || 0) + Number(p.cgst || 0) + Number(p.sgst || 0), 0) * 100
+      ) / 100
+      const msmeDueSoonCount = purchases.filter(
+        (p: any) => p.msme_due_date && String(p.msme_due_date) <= soonIso
+      ).length
+
+      cashflowPredictor = {
+        retPeriod,
+        mtdOutwardTax,
+        mtdMatchedItc,
+        estimatedCashPayable: Math.max(0, Math.round((mtdOutwardTax - mtdMatchedItc) * 100) / 100),
+        heldGstPayable,
+        msmeDueSoonCount,
+      }
+    } catch {
+      cashflowPredictor = null
+    }
+
     return NextResponse.json({
       success: true,
       testMode,
@@ -71,6 +142,7 @@ export async function GET() {
       entities,
       liveConnections,
       usageStats,
+      cashflowPredictor,
       auditLogs: logsRes.data || [],
       migrationMissing: Boolean(entitiesRes.error?.message?.includes('schema cache')),
     })

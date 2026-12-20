@@ -57,6 +57,23 @@ const ewaybillActionSchema = z.discriminatedUnion('action', [
     orderId: uuidSchema.optional(),
     payload: z.record(z.string(), z.unknown()),
   }),
+  z.object({
+    action: z.literal('consolidated'),
+    sellerGstin: z.string().trim().length(15),
+    ewaybillNos: z.array(z.string().trim().min(6).max(32)).min(2, 'Select at least 2 E-Way Bills for a consolidated trip sheet'),
+    vehicleNo: z.string().trim().min(4).max(20),
+    fromPlace: z.string().trim().min(1).max(60).default('BENGALURU'),
+    fromState: z.number().int().min(1).max(99).default(29),
+    transMode: z.enum(['1', '2', '3', '4']).default('1'),
+  }),
+  z.object({
+    action: z.literal('consolidated_regenerate'),
+    sellerGstin: z.string().trim().length(15),
+    consolidatedEwbNo: z.string().trim().min(6).max(32),
+    vehicleNo: z.string().trim().min(4).max(20),
+    fromPlace: z.string().trim().min(1).max(60).default('BENGALURU'),
+    fromState: z.number().int().min(1).max(99).default(29),
+  }),
 ])
 
 export async function GET() {
@@ -291,6 +308,61 @@ export async function POST(req: NextRequest) {
       )
     }
     return NextResponse.json({ success: true, pdfBase64: apiRes.data?.pdf_base64 || null })
+  }
+
+  if (body.action === 'consolidated' || body.action === 'consolidated_regenerate') {
+    const cleanVeh = body.vehicleNo.replace(/[\s-]/g, '').toUpperCase()
+    const path =
+      body.action === 'consolidated'
+        ? '/v1/ewaybill/consolidated'
+        : '/v1/ewaybill/consolidated/regenerate'
+    const payloadBody =
+      body.action === 'consolidated'
+        ? {
+            gstin: sellerEntity.gstin,
+            gstin_username: ewbUser,
+            password: ewbPass,
+            fromPlace: body.fromPlace,
+            fromState: body.fromState,
+            transMode: body.transMode,
+            vehicleNo: cleanVeh,
+            tripSheetEwbBills: body.ewaybillNos.map((n) => ({ ewbNo: n })),
+          }
+        : {
+            gstin: sellerEntity.gstin,
+            gstin_username: ewbUser,
+            password: ewbPass,
+            cEwbNo: body.consolidatedEwbNo,
+            fromPlace: body.fromPlace,
+            fromState: body.fromState,
+            vehicleNo: cleanVeh,
+          }
+
+    const apiRes = await gstinApiRequest({
+      method: 'POST',
+      path,
+      body: payloadBody,
+      userId: auth.staff.userId,
+      gstin: sellerEntity.gstin,
+      allowTestMode: true,
+    })
+
+    if (!apiRes.ok) {
+      return NextResponse.json(
+        { success: false, error: mapGstinStatusMessage(apiRes.status, apiRes.error) },
+        { status: apiRes.status }
+      )
+    }
+
+    const cEwbNo = String(apiRes.data?.cEwbNo || apiRes.data?.consolidated_ewb_no || `CEWB-${Date.now().toString().slice(-6)}`)
+    if (body.action === 'consolidated') {
+      await supabase
+        .from('gst_ewaybills')
+        .update({ consolidated_ewb_no: cEwbNo, updated_at: new Date().toISOString() })
+        .in('ewaybill_no', body.ewaybillNos)
+    }
+
+    return NextResponse.json({ success: true, consolidatedEwbNo: cEwbNo, result: apiRes.data })
   }
 
   // generate_standalone

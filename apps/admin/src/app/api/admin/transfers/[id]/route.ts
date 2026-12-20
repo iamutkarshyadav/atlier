@@ -9,6 +9,7 @@ import {
 import { z } from 'zod'
 import { requireAdminStaff } from '@/lib/adminAuth'
 import { withIdempotency } from '@/lib/idempotency'
+import { writePurchaseTaxInvoiceFromReceipt } from '@/lib/gstBridge'
 import { optionalUuidSchema, parseJsonBody, UUID_REGEX, uuidSchema } from '@/lib/validation'
 
 export const dynamic = 'force-dynamic'
@@ -126,10 +127,88 @@ export async function PATCH(
           )
         }
 
+        // Phase 4: Inter-state Stock Transfer GST compliance (Distinct Persons)
+        let interStateTaxInvoiceId: string | null = null
+        let interStateTransferDetected = false
+        try {
+          const { data: trf } = await adminClient
+            .from('stock_transfers')
+            .select(
+              'id, transfer_number, source_location_id, destination_location_id, eway_bill_number, stock_transfer_items(variant_id, quantity_requested, quantity_shipped, quantity_received, variant:product_variants(sku, hsn_code, cost_price))'
+            )
+            .eq('id', transferId)
+            .maybeSingle()
+
+          if (trf?.source_location_id && trf?.destination_location_id) {
+            const [{ data: srcLoc }, { data: dstLoc }] = await Promise.all([
+              adminClient.from('locations').select('id, code, gstin, state_code').eq('id', trf.source_location_id).maybeSingle(),
+              adminClient.from('locations').select('id, code, gstin, state_code').eq('id', trf.destination_location_id).maybeSingle(),
+            ])
+
+            const srcGstin = String(srcLoc?.gstin || '').trim().toUpperCase()
+            const dstGstin = String(dstLoc?.gstin || '').trim().toUpperCase()
+            interStateTransferDetected = Boolean(srcGstin && dstGstin && srcGstin !== dstGstin)
+
+            if (interStateTransferDetected && action === 'receive') {
+              const { data: selfSup } = await (adminClient as any)
+                .from('suppliers')
+                .select('id')
+                .eq('gstin', srcGstin)
+                .maybeSingle()
+
+              if (selfSup?.id) {
+                const lines = ((trf.stock_transfer_items || []) as any[])
+                  .filter((it) => Number(it.quantity_received ?? it.quantity_shipped ?? 0) > 0)
+                  .map((it) => {
+                    const qty = Number(it.quantity_received ?? it.quantity_shipped ?? 0)
+                    const unitCost = Number(it.variant?.cost_price || 0)
+                    const taxable = Math.round(unitCost * qty * 100) / 100
+                    const igst = Math.round(taxable * 0.12 * 100) / 100
+                    return {
+                      variant_id: it.variant_id,
+                      sku: it.variant?.sku || null,
+                      hsn_code: it.variant?.hsn_code || '62064000',
+                      qty_accepted: qty,
+                      qty_quarantined: 0,
+                      taxable_value: taxable,
+                      gst_rate: 12,
+                      igst,
+                      cgst: 0,
+                      sgst: 0,
+                    }
+                  })
+
+                if (lines.length > 0) {
+                  const bridgeRes = await writePurchaseTaxInvoiceFromReceipt(adminClient as any, {
+                    supplierId: selfSup.id,
+                    grnRef: trf.transfer_number || `STO-${transferId.slice(0, 6)}`,
+                    entityGstin: dstGstin,
+                    supplierGstin: srcGstin,
+                    supplierInvNo: `STO-${trf.transfer_number || transferId.slice(0, 8)}`,
+                    supplierInvDate: new Date().toISOString().slice(0, 10),
+                    irnVerificationStatus: 'not_required',
+                    itcEligibility: 'eligible',
+                    incomingEwbNo: trf.eway_bill_number || null,
+                    createdBy: auth.staff.userId || null,
+                    lines,
+                  })
+                  if (bridgeRes.success && bridgeRes.purchaseTaxInvoiceId) {
+                    interStateTaxInvoiceId = bridgeRes.purchaseTaxInvoiceId
+                  }
+                }
+              }
+            }
+          }
+        } catch {
+          // Non-fatal tax bridge note
+        }
+
         return NextResponse.json({
           success: true,
           status: res.status,
           result: res.data,
+          interStateTransferDetected,
+          interStateTaxInvoiceId,
         })
       }
     )

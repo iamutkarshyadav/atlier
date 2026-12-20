@@ -6,6 +6,7 @@ import {
 } from '@repo/supabase/utils'
 import { z } from 'zod'
 import { requireAdminStaff } from '@/lib/adminAuth'
+import { createOutwardCreditNoteForReturn } from '@/lib/gstOutwardHooks'
 import { withIdempotency } from '@/lib/idempotency'
 import { triggerStorefrontRevalidation } from '@/lib/revalidate'
 import { optionalUuidSchema, parseJsonBody, uuidSchema } from '@/lib/validation'
@@ -283,6 +284,24 @@ export async function POST(req: NextRequest) {
         }
 
         if (action === 'inward_complete') {
+          const { data: rrRow } = await adminClient
+            .from('return_requests')
+            .select('order_id, request_type, order_item:order_items(unit_price, quantity)')
+            .eq('id', returnRequestId)
+            .maybeSingle()
+          if (rrRow?.order_id && rrRow?.request_type !== 'exchange') {
+            const oi: any = rrRow.order_item
+            const grossAmt = Number(oi?.unit_price || 0) * Math.max(1, Number(oi?.quantity || 1))
+            if (grossAmt > 0) {
+              await createOutwardCreditNoteForReturn(adminClient as any, {
+                orderId: rrRow.order_id,
+                grossRefundAmount: grossAmt,
+                reason: notes || 'Storefront return inward completed',
+                userId: auth.staff.userId || null,
+              })
+            }
+          }
+
           await Promise.all([
             triggerStorefrontRevalidation({ path: '/shop' }),
             productId

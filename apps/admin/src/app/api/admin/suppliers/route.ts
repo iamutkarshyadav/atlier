@@ -22,6 +22,17 @@ const supplierSchema = z.object({
   pincode: z.string().trim().min(4, 'Pincode is required').max(10),
   lead_time_days: z.coerce.number().int().min(0).max(365).optional().default(14),
   payment_terms: z.string().trim().max(50).optional().default('Net 30'),
+  default_discount_percent: z.coerce.number().min(0).max(100).optional().default(0),
+  default_margin_percent: z.coerce.number().min(0).max(500).optional().default(70),
+  tax_regime: z.enum(['igst', 'cgst_sgst']).optional().default('igst'),
+  einvoice_enabled: z.boolean().optional().default(false),
+  filing_frequency: z.enum(['Monthly', 'Quarterly', 'Unknown']).optional().default('Unknown'),
+  gst_status: z.enum(['Active', 'Cancelled', 'Suspended', 'Unknown']).optional().default('Unknown'),
+  compliance_score: z.coerce.number().int().min(0).max(100).optional().nullable(),
+  udyam_no: z.string().trim().max(40).optional().nullable(),
+  msme_category: z.enum(['Micro', 'Small', 'Medium']).optional().nullable(),
+  watchlist_entry_id: z.string().trim().max(100).optional().nullable(),
+  last_gst_verified_at: z.string().trim().max(64).optional().nullable(),
   is_active: z.boolean().optional().default(true),
 })
 
@@ -59,7 +70,7 @@ export async function POST(req: NextRequest) {
     if (isUpdate && id) {
       const { data, error } = await supabase
         .from('suppliers')
-        .update({ ...payload, updated_at: new Date().toISOString() })
+        .update({ ...payload, updated_at: new Date().toISOString() } as any)
         .eq('id', id)
         .select()
         .maybeSingle()
@@ -76,7 +87,7 @@ export async function POST(req: NextRequest) {
         ...payload,
         created_at: new Date().toISOString(),
         updated_at: new Date().toISOString(),
-      })
+      } as any)
       .select()
       .maybeSingle()
 

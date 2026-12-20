@@ -21,6 +21,8 @@ export function Gstr3bWorkbench({ entities }: Gstr3bWorkbenchProps) {
   const [offsetConfirmText, setOffsetConfirmText] = useState('')
   const [periodRow, setPeriodRow] = useState<any>(null)
   const [balances, setBalances] = useState<any>(null)
+  const [radar, setRadar] = useState<any>(null)
+  const [adminOverride, setAdminOverride] = useState(false)
   const [busyAction, setBusyAction] = useState<string | null>(null)
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null)
 
@@ -53,12 +55,12 @@ export function Gstr3bWorkbench({ entities }: Gstr3bWorkbenchProps) {
 
   const loadPeriod = useCallback(async () => {
     if (!gstin || !/^\d{6}$/.test(retPeriod)) return
-    const res = await fetch(
-      `/api/admin/gst/gstr3b?gstin=${encodeURIComponent(gstin)}&retPeriod=${encodeURIComponent(retPeriod)}`,
-      { cache: 'no-store' }
-    )
-    const json = await res.json().catch(() => ({}))
-    if (res.ok && json.success) {
+    const [pRes, rRes] = await Promise.all([
+      fetch(`/api/admin/gst/gstr3b?gstin=${encodeURIComponent(gstin)}&retPeriod=${encodeURIComponent(retPeriod)}`, { cache: 'no-store' }),
+      fetch(`/api/admin/gst/audit-radar?gstin=${encodeURIComponent(gstin)}&retPeriod=${encodeURIComponent(retPeriod)}`, { cache: 'no-store' }),
+    ])
+    const json = await pRes.json().catch(() => ({}))
+    if (pRes.ok && json.success) {
       setPeriodRow(json.period || null)
       const osup = json.period?.saved_summary_json?.sup_details?.osup_det
       if (osup) {
@@ -66,6 +68,10 @@ export function Gstr3bWorkbench({ entities }: Gstr3bWorkbenchProps) {
         setLiabCgst(String(osup.camt ?? 0))
         setLiabSgst(String(osup.samt ?? 0))
       }
+    }
+    const rJson = await rRes.json().catch(() => ({}))
+    if (rRes.ok && rJson.success) {
+      setRadar(rJson)
     }
   }, [gstin, retPeriod])
 
@@ -176,7 +182,10 @@ export function Gstr3bWorkbench({ entities }: Gstr3bWorkbenchProps) {
     try {
       const body: Record<string, any> = { action, gstin, retPeriod }
       if (action === 'evc_otp' || action === 'file') body.pan = pan.toUpperCase()
-      if (action === 'file') body.evcOtp = evcOtp.trim()
+      if (action === 'file') {
+        body.evcOtp = evcOtp.trim()
+        body.adminOverride = adminOverride
+      }
       if (action === 'offset') {
         body.payload = {
           pdcash: [
@@ -433,11 +442,49 @@ export function Gstr3bWorkbench({ entities }: Gstr3bWorkbenchProps) {
           </div>
         </div>
 
-        {/* Steps 4–5: Request OTP & File */}
+        {/* Steps 4–5: Notice-Prevention Radar, Request OTP & File */}
         <div className="lg:col-span-5 bg-chrome-900 border border-chrome-800 p-4 space-y-3">
           <h3 className="text-xs font-semibold text-zinc-100 uppercase">
-            Step 4–5: Request Signatory OTP & File GSTR-3B
+            Step 4–5: Notice Radar, Signatory OTP & File GSTR-3B
           </h3>
+
+          {radar && Array.isArray(radar.checks) && (
+            <div className="space-y-1.5 p-2.5 bg-chrome-950 border border-chrome-800">
+              <div className="flex items-center justify-between text-3xs uppercase font-semibold">
+                <span className="text-zinc-300">Notice-Prevention Audit Radar</span>
+                <span className={radar.pass ? 'text-emerald-400' : 'text-rose-400'}>
+                  {radar.pass ? 'ALL CLEAR' : `${radar.blockers?.length || 0} BLOCKER(S)`}
+                </span>
+              </div>
+              <div className="grid grid-cols-1 gap-1.5">
+                {radar.checks.map((c: any) => (
+                  <div
+                    key={c.code}
+                    className={`p-2 border text-3xs ${
+                      c.status === 'pass'
+                        ? 'bg-emerald-950/25 border-emerald-800/60 text-emerald-300'
+                        : c.status === 'warning'
+                          ? 'bg-amber-950/25 border-amber-800/60 text-amber-300'
+                          : 'bg-rose-950/35 border-rose-800/70 text-rose-300'
+                    }`}
+                  >
+                    <div className="font-semibold">{c.title}</div>
+                    <div className="opacity-85">{c.detail}</div>
+                  </div>
+                ))}
+              </div>
+              {!radar.pass && (
+                <label className="flex items-center gap-2 pt-1 text-3xs text-amber-300 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={adminOverride}
+                    onChange={(e) => setAdminOverride(e.target.checked)}
+                  />
+                  Admin override: file despite audit blockers (logged)
+                </label>
+              )}
+            </div>
+          )}
 
           {periodRow?.status === 'FILED' ? (
             <div className="p-4 bg-emerald-950/30 border border-emerald-800 text-emerald-300 flex items-center gap-2">
@@ -469,7 +516,7 @@ export function Gstr3bWorkbench({ entities }: Gstr3bWorkbenchProps) {
                 />
                 <Button
                   size="sm"
-                  disabled={!evcOtp.trim()}
+                  disabled={!evcOtp.trim() || Boolean(radar && !radar.pass && !adminOverride)}
                   isLoading={busyAction === 'file'}
                   onClick={() => runAction('file')}
                   className="h-8 px-4 rounded-none bg-emerald-600 hover:bg-emerald-500 text-white"

@@ -9,6 +9,7 @@ import {
 } from '@repo/supabase/utils'
 import { z } from 'zod'
 import { requireAdminStaff } from '@/lib/adminAuth'
+import { handleOrderCancellationTaxHook } from '@/lib/gstOutwardHooks'
 import { parseJsonBody, uuidSchema } from '@/lib/validation'
 
 export const dynamic = 'force-dynamic'
@@ -130,6 +131,15 @@ export async function PATCH(req: NextRequest) {
           { error: res.error || 'Failed to update order status' },
           { status: 400 }
         )
+      }
+
+      // Fix #5: Non-blocking tax hook AFTER cancellation/restock is committed
+      if (status === 'cancelled') {
+        await handleOrderCancellationTaxHook(adminClient as any, {
+          orderId,
+          userId: auth.staff.userId,
+          reason: deliveryNotes || 'Order cancelled via admin OMS',
+        })
       }
     }
 

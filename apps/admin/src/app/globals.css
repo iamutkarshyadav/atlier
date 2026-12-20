@@ -392,6 +392,124 @@ html.light .bg-black\/60 {
   font-variant-numeric: tabular-nums;
 }
 
+/* Retail Buying Sheet — modern spreadsheet scroller, thin accessible scrollbar & sticky elevation */
+.buying-sheet-scroller {
+  --bs-surface: rgb(var(--chrome-900));
+  --bs-scroll-thumb: #52525b;
+  --bs-scroll-track: #18181b;
+  container-type: inline-size;
+  overflow: auto;
+  max-inline-size: 100%;
+  max-block-size: min(560px, 68vh);
+  scrollbar-width: thin;
+  scrollbar-color: var(--bs-scroll-thumb) var(--bs-scroll-track);
+  scroll-padding-inline: 3.5rem 4.75rem;
+}
+
+html.light .buying-sheet-scroller {
+  --bs-scroll-thumb: #64748b;
+  --bs-scroll-track: #f1f5f9;
+}
+
+@supports not (scrollbar-color: auto) {
+  .buying-sheet-scroller {
+    scrollbar-width: auto;
+  }
+
+  .buying-sheet-scroller::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+
+  .buying-sheet-scroller::-webkit-scrollbar-thumb {
+    background: var(--bs-scroll-thumb);
+    border-radius: 9999px;
+  }
+
+  .buying-sheet-scroller::-webkit-scrollbar-track {
+    background: var(--bs-scroll-track);
+  }
+}
+
+.buying-sheet-scroller .bs-sticky-left {
+  position: sticky;
+  inset-inline-start: 0;
+  z-index: 2;
+  background-color: var(--bs-surface);
+  box-shadow: inset -1px 0 0 rgb(var(--chrome-800)), 4px 0 8px -4px rgb(0 0 0 / 0.14);
+}
+
+.buying-sheet-scroller .bs-sticky-right {
+  position: sticky;
+  inset-inline-end: 0;
+  z-index: 2;
+  background-color: var(--bs-surface);
+  box-shadow: inset 1px 0 0 rgb(var(--chrome-800)), -4px 0 8px -4px rgb(0 0 0 / 0.14);
+}
+
+.buying-sheet-scroller thead {
+  position: sticky;
+  inset-block-start: 0;
+  z-index: 3;
+}
+
+.buying-sheet-scroller thead .bs-sticky-left,
+.buying-sheet-scroller thead .bs-sticky-right {
+  z-index: 4;
+}
+
+.buying-sheet-scroller tfoot {
+  position: sticky;
+  inset-block-end: 0;
+  z-index: 3;
+}
+
+.buying-sheet-scroller tfoot .bs-sticky-left,
+.buying-sheet-scroller tfoot .bs-sticky-right {
+  z-index: 4;
+}
+
+.buying-sheet-scroller input[type='number']::-webkit-inner-spin-button,
+.buying-sheet-scroller input[type='number']::-webkit-outer-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+
+.buying-sheet-scroller input[type='number'] {
+  -moz-appearance: textfield;
+}
+
+html.light .buying-sheet-scroller .bg-amber-950\/15 {
+  background-color: #fffbeb !important;
+}
+
+html.light .buying-sheet-scroller .bg-emerald-950\/15 {
+  background-color: #ecfdf5 !important;
+}
+
+html.light .buying-sheet-scroller .bg-chrome-950\/50,
+html.light .buying-sheet-scroller .bg-chrome-950\/30 {
+  background-color: #f8fafc !important;
+}
+
+/* Crisp light-mode text inside spreadsheet inputs */
+html.light .buying-sheet-scroller input,
+html.light .buying-sheet-scroller select {
+  background-color: transparent;
+  border-color: transparent;
+}
+
+html.light .buying-sheet-scroller input:hover,
+html.light .buying-sheet-scroller select:hover {
+  border-color: #cbd5e1;
+}
+
+html.light .buying-sheet-scroller input:focus,
+html.light .buying-sheet-scroller select:focus {
+  background-color: #ffffff;
+  border-color: #059669;
+}
+
 ::selection {
   background-color: #27272A;
   color: #FAFAFA;

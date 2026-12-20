@@ -25,6 +25,7 @@ export async function middleware(request: NextRequest) {
     pathname.startsWith('/api/try-on/') ||
     pathname.startsWith('/api/users/') ||
     pathname.startsWith('/api/admin/suppliers') ||
+    pathname.startsWith('/api/webhooks/gstin') ||
     STATIC_FILE_REGEX.test(pathname)
   ) {
     return NextResponse.next()

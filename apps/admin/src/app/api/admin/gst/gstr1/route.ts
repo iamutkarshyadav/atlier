@@ -4,11 +4,13 @@ import { z } from 'zod'
 import { requireAdminStaff } from '@/lib/adminAuth'
 import { parseJsonBody } from '@/lib/validation'
 import { gstinApiRequest, isGstTestMode, mapGstinStatusMessage } from '@/lib/gstinapi'
+import { routeCreditNotesForGstr1 } from '@/lib/gstOutwardUtils'
 
 export const dynamic = 'force-dynamic'
 
 const PREPARER_ROLES = ['admin', 'store_manager', 'warehouse_manager'] as const
 const FILER_ROLES = ['admin'] as const
+const GSTIN_RE = /^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[1-9A-Z]{1}Z[0-9A-Z]{1}$/
 
 const gstr1ActionSchema = z.discriminatedUnion('action', [
   z.object({
@@ -41,6 +43,8 @@ function toNicDate(iso?: string | null): string {
   return `${dd}-${mm}-${d.getFullYear()}`
 }
 
+// routeCreditNotesForGstr1 moved to @/lib/gstOutwardUtils for Next.js route export hygiene
+
 async function compileGstr1FromOrders(supabase: any, gstin: string, retPeriod: string) {
   const mm = parseInt(retPeriod.slice(0, 2), 10)
   const yyyy = parseInt(retPeriod.slice(2, 6), 10)
@@ -48,18 +52,35 @@ async function compileGstr1FromOrders(supabase: any, gstin: string, retPeriod: s
   const end = new Date(Date.UTC(yyyy, mm, 1)).toISOString()
   const sellerState = gstin.slice(0, 2)
 
-  const { data: orders } = await supabase
-    .from('orders')
-    .select(
-      'id, order_number, invoice_number, total, original_total, tax_amount, status, shipping_address_json, created_at, order_items(*, product:products(id, title))'
-    )
-    .neq('status', 'cancelled')
-    .gte('created_at', start)
-    .lt('created_at', end)
+  const [{ data: orders }, { data: creditNotes }, { data: activeIrns }] = await Promise.all([
+    supabase
+      .from('orders')
+      .select(
+        'id, order_number, invoice_number, total, original_total, tax_amount, status, shipping_address_json, created_at, order_items(*, product:products(id, title), variant:product_variants(hsn_code))'
+      )
+      .neq('status', 'cancelled')
+      .gte('created_at', start)
+      .lt('created_at', end),
+    supabase
+      .from('gst_credit_debit_notes')
+      .select('*')
+      .eq('entity_gstin', gstin)
+      .eq('ret_period', retPeriod)
+      .eq('direction', 'outward_crn')
+      .neq('status', 'cancelled'),
+    supabase
+      .from('gst_einvoices')
+      .select('order_id, irn, irn_status')
+      .eq('seller_gstin', gstin),
+  ])
+
+  const irnByOrderId = new Map<string, { irn: string | null; irn_status: string }>()
+  for (const r of activeIrns || []) {
+    if (r.order_id) irnByOrderId.set(r.order_id, r)
+  }
 
   const list = orders || []
   const b2bByCtin = new Map<string, any[]>()
-  const cdnrByCtin = new Map<string, any[]>()
   const b2csMap = new Map<string, { sply_ty: string; rt: number; typ: string; pos: string; txval: number; iamt: number; camt: number; samt: number; csamt: number }>()
   const hsnMap = new Map<string, { hsn_sc: string; uqc: string; qty: number; txval: number; iamt: number; camt: number; samt: number; csamt: number }>()
 
@@ -67,9 +88,11 @@ async function compileGstr1FromOrders(supabase: any, gstin: string, retPeriod: s
   let totalTax = 0
   let b2bTaxable = 0
   let b2csTaxable = 0
-  let cdnrValue = 0
 
   for (const ord of list) {
+    const irnMeta = irnByOrderId.get(ord.id)
+    if (irnMeta?.irn_status === 'cancelled') continue
+
     const gross = Number(ord.total || 0)
     const tax = Number(ord.tax_amount ?? Math.round((gross * 12) / 112))
     const taxable = Number((gross - tax).toFixed(2))
@@ -77,7 +100,7 @@ async function compileGstr1FromOrders(supabase: any, gstin: string, retPeriod: s
     totalTax += tax
 
     const rawBuyerGstin = String(ord.shipping_address_json?.gstin || '').trim().toUpperCase()
-    const isB2B = /^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[1-9A-Z]{1}Z[0-9A-Z]{1}$/.test(rawBuyerGstin)
+    const isB2B = GSTIN_RE.test(rawBuyerGstin)
     const pos = isB2B
       ? rawBuyerGstin.slice(0, 2)
       : String(ord.shipping_address_json?.state_code || sellerState).padStart(2, '0')
@@ -87,13 +110,14 @@ async function compileGstr1FromOrders(supabase: any, gstin: string, retPeriod: s
 
     if (isB2B) {
       b2bTaxable += taxable
-      const invEntry = {
+      const invEntry: Record<string, any> = {
         inum: (ord.invoice_number || ord.order_number || `INV-${ord.id.slice(0, 8)}`).slice(0, 16),
         idt: toNicDate(ord.created_at),
         val: Number(gross.toFixed(2)),
         pos,
         rchrg: 'N',
         inv_typ: 'R',
+        ...(irnMeta?.irn && irnMeta.irn_status === 'active' ? { irn: irnMeta.irn, irngendate: toNicDate(ord.created_at) } : {}),
         itms: [
           {
             num: 1201,
@@ -111,38 +135,6 @@ async function compileGstr1FromOrders(supabase: any, gstin: string, retPeriod: s
       const existing = b2bByCtin.get(rawBuyerGstin) || []
       existing.push(invEntry)
       b2bByCtin.set(rawBuyerGstin, existing)
-
-      // Credit note if order was partially returned/adjusted
-      if (ord.original_total && Number(ord.original_total) > gross) {
-        const diff = Number((Number(ord.original_total) - gross).toFixed(2))
-        const diffTax = Number(((diff * 12) / 112).toFixed(2))
-        const diffTaxable = Number((diff - diffTax).toFixed(2))
-        cdnrValue += diff
-        const notes = cdnrByCtin.get(rawBuyerGstin) || []
-        notes.push({
-          ntty: 'C',
-          nt_num: `CN-${invEntry.inum}`.slice(0, 16),
-          nt_dt: toNicDate(ord.created_at),
-          val: diff,
-          pos,
-          rchrg: 'N',
-          inv_typ: 'R',
-          itms: [
-            {
-              num: 1201,
-              itm_det: {
-                txval: diffTaxable,
-                rt,
-                iamt: isInter ? diffTax : 0,
-                camt: isInter ? 0 : Number((diffTax / 2).toFixed(2)),
-                samt: isInter ? 0 : Number((diffTax / 2).toFixed(2)),
-                csamt: 0,
-              },
-            },
-          ],
-        })
-        cdnrByCtin.set(rawBuyerGstin, notes)
-      }
     } else {
       b2csTaxable += taxable
       const key = `${pos}:${sply_ty}:${rt}`
@@ -166,17 +158,18 @@ async function compileGstr1FromOrders(supabase: any, gstin: string, retPeriod: s
       b2csMap.set(key, cur)
     }
 
-    // HSN summary across line items
+    // Real variant HSN codes (no hardcoded '6201' override)
     const items = Array.isArray(ord.order_items) && ord.order_items.length > 0
       ? ord.order_items
-      : [{ quantity: 1, unit_price: gross, hsn_code: '6201' }]
+      : [{ quantity: 1, unit_price: gross, hsn_code: '62064000' }]
 
     for (const it of items) {
       const qty = Number(it.quantity || 1)
       const lineGross = Number(it.final_unit_price ?? it.unit_price ?? 0) * qty
       const lineTaxable = Number((lineGross / 1.12).toFixed(2))
       const lineTax = Number((lineGross - lineTaxable).toFixed(2))
-      const hsnSc = String(it.hsn_code || '6201').replace(/\D/g, '').slice(0, 8) || '6201'
+      const rawHsn = it.hsn_code || it.variant?.hsn_code || '62064000'
+      const hsnSc = String(rawHsn).replace(/\D/g, '').slice(0, 8) || '62064000'
       const curHsn = hsnMap.get(hsnSc) || {
         hsn_sc: hsnSc,
         uqc: 'NOS',
@@ -198,8 +191,14 @@ async function compileGstr1FromOrders(supabase: any, gstin: string, retPeriod: s
     }
   }
 
+  // Fix #2: Route outward_crn rows cleanly across cdnr, cdnur, and b2cs netting
+  const routedNotes = routeCreditNotesForGstr1({
+    sellerState,
+    b2csMap,
+    creditNotes: creditNotes || [],
+  })
+
   const b2b = Array.from(b2bByCtin.entries()).map(([ctin, inv]) => ({ ctin, inv }))
-  const cdnr = Array.from(cdnrByCtin.entries()).map(([ctin, nt]) => ({ ctin, nt }))
   const b2cs = Array.from(b2csMap.values())
   const hsnData = Array.from(hsnMap.values()).map((row, idx) => ({ num: idx + 1, ...row }))
 
@@ -211,8 +210,9 @@ async function compileGstr1FromOrders(supabase: any, gstin: string, retPeriod: s
       taxableValue: Number((totalValue - totalTax).toFixed(2)),
       tables: {
         b2b: { count: b2b.reduce((s, x) => s + x.inv.length, 0), taxable: Number(b2bTaxable.toFixed(2)) },
-        b2cs: { count: b2cs.length, taxable: Number(b2csTaxable.toFixed(2)) },
-        cdnr: { count: cdnr.reduce((s, x) => s + x.nt.length, 0), value: Number(cdnrValue.toFixed(2)) },
+        b2cs: { count: b2cs.length, taxable: Number(b2csTaxable.toFixed(2)), nettedCrn: routedNotes.b2csNettedValue },
+        cdnr: { count: routedNotes.cdnr.reduce((s, x) => s + x.nt.length, 0), value: routedNotes.cdnrValue },
+        cdnur: { count: routedNotes.cdnur.length, value: routedNotes.cdnurValue },
         hsn: { count: hsnData.length },
       },
     },
@@ -221,7 +221,8 @@ async function compileGstr1FromOrders(supabase: any, gstin: string, retPeriod: s
       fp: retPeriod,
       b2b,
       b2cs,
-      cdnr,
+      cdnr: routedNotes.cdnr,
+      ...(routedNotes.cdnur.length > 0 ? { cdnur: routedNotes.cdnur } : {}),
       hsn: { data: hsnData },
     },
   }
@@ -356,7 +357,6 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ success: false, error: 'No pending ref_id to resume' }, { status: 400 })
     }
 
-    // Per API docs: omit payload when resuming after 202
     const apiRes = await gstinApiRequest({
       method: 'POST',
       path: '/v1/gstr1/save',
@@ -398,7 +398,6 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ success: true, processing: isProcessing, period: updated })
   }
 
-  // file
   if (existing.status === 'FILED') {
     return NextResponse.json({ success: false, error: 'GSTR-1 for this period is already FILED' }, { status: 409 })
   }

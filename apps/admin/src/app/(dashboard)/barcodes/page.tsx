@@ -462,6 +462,11 @@ export default function BarcodeStudioPage() {
                   </span>
                   <span className="font-semibold text-zinc-700">{selectedVariant?.sku}</span>
                 </div>
+                {(selectedVariant as any)?.product_code_pd && (
+                  <div className="text-[8px] font-mono font-bold text-black tracking-tight">
+                    {(selectedVariant as any).product_code_pd}
+                  </div>
+                )}
               </div>
 
               {/* Vector Barcode */}
@@ -482,7 +487,9 @@ export default function BarcodeStudioPage() {
               <div className="border-t border-black pt-1 flex justify-between items-center text-[9px]">
                 <span className="font-bold">MRP (INCL. ALL TAXES)</span>
                 <span className="font-black text-xs font-mono tabular-nums">
-                  ₹{Number(selectedProduct?.price || 165).toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+                  {(selectedVariant as any)?.final_mrp
+                    ? `MRP- ${Math.round(Number((selectedVariant as any).final_mrp))}/-`
+                    : `₹${Number(selectedProduct?.price || 165).toLocaleString('en-IN', { minimumFractionDigits: 2 })}`}
                 </span>
               </div>
             </div>

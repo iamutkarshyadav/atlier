@@ -151,6 +151,9 @@ export function PurchaseOrdersWorkbench({
   const [activePOForGrn, setActivePOForGrn] = useState<PurchaseOrder | null>(null)
   const [grnItems, setGrnItems] = useState<GrnLineItemState[]>([])
   const [grnChallanNumber, setGrnChallanNumber] = useState('')
+  const [grnSupplierInvoiceDate, setGrnSupplierInvoiceDate] = useState(() => new Date().toISOString().slice(0, 10))
+  const [grnSupplierIrn, setGrnSupplierIrn] = useState('')
+  const [grnIncomingEwbNo, setGrnIncomingEwbNo] = useState('')
   const [grnFreightCost, setGrnFreightCost] = useState('0')
   const [grnDutyCost, setGrnDutyCost] = useState('0')
   const [grnOtherCost, setGrnOtherCost] = useState('0')
@@ -496,6 +499,9 @@ export function PurchaseOrdersWorkbench({
     setGrnError(null)
     setGrnSuccess(null)
     setGrnChallanNumber(asnOverrides?.challanNo || `DC-${po.po_number.replace('PO-', '')}`)
+    setGrnSupplierInvoiceDate(new Date().toISOString().slice(0, 10))
+    setGrnSupplierIrn('')
+    setGrnIncomingEwbNo('')
     setGrnFreightCost(String(asnOverrides?.freightCost ?? 0))
     setGrnDutyCost(String(asnOverrides?.dutyCost ?? 0))
     setGrnOtherCost(String(asnOverrides?.otherLandedCost ?? 0))
@@ -699,6 +705,10 @@ export function PurchaseOrdersWorkbench({
         },
         body: JSON.stringify({
           challanNumber: grnChallanNumber || null,
+          supplierInvoiceNo: grnChallanNumber || null,
+          supplierInvoiceDate: grnSupplierInvoiceDate || null,
+          supplierIrn: grnSupplierIrn.trim() || null,
+          incomingEwbNo: grnIncomingEwbNo.trim() || null,
           freightCost: Math.max(0, parseFloat(grnFreightCost) || 0),
           dutyCost: Math.max(0, parseFloat(grnDutyCost) || 0),
           otherLandedCost: Math.max(0, parseFloat(grnOtherCost) || 0),
@@ -720,8 +730,16 @@ export function PurchaseOrdersWorkbench({
         typeof res.totalRejected === 'number'
           ? res.totalRejected
           : grnItems.reduce((acc, it) => acc + (it.rejectedQty || 0), 0)
+      const dbnNote =
+        Array.isArray(res.draftDebitNoteIds) && res.draftDebitNoteIds.length > 0
+          ? ` Draft Purchase Debit Note(s) created for rejected qty.`
+          : ''
+      const bridgeNote = res.purchaseTaxInvoiceId
+        ? ` Tax ledger recorded (ITC: ${res.itcEligibility || 'eligible'}).`
+        : ''
+      const warningNote = res.taxBridgeWarning ? ` Note: ${res.taxBridgeWarning}` : ''
       setGrnSuccess(
-        `GRN ${res.grnNumber} Confirmed! ${totalAccepted} units stocked into sellable shelves; ${totalRejected > 0 ? `${totalRejected} QC-rejected units routed to Quarantine` : '0 defects'} (Landed Cost Prorated: ₹${(res.totalLandedCost ?? 0).toLocaleString()}).`
+        `GRN ${res.grnNumber} Confirmed! ${totalAccepted} units stocked into sellable shelves; ${totalRejected > 0 ? `${totalRejected} QC-rejected units routed to Quarantine` : '0 defects'} (Landed Cost Prorated: ₹${(res.totalLandedCost ?? 0).toLocaleString()}).${bridgeNote}${dbnNote}${warningNote}`
       )
       setTimeout(() => {
         setGrnDrawerOpen(false)
@@ -1440,6 +1458,41 @@ export function PurchaseOrdersWorkbench({
                   {grnAsnId ? 'ASN Linked Split-GRN Putaway' : 'Dynamic Multi-Store Split Putaway'}
                 </span>
               </div>
+            </div>
+          </div>
+
+          {/* GST Tax Invoice Capture (IRN + Incoming EWB) */}
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 p-3 bg-chrome-950 border border-chrome-800">
+            <div className="space-y-1">
+              <label className="text-3xs uppercase text-zinc-400 block">Supplier Invoice Date</label>
+              <input
+                type="date"
+                value={grnSupplierInvoiceDate}
+                onChange={(e) => setGrnSupplierInvoiceDate(e.target.value)}
+                className="w-full bg-chrome-900 border border-chrome-750 px-2 py-1 text-xs text-zinc-100 focus:outline-none focus:border-emerald-400"
+              />
+            </div>
+            <div className="space-y-1">
+              <label className="text-3xs uppercase text-zinc-400 block">Supplier IRN (64-char hex)</label>
+              <input
+                type="text"
+                value={grnSupplierIrn}
+                onChange={(e) => setGrnSupplierIrn(e.target.value.trim().toLowerCase())}
+                maxLength={64}
+                placeholder="Optional / E-Inv vendors"
+                className="w-full bg-chrome-900 border border-chrome-750 px-2 py-1 text-xs text-zinc-100 font-mono focus:outline-none focus:border-emerald-400"
+              />
+            </div>
+            <div className="space-y-1">
+              <label className="text-3xs uppercase text-zinc-400 block">Incoming E-Way Bill No.</label>
+              <input
+                type="text"
+                value={grnIncomingEwbNo}
+                onChange={(e) => setGrnIncomingEwbNo(e.target.value.trim())}
+                maxLength={32}
+                placeholder="12-digit EWB No."
+                className="w-full bg-chrome-900 border border-chrome-750 px-2 py-1 text-xs text-zinc-100 font-mono focus:outline-none focus:border-emerald-400"
+              />
             </div>
           </div>
 
