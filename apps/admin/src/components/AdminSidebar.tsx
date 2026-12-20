@@ -29,6 +29,7 @@ import {
   TrendingDown,
   BarChart3,
   Star,
+  ShieldCheck,
 } from 'lucide-react'
 import { createBrowserClient } from '@repo/supabase/browser'
 import { type AdminMetricsSummary } from '@repo/supabase/utils'
@@ -168,6 +169,7 @@ const NAV_GROUPS: NavGroup[] = [
   {
     label: 'Administration',
     items: [
+      { href: '/gst', label: 'GST & Tax Filing', icon: ShieldCheck },
       { href: '/customers', label: 'Customers & Staff', icon: Users },
       { href: '/cms', label: 'Storefront CMS', icon: Layers },
     ],

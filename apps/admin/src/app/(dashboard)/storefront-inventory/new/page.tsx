@@ -76,8 +76,36 @@ function ListInboundToStorefrontContent() {
   const [confirmBelowCost, setConfirmBelowCost] = useState(false)
   const [material, setMaterial] = useState('')
   const [edition, setEdition] = useState('')
+  const [hsnCode, setHsnCode] = useState('')
+  const [hsnSearchResults, setHsnSearchResults] = useState<Array<{ code: string; description: string }>>([])
+  const [isSearchingHsn, setIsSearchingHsn] = useState(false)
   const [description, setDescription] = useState('')
   const [isTryOnEligible, setIsTryOnEligible] = useState(true)
+
+  useEffect(() => {
+    const q = hsnCode.trim()
+    if (q.length < 2) {
+      setHsnSearchResults([])
+      return
+    }
+    const timer = setTimeout(async () => {
+      setIsSearchingHsn(true)
+      try {
+        const res = await fetch(`/api/admin/gst/lookup?hsn=${encodeURIComponent(q)}`)
+        const json = await res.json().catch(() => ({}))
+        if (res.ok && json.success) {
+          if (json.mode === 'hsn_code' && json.result?.code) {
+            setHsnSearchResults([{ code: json.result.code, description: json.result.description || '' }])
+          } else if (Array.isArray(json.result?.results)) {
+            setHsnSearchResults(json.result.results.slice(0, 8))
+          }
+        }
+      } finally {
+        setIsSearchingHsn(false)
+      }
+    }, 400)
+    return () => clearTimeout(timer)
+  }, [hsnCode])
 
   // Gallery (0..10 real photos)
   const [mediaGallery, setMediaGallery] = useState<
@@ -885,10 +913,43 @@ function ListInboundToStorefrontContent() {
                   type="text"
                   value={edition}
                   onChange={(e) => setEdition(e.target.value)}
-                  placeholder="e.g. Festive Atelier Drop 02"
+                  placeholder="e.g. ARCHIVE-2026"
                   className="w-full h-10 bg-chrome-950 border border-chrome-750 px-3 text-xs text-white focus:outline-none focus:border-emerald-500"
                 />
               </div>
+            </div>
+
+            {/* HSN/SAC Search Autocomplete */}
+            <div className="space-y-1.5 relative">
+              <label className="text-2xs uppercase text-zinc-300 font-medium flex items-center justify-between">
+                <span>HSN / SAC Code (GST Classification)</span>
+                {isSearchingHsn && <span className="text-3xs text-cyan-400">Searching HSN master...</span>}
+              </label>
+              <input
+                type="text"
+                value={hsnCode}
+                onChange={(e) => setHsnCode(e.target.value)}
+                placeholder="Type 2+ chars (e.g. 6201 or cotton)..."
+                className="w-full h-10 bg-chrome-950 border border-chrome-750 px-3 text-xs text-white focus:outline-none focus:border-emerald-500"
+              />
+              {hsnSearchResults.length > 0 && (
+                <div className="border border-chrome-750 bg-chrome-950 max-h-40 overflow-y-auto divide-y divide-chrome-800">
+                  {hsnSearchResults.map((item) => (
+                    <button
+                      key={item.code}
+                      type="button"
+                      onClick={() => {
+                        setHsnCode(item.code)
+                        setHsnSearchResults([])
+                      }}
+                      className="w-full text-left px-3 py-1.5 text-2xs hover:bg-chrome-850 flex justify-between gap-3"
+                    >
+                      <span className="font-bold text-emerald-400 shrink-0">{item.code}</span>
+                      <span className="text-zinc-300 truncate">{item.description}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
             </div>
 
             <div className="space-y-1.5">

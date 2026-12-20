@@ -51,8 +51,47 @@ export default function SuppliersPage() {
   const [paymentTerms, setPaymentTerms] = useState('NET_30')
   const [leadTimeDays, setLeadTimeDays] = useState('14')
   const [isSubmitting, setIsSubmitting] = useState(false)
+  const [isVerifyingGstin, setIsVerifyingGstin] = useState(false)
   const [formError, setFormError] = useState<string | null>(null)
   const [formSuccess, setFormSuccess] = useState<string | null>(null)
+
+  const handleVerifySupplierGstin = async () => {
+    if (gstin.length !== 15) {
+      setFormError('Enter a 15-character GSTIN first before verifying.')
+      return
+    }
+    setIsVerifyingGstin(true)
+    setFormError(null)
+    setFormSuccess(null)
+    try {
+      const res = await fetch(`/api/admin/gst/lookup?gstin=${encodeURIComponent(gstin)}`)
+      const json = await res.json().catch(() => ({}))
+      if (!res.ok || !json.success) {
+        setFormError(json.error || 'GSTIN verification failed')
+        return
+      }
+      const p = json.profile || {}
+      const addr = p.address_details || {}
+      if (!name.trim() && (p.trade_name || p.legal_name)) {
+        setName(p.trade_name || p.legal_name)
+      }
+      if (p.state_code) setStateCode(String(p.state_code))
+      const streetParts = [addr.building_number, addr.building_name, addr.floor, addr.street, addr.locality]
+        .filter(Boolean)
+        .join(', ')
+      if (streetParts || p.address) setAddressLine1(streetParts || p.address)
+      if (addr.city || addr.district || p.city) setCity(addr.city || addr.district || p.city)
+      if (addr.state) setState(addr.state)
+      if (addr.pincode || p.pincode) setPincode(String(addr.pincode || p.pincode))
+      setFormSuccess(
+        `Verified: ${p.legal_name || gstin} (${p.status || 'Unknown'})${
+          p.einvoice_status ? ` · E-Invoice: ${p.einvoice_status}` : ''
+        }`
+      )
+    } finally {
+      setIsVerifyingGstin(false)
+    }
+  }
 
   const loadSuppliers = async () => {
     setIsLoading(true)
@@ -448,15 +487,28 @@ export default function SuppliersPage() {
                   {gstin.length}/15
                 </span>
               </div>
-              <input
-                type="text"
-                value={gstin}
-                onChange={(e) => setGstin(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, ''))}
-                placeholder="29AAAAA0000A1Z5"
-                maxLength={15}
-                required
-                className="w-full bg-chrome-950 border border-chrome-800 px-3 py-1.5 text-xs text-zinc-100 focus:outline-none uppercase font-mono"
-              />
+              <div className="flex gap-1.5">
+                <input
+                  type="text"
+                  value={gstin}
+                  onChange={(e) => setGstin(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, ''))}
+                  placeholder="29AAAAA0000A1Z5"
+                  maxLength={15}
+                  required
+                  className="flex-1 bg-chrome-950 border border-chrome-800 px-3 py-1.5 text-xs text-zinc-100 focus:outline-none uppercase font-mono"
+                />
+                <Button
+                  type="button"
+                  variant="terminal"
+                  size="sm"
+                  isLoading={isVerifyingGstin}
+                  disabled={gstin.length !== 15}
+                  onClick={handleVerifySupplierGstin}
+                  className="h-auto px-2.5 text-3xs shrink-0"
+                >
+                  Verify
+                </Button>
+              </div>
               <span className="text-3xs text-zinc-500 block">
                 Standard 15-char Indian GSTIN (e.g. 29AAAAA0000A1Z5)
               </span>

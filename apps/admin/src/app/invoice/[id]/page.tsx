@@ -15,6 +15,7 @@ import {
   FileText,
 } from 'lucide-react'
 import { Button, Barcode } from '@repo/ui'
+import QRCode from 'qrcode'
 import { createBrowserClient } from '@repo/supabase/browser'
 import { getOrderById, formatINR, type OrderWithItems } from '@repo/supabase/utils'
 
@@ -25,6 +26,8 @@ interface InvoicePageProps {
 export default function LuxuryInvoicePage({ params }: InvoicePageProps) {
   const orderId = params.id
   const [order, setOrder] = useState<OrderWithItems | null>(null)
+  const [einvoice, setEinvoice] = useState<any>(null)
+  const [qrDataUrl, setQrDataUrl] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
 
   useEffect(() => {
@@ -33,6 +36,25 @@ export default function LuxuryInvoicePage({ params }: InvoicePageProps) {
         const supabase = createBrowserClient()
         const found = await getOrderById(supabase, orderId)
         setOrder(found)
+        if (found?.id) {
+          const { data: eInv } = await (supabase as any)
+            .from('gst_einvoices')
+            .select('irn, ack_no, ack_date, signed_qr_text, ewaybill_no, ewaybill_valid_upto, irn_status')
+            .eq('order_id', found.id)
+            .eq('irn_status', 'active')
+            .maybeSingle()
+          if (eInv) {
+            setEinvoice(eInv)
+            if (eInv.signed_qr_text) {
+              const url = await QRCode.toDataURL(String(eInv.signed_qr_text), {
+                errorCorrectionLevel: 'M',
+                margin: 1,
+                width: 140,
+              }).catch(() => null)
+              setQrDataUrl(url)
+            }
+          }
+        }
       } finally {
         setLoading(false)
       }
@@ -355,6 +377,35 @@ export default function LuxuryInvoicePage({ params }: InvoicePageProps) {
             </div>
           </div>
         </div>
+
+        {/* Government E-Invoice (IRN) & E-Way Bill Block */}
+        {einvoice && (
+          <div className="p-4 border border-black/20 bg-neutral-50 text-[10px] font-mono flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
+            <div className="space-y-1 flex-1 min-w-0">
+              <div className="flex flex-wrap justify-between gap-2 font-bold text-black uppercase border-b border-black/10 pb-1">
+                <span>GST E-Invoice (IRN Registered)</span>
+                <span>Ack: {einvoice.ack_no || '—'} · {einvoice.ack_date || ''}</span>
+              </div>
+              <div className="break-all text-neutral-700">
+                <strong>IRN:</strong> {einvoice.irn}
+              </div>
+              {einvoice.ewaybill_no && (
+                <div className="text-neutral-700">
+                  <strong>E-Way Bill:</strong> {einvoice.ewaybill_no}{' '}
+                  {einvoice.ewaybill_valid_upto ? `(Valid upto: ${einvoice.ewaybill_valid_upto})` : ''}
+                </div>
+              )}
+            </div>
+            {qrDataUrl && (
+              <div className="shrink-0 flex flex-col items-center bg-white p-1.5 border border-black/20">
+                <img src={qrDataUrl} alt="GST E-Invoice Signed QR Code" className="w-24 h-24" />
+                <span className="text-[7px] uppercase tracking-wider text-neutral-500 mt-0.5">
+                  Signed E-Invoice QR
+                </span>
+              </div>
+            )}
+          </div>
+        )}
 
         {/* Embedded Code 128 Tracking & Dispatch Barcode */}
         <div className="pt-8 border-t border-black/20 flex flex-col items-center justify-center space-y-2">

@@ -48,8 +48,15 @@ export async function GET(req: NextRequest) {
       )
     }
 
+    const { data: eInv } = await (supabase as any)
+      .from('gst_einvoices')
+      .select('irn, ack_no, ack_date, ewaybill_no, ewaybill_valid_upto, signed_qr_text')
+      .eq('order_id', order.id)
+      .eq('irn_status', 'active')
+      .maybeSingle()
+
     // 1. Generate high-resolution PDF buffer
-    const pdfBuffer = await generateInvoicePdfBuffer(order)
+    const pdfBuffer = await generateInvoicePdfBuffer(order, eInv || null)
 
     // 2. Upload to Supabase Storage 'invoices' bucket asynchronously
     try {

@@ -4,10 +4,21 @@ import {
   Page,
   Text,
   View,
+  Image as PdfImage,
   StyleSheet,
   renderToBuffer,
 } from '@react-pdf/renderer'
+import QRCode from 'qrcode'
 import { encodeCode128B, type OrderWithItems } from '@repo/supabase/utils'
+
+export interface PdfEInvoiceMeta {
+  irn?: string | null
+  ack_no?: string | null
+  ack_date?: string | null
+  ewaybill_no?: string | null
+  ewaybill_valid_upto?: string | null
+  signed_qr_text?: string | null
+}
 
 // Luxury Monochrome Stylesheet for @react-pdf
 const styles = StyleSheet.create({
@@ -258,7 +269,15 @@ function PdfBarcodeView({ value }: { value: string }) {
   )
 }
 
-export function LuxuryInvoiceDocument({ order }: { order: OrderWithItems }) {
+export function LuxuryInvoiceDocument({
+  order,
+  einvoice,
+  qrDataUrl,
+}: {
+  order: OrderWithItems
+  einvoice?: PdfEInvoiceMeta | null
+  qrDataUrl?: string | null
+}) {
   const items = order.order_items || []
   const trackingCode = order.tracking_barcode || `ATL-TRK-${order.id.slice(0, 8).toUpperCase()}`
   const invoiceNum = order.invoice_number || `INV-2026-${order.id.slice(0, 4).toUpperCase()}`
@@ -465,6 +484,40 @@ export function LuxuryInvoiceDocument({ order }: { order: OrderWithItems }) {
           </View>
         </View>
 
+        {/* E-Invoice IRN & Signed QR Block */}
+        {einvoice?.irn && (
+          <View
+            style={{
+              marginTop: 14,
+              padding: 10,
+              borderWidth: 1,
+              borderColor: '#DDDDDD',
+              backgroundColor: '#FAFAFA',
+              flexDirection: 'row',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+            }}
+          >
+            <View style={{ flex: 1, paddingRight: 10 }}>
+              <Text style={{ fontSize: 8, fontFamily: 'Helvetica-Bold', marginBottom: 2 }}>
+                GST E-INVOICE (IRN REGISTERED) • ACK: {einvoice.ack_no || '—'} ({einvoice.ack_date || ''})
+              </Text>
+              <Text style={{ fontSize: 7.5, color: '#333333', marginBottom: 2 }}>
+                IRN: {einvoice.irn}
+              </Text>
+              {einvoice.ewaybill_no && (
+                <Text style={{ fontSize: 7.5, color: '#333333' }}>
+                  E-Way Bill: {einvoice.ewaybill_no}
+                  {einvoice.ewaybill_valid_upto ? ` (Valid upto: ${einvoice.ewaybill_valid_upto})` : ''}
+                </Text>
+              )}
+            </View>
+            {qrDataUrl && (
+              <PdfImage src={qrDataUrl} style={{ width: 64, height: 64 }} />
+            )}
+          </View>
+        )}
+
         {/* Embedded Barcode */}
         <View style={styles.barcodeSection}>
           <PdfBarcodeView value={trackingCode} />
@@ -487,6 +540,19 @@ export function LuxuryInvoiceDocument({ order }: { order: OrderWithItems }) {
 /**
  * Generate a PDF buffer from an order for API response or storage upload.
  */
-export async function generateInvoicePdfBuffer(order: OrderWithItems): Promise<Buffer> {
-  return await renderToBuffer(<LuxuryInvoiceDocument order={order} />)
+export async function generateInvoicePdfBuffer(
+  order: OrderWithItems,
+  einvoice?: PdfEInvoiceMeta | null
+): Promise<Buffer> {
+  let qrDataUrl: string | null = null
+  if (einvoice?.signed_qr_text) {
+    qrDataUrl = await QRCode.toDataURL(String(einvoice.signed_qr_text), {
+      errorCorrectionLevel: 'M',
+      margin: 1,
+      width: 140,
+    }).catch(() => null)
+  }
+  return await renderToBuffer(
+    <LuxuryInvoiceDocument order={order} einvoice={einvoice} qrDataUrl={qrDataUrl} />
+  )
 }
