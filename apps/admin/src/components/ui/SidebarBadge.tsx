@@ -73,7 +73,7 @@ export function SidebarBadge({
   if (isLive) {
     return (
       <span
-        className={`inline-flex items-center gap-1.5 min-w-[18px] h-[18px] px-1.5 text-2xs font-mono font-bold rounded-full tabular-nums leading-none tracking-tight transition-colors shadow-2xs ${style} ${className}`}
+        className={`inline-flex items-center gap-1.5 min-w-[22px] h-[22px] px-1.5 text-3xs font-mono font-bold rounded-full tabular-nums leading-none tracking-tight transition-colors shadow-2xs ${style} ${className}`}
         title={title || `${displayLabel} active`}
       >
         <span className="relative flex h-1.5 w-1.5 shrink-0">
@@ -87,7 +87,7 @@ export function SidebarBadge({
 
   return (
     <span
-      className={`inline-flex items-center justify-center min-w-[18px] h-[18px] px-1.5 text-2xs font-mono font-bold rounded-full tabular-nums leading-none tracking-tight transition-colors shadow-2xs ${style} ${className}`}
+      className={`inline-flex items-center justify-center min-w-[22px] h-[22px] px-1.5 text-3xs font-mono font-bold rounded-full tabular-nums leading-none tracking-tight transition-colors shadow-2xs ${style} ${className}`}
       title={title || `${displayLabel}`}
     >
       {displayLabel}

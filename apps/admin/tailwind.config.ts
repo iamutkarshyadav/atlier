@@ -64,12 +64,12 @@ const config: Config = {
         },
       },
       fontSize: {
-        '3xs': ['9px', '11px'],
-        '2xs': ['10px', '12px'],
-        'xs': ['11px', '14px'],
-        'sm': ['12px', '16px'],
-        'base': ['13px', '18px'],
-        'lg': ['15px', '22px'],
+        '3xs': ['0.75rem', '1.15rem'],    /* 12px / 18.4px (hard floor) */
+        '2xs': ['0.8125rem', '1.25rem'],  /* 13px / 20px */
+        'xs': ['0.875rem', '1.35rem'],    /* 14px / 21.6px */
+        'sm': ['0.9375rem', '1.4rem'],    /* 15px / 22.4px */
+        'base': ['1.0625rem', '1.55rem'], /* 17px / 24.8px */
+        'lg': ['1.1875rem', '1.65rem'],   /* 19px / 26.4px */
       },
       fontFamily: {
         sans: [

@@ -156,6 +156,7 @@ const NAV_GROUPS: NavGroup[] = [
           title: 'Inbound items needing media/pricing + low-stock SKUs',
         },
       },
+      { href: '/media-studio', label: 'AI Media Studio', icon: Sparkles, exact: false },
       { href: '/categories', label: 'Categories', icon: FolderTree },
       { href: '/collections', label: 'Collections & Occasions', icon: Sparkles },
       {
@@ -267,7 +268,7 @@ export function AdminSidebar() {
   return (
     <aside
       className={`bg-chrome-950 border-r border-chrome-800 flex flex-col justify-between shrink-0 h-full max-h-screen min-h-0 transition-all duration-200 select-none ${
-        collapsed ? 'w-16' : 'w-60'
+        collapsed ? 'w-16' : 'w-64'
       }`}
     >
       <div className="flex flex-col min-h-0 flex-1 overflow-hidden">
@@ -328,7 +329,7 @@ export function AdminSidebar() {
                   <Link
                     key={item.href}
                     href={item.href}
-                    className={`flex items-center justify-between px-2.5 py-1.5 text-xs font-mono transition-colors group relative ${
+                    className={`flex items-center justify-between px-2.5 py-2 text-xs font-mono transition-colors group relative ${
                       isActive
                         ? 'bg-chrome-850 text-zinc-100 font-semibold border-l-2 border-emerald-500'
                         : 'text-zinc-400 hover:text-zinc-100 hover:bg-chrome-850 border-l-2 border-transparent'

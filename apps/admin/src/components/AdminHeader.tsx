@@ -71,6 +71,7 @@ export function AdminHeader() {
   const [notificationsOpen, setNotificationsOpen] = useState(false)
   const [fontDropdownOpen, setFontDropdownOpen] = useState(false)
   const [selectedFont, setSelectedFont] = useState('plus-jakarta')
+  const [textSize, setTextSize] = useState<'compact' | 'normal' | 'large'>('normal')
   const [paletteOpen, setPaletteOpen] = useState(false)
   const [searchQuery, setSearchQuery] = useState('')
   const searchInputRef = useRef<HTMLInputElement>(null)
@@ -91,9 +92,17 @@ export function AdminHeader() {
   const [orderLookupError, setOrderLookupError] = useState<string | null>(null)
   const [orderLoading, setOrderLoading] = useState(false)
 
-  // Initialize and persist custom font family
+  // Initialize and persist custom font family & global text size
   useEffect(() => {
     try {
+      const savedSize = localStorage.getItem('atelier_admin_text_size')
+      if (savedSize === 'compact' || savedSize === 'normal' || savedSize === 'large') {
+        setTextSize(savedSize)
+        document.documentElement.setAttribute('data-text-size', savedSize)
+      } else {
+        document.documentElement.setAttribute('data-text-size', 'normal')
+      }
+
       const saved = localStorage.getItem('admin_font_family')
       if (saved) {
         const found = AVAILABLE_FONTS.find((f) => f.id === saved)
@@ -106,6 +115,14 @@ export function AdminHeader() {
       document.documentElement.style.setProperty('--font-sans', "'Plus Jakarta Sans', sans-serif")
     } catch {}
   }, [])
+
+  const handleSelectTextSize = (size: 'compact' | 'normal' | 'large') => {
+    setTextSize(size)
+    try {
+      localStorage.setItem('atelier_admin_text_size', size)
+    } catch {}
+    document.documentElement.setAttribute('data-text-size', size)
+  }
 
   const handleSelectFont = (fontId: string) => {
     const found = AVAILABLE_FONTS.find((f) => f.id === fontId)
@@ -575,7 +592,33 @@ export function AdminHeader() {
             </button>
 
             {fontDropdownOpen && (
-              <div className="absolute right-0 top-full mt-1.5 w-48 bg-chrome-900 border border-chrome-750 shadow-2xl py-1 z-50 text-xs font-sans">
+              <div className="absolute right-0 top-full mt-1.5 w-56 bg-chrome-900 border border-chrome-750 shadow-2xl py-1 z-50 text-xs font-sans">
+                <div className="px-3 py-1.5 border-b border-chrome-800 text-3xs font-mono font-semibold uppercase tracking-wider text-zinc-400">
+                  Text Size
+                </div>
+                <div className="px-2.5 py-2 border-b border-chrome-800 grid grid-cols-3 gap-1">
+                  {(
+                    [
+                      { id: 'compact', label: 'A-', title: 'Compact (14.5px)' },
+                      { id: 'normal', label: 'A', title: 'Comfortable (16px)' },
+                      { id: 'large', label: 'A+', title: 'Large (17.5px)' },
+                    ] as const
+                  ).map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => handleSelectTextSize(opt.id)}
+                      title={opt.title}
+                      className={`py-1 px-2 text-2xs border transition-colors font-semibold ${
+                        textSize === opt.id
+                          ? 'bg-emerald-500 text-zinc-950 border-emerald-400'
+                          : 'bg-chrome-950 text-zinc-300 border-chrome-800 hover:bg-chrome-850'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
                 <div className="px-3 py-1.5 border-b border-chrome-800 text-3xs font-mono font-semibold uppercase tracking-wider text-zinc-400">
                   Select Typography
                 </div>

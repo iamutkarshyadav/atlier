@@ -20,7 +20,7 @@ html.dark {
   --secondary: 240 12% 13%;
   --secondary-foreground: 240 5% 92%;
   --muted: 240 12% 13%;
-  --muted-foreground: 240 6% 68%;
+  --muted-foreground: 220 14% 78%;
   --accent: 240 12% 14%;
   --accent-foreground: 240 5% 96%;
   --border: 240 11% 19%;
@@ -38,9 +38,9 @@ html.dark {
   --chrome-750: 62 62 78;      /* #3E3E4E - dividers & input borders */
   --chrome-700: 88 88 108;     /* #58586C - muted controls */
 
-  --text-main: 244 244 246;    /* #F4F4F6 */
-  --text-sub: 196 196 208;     /* #C4C4D0 */
-  --text-muted: 158 158 174;   /* #9E9EAE - high legibility on dark */
+  --text-main: 248 250 252;    /* #F8FAFC - crisp soft white */
+  --text-sub: 226 232 240;     /* #E2E8F0 - high-readability secondary */
+  --text-muted: 184 194 210;   /* #B8C2D2 - effortless muted legibility */
 
   --scroll-thumb: #3f3f52;
   --scroll-thumb-hover: #58586f;
@@ -57,24 +57,24 @@ html.light {
   --secondary: 214 32% 94%;
   --secondary-foreground: 222 47% 11%;
   --muted: 214 32% 94%;
-  --muted-foreground: 215 20% 36%;
+  --muted-foreground: 222 30% 22%;
   --accent: 214 32% 93%;
   --accent-foreground: 222 47% 11%;
-  --border: 214 26% 86%;
-  --input: 214 24% 78%;
+  --border: 214 26% 84%;
+  --input: 214 24% 74%;
   --ring: 160 84% 35%;
 
   /* Crisp architectural light palette (pure white cards pop off cool canvas) */
-  --chrome-950: 243 245 249;   /* #F3F5F9 - canvas & sidebar */
+  --chrome-950: 242 245 249;   /* #F2F5F9 - canvas & sidebar */
   --chrome-900: 255 255 255;   /* #FFFFFF - crisp elevated white cards & tables */
-  --chrome-850: 235 240 247;   /* #EBF0F7 - subtle hover / active row tint */
-  --chrome-800: 210 218 230;   /* #D2DAE6 - crisp defined borders */
-  --chrome-750: 186 197 214;   /* #BAC5D6 - strong dividers & input edges */
-  --chrome-700: 120 135 156;   /* #78879C - visible secondary controls */
+  --chrome-850: 233 239 246;   /* #E9EFF6 - subtle hover / active row tint */
+  --chrome-800: 204 214 227;   /* #CCD6E3 - crisp defined borders */
+  --chrome-750: 176 189 208;   /* #B0BDD0 - strong dividers & input edges */
+  --chrome-700: 100 116 139;   /* #64748B - visible secondary controls */
 
-  --text-main: 15 23 42;       /* #0F172A - crisp slate ink */
-  --text-sub: 51 65 85;        /* #334155 - strong secondary ink */
-  --text-muted: 71 85 105;     /* #475569 - readable muted ink (WCAG AA+) */
+  --text-main: 2 6 23;         /* #020617 - deep near-black ink */
+  --text-sub: 15 23 42;        /* #0F172A - rich dark slate ink */
+  --text-muted: 30 41 59;      /* #1E293B - dark crisp muted ink */
 
   --scroll-thumb: #94a3b8;
   --scroll-thumb-hover: #64748b;
@@ -82,8 +82,35 @@ html.light {
 }
 
 @layer base {
+  html {
+    font-size: 16px;
+  }
+
+  html[data-text-size='compact'] {
+    font-size: 14.5px;
+  }
+
+  html[data-text-size='normal'] {
+    font-size: 16px;
+  }
+
+  html[data-text-size='large'] {
+    font-size: 17.5px;
+  }
+
   *, ::before, ::after {
     font-family: var(--font-sans);
+  }
+
+  /* Give tiny labels fuller stroke weight & comfortable vertical breathing room */
+  .text-3xs,
+  .text-2xs {
+    font-weight: 500;
+    line-height: 1.45;
+  }
+
+  .text-xs {
+    line-height: 1.5;
   }
 
   body, html {
@@ -133,19 +160,35 @@ html.light {
 /* ============================================================================
    DARK THEME LEGIBILITY BOOST (Eliminates dim/faded small labels)
    ============================================================================ */
-html.dark .text-zinc-500,
-html.dark .text-neutral-500 {
-  color: #a1a1b2;
+html.dark .text-zinc-100,
+html.dark .text-zinc-50,
+html.dark .text-neutral-100 {
+  color: #f8fafc;
 }
 
-html.dark .text-zinc-600,
-html.dark .text-neutral-600 {
-  color: #8c8c9e;
+html.dark .text-zinc-200,
+html.dark .text-neutral-200 {
+  color: #e2e8f0;
+}
+
+html.dark .text-zinc-300,
+html.dark .text-neutral-300 {
+  color: #d6dde8;
 }
 
 html.dark .text-zinc-400,
 html.dark .text-neutral-400 {
-  color: #bcbcca;
+  color: #cbd5e1;
+}
+
+html.dark .text-zinc-500,
+html.dark .text-neutral-500 {
+  color: #b0bac9;
+}
+
+html.dark .text-zinc-600,
+html.dark .text-neutral-600 {
+  color: #9aa6b8;
 }
 
 html.dark input,
@@ -164,121 +207,121 @@ html.light body {
   color-scheme: light;
 }
 
-/* Neutral text scale remaps — strong WCAG AA+ contrast everywhere */
+/* Neutral text scale remaps — rich dark ink everywhere (zero washed-out gray) */
 html.light .text-zinc-50,
 html.light .text-zinc-100,
 html.light .text-neutral-50,
 html.light .text-neutral-100 {
-  color: #0f172a !important;
+  color: #020617 !important;
 }
 
 html.light .text-zinc-200,
 html.light .text-neutral-200 {
-  color: #1e293b !important;
+  color: #090d16 !important;
 }
 
 html.light .text-zinc-300,
 html.light .text-neutral-300 {
-  color: #334155 !important;
+  color: #0f172a !important;
 }
 
 html.light .text-zinc-400,
-html.light .text-neutral-400 {
-  color: #475569 !important;
+html.light .text-neutral-400,
+html.light .text-slate-400 {
+  color: #1e293b !important;
 }
 
 html.light .text-zinc-500,
-html.light .text-neutral-500 {
-  color: #52627a !important;
+html.light .text-neutral-500,
+html.light .text-slate-500 {
+  color: #1e293b !important;
 }
 
 html.light .text-zinc-600,
-html.light .text-neutral-600 {
-  color: #475569 !important;
+html.light .text-neutral-600,
+html.light .text-slate-600 {
+  color: #263345 !important;
 }
 
-/* Saturated text remaps — eliminates ALL washed-out pastel text on white */
-html.light .text-emerald-200,
-html.light .text-emerald-300 {
-  color: #065f46 !important;
+/* Deepen muted-foreground token inside every box, card, and helper block */
+html.light .text-muted-foreground {
+  color: #1e293b !important;
 }
+
+/* Saturated text remaps — deep, crisp ink on white and tinted boxes */
+html.light .text-emerald-200,
+html.light .text-emerald-300,
 html.light .text-emerald-400,
 html.light .text-emerald-500 {
-  color: #047857 !important;
+  color: #064e3b !important;
 }
 
 html.light .text-amber-200,
-html.light .text-amber-300 {
-  color: #92400e !important;
-}
+html.light .text-amber-300,
 html.light .text-amber-400,
 html.light .text-amber-500 {
-  color: #b45309 !important;
+  color: #78350f !important;
 }
 
 html.light .text-rose-200,
-html.light .text-rose-300 {
-  color: #9f1239 !important;
-}
+html.light .text-rose-300,
 html.light .text-rose-400,
 html.light .text-rose-500 {
-  color: #be123c !important;
+  color: #881337 !important;
 }
 
 html.light .text-red-200,
 html.light .text-red-300,
 html.light .text-red-400 {
-  color: #b91c1c !important;
+  color: #7f1d1d !important;
 }
 
 html.light .text-cyan-200,
-html.light .text-cyan-300 {
-  color: #155e75 !important;
-}
+html.light .text-cyan-300,
 html.light .text-cyan-400 {
-  color: #0e7490 !important;
+  color: #164e63 !important;
 }
 
 html.light .text-sky-200,
 html.light .text-sky-300,
 html.light .text-sky-400 {
-  color: #0369a1 !important;
+  color: #0c4a6e !important;
 }
 
 html.light .text-blue-200,
 html.light .text-blue-300,
 html.light .text-blue-400 {
-  color: #1d4ed8 !important;
+  color: #1e3a8a !important;
 }
 
 html.light .text-indigo-200,
 html.light .text-indigo-300,
 html.light .text-indigo-400 {
-  color: #4338ca !important;
+  color: #312e81 !important;
 }
 
 html.light .text-violet-200,
 html.light .text-violet-300,
 html.light .text-violet-400 {
-  color: #6d28d9 !important;
+  color: #4c1d95 !important;
 }
 
 html.light .text-purple-200,
 html.light .text-purple-300,
 html.light .text-purple-400 {
-  color: #7e22ce !important;
+  color: #581c87 !important;
 }
 
 html.light .text-orange-200,
 html.light .text-orange-300,
 html.light .text-orange-400 {
-  color: #c2410c !important;
+  color: #7c2d12 !important;
 }
 
 html.light .text-teal-200,
 html.light .text-teal-300,
 html.light .text-teal-400 {
-  color: #0f766e !important;
+  color: #134e4a !important;
 }
 
 /* ============================================================================
@@ -669,7 +712,7 @@ html.light textarea:focus {
 
 html.light input::placeholder,
 html.light textarea::placeholder {
-  color: #78879c;
+  color: #475569;
 }
 
 html.light select option {

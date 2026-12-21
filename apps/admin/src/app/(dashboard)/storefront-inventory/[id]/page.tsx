@@ -472,6 +472,15 @@ export default function GarmentEditStudioPage() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
+          <Link href={`/media-studio?productId=${encodeURIComponent(productId)}`}>
+            <Button
+              variant="terminal"
+              size="sm"
+              className="text-xs border border-emerald-600/70 text-emerald-300 hover:bg-emerald-950/40 flex items-center gap-1.5"
+            >
+              <Sparkles className="w-3.5 h-3.5" /> AI Media Studio
+            </Button>
+          </Link>
           <Link href="/storefront-inventory">
             <Button variant="terminal" size="sm" className="bg-chrome-850 border-chrome-750 text-xs">
               Cancel

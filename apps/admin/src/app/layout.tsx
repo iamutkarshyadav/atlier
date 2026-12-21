@@ -33,6 +33,12 @@ export default function RootLayout({
                     document.documentElement.setAttribute('data-theme', 'dark');
                     document.documentElement.style.colorScheme = 'dark';
                   }
+                  var savedSize = localStorage.getItem('atelier_admin_text_size');
+                  if (savedSize === 'compact' || savedSize === 'normal' || savedSize === 'large') {
+                    document.documentElement.setAttribute('data-text-size', savedSize);
+                  } else {
+                    document.documentElement.setAttribute('data-text-size', 'normal');
+                  }
                 } catch(e) {}
               })();
             `,

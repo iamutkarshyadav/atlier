@@ -23,7 +23,7 @@ const EXT_TO_MIME: Record<string, string> = {
 }
 
 const MAX_FILE_SIZE_BYTES = 10 * 1024 * 1024 // 10 MB
-const ALLOWED_FOLDERS = new Set(['products', 'categories', 'collections', 'banners', 'popups'])
+const ALLOWED_FOLDERS = new Set(['products', 'categories', 'collections', 'banners', 'popups', 'raw-samples', 'ai-studio'])
 
 export async function POST(req: NextRequest) {
   try {

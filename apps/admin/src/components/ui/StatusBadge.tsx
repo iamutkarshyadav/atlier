@@ -109,7 +109,7 @@ export function StatusBadge({ status, variant, children, className = '', dot = f
 
   return (
     <span
-      className={`inline-flex items-center gap-1.5 px-2 py-0.5 text-2xs font-mono uppercase tracking-wider border ${styles.bg} ${styles.text} ${styles.border} ${className}`}
+      className={`inline-flex items-center gap-1.5 px-2 py-0.5 text-3xs font-mono font-semibold uppercase tracking-wide leading-snug border ${styles.bg} ${styles.text} ${styles.border} ${className}`}
     >
       {dot && <span className={`w-1.5 h-1.5 rounded-full ${styles.dotBg}`} />}
       {children || variant}
