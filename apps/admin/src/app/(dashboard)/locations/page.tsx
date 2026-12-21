@@ -15,15 +15,57 @@ import {
   Power,
 } from 'lucide-react'
 import { Button } from '@repo/ui'
-import { createBrowserClient } from '@repo/supabase/browser'
-import {
-  getLocations,
-  getLocationZones,
-  getLocationShelves,
-  type StoreLocation,
-} from '@repo/supabase/utils'
+import { type StoreLocation } from '@repo/supabase/utils'
+import { useLocation } from '@/context/LocationContext'
 import { StatusBadge } from '@/components/ui/StatusBadge'
 import { SlideOverDrawer } from '@/components/ui/SlideOverDrawer'
+
+const GST_STATE_CODES: Record<string, string> = {
+  'jammu and kashmir': '01',
+  'himachal pradesh': '02',
+  punjab: '03',
+  chandigarh: '04',
+  uttarakhand: '05',
+  haryana: '06',
+  delhi: '07',
+  rajasthan: '08',
+  'uttar pradesh': '09',
+  bihar: '10',
+  sikkim: '11',
+  'arunachal pradesh': '12',
+  nagaland: '13',
+  manipur: '14',
+  mizoram: '15',
+  tripura: '16',
+  meghalaya: '17',
+  assam: '18',
+  'west bengal': '19',
+  jharkhand: '20',
+  odisha: '21',
+  chhattisgarh: '22',
+  'madhya pradesh': '23',
+  gujarat: '24',
+  'dadra and nagar haveli and daman and diu': '26',
+  maharashtra: '27',
+  karnataka: '29',
+  goa: '30',
+  lakshadweep: '31',
+  kerala: '32',
+  'tamil nadu': '33',
+  puducherry: '34',
+  'andaman and nicobar islands': '35',
+  telangana: '36',
+  'andhra pradesh': '37',
+  ladakh: '38',
+}
+
+function resolveGstStateCode(gstin: string, state: string, fallback = '29'): string {
+  const cleanGstin = gstin.trim()
+  if (/^\d{2}/.test(cleanGstin)) return cleanGstin.slice(0, 2)
+  const mapped = GST_STATE_CODES[state.trim().toLowerCase()]
+  if (mapped) return mapped
+  return /^\d{2}$/.test(fallback) ? fallback : '29'
+}
 
 interface LocationWithStats extends StoreLocation {
   zoneCount: number
@@ -49,6 +91,7 @@ export default function LocationsWmsPage() {
 function LocationsWmsContent() {
   const searchParams = useSearchParams()
   const shelfQuery = searchParams?.get('shelf')?.trim().toUpperCase() || ''
+  const { refreshLocations } = useLocation()
 
   const [locations, setLocations] = useState<LocationWithStats[]>([])
   const [isLoading, setIsLoading] = useState(true)
@@ -74,48 +117,19 @@ function LocationsWmsContent() {
     setIsLoading(true)
     setLoadError(null)
     try {
-      const locRes = await fetch('/api/admin/locations', { cache: 'no-store' })
-        .then((r) => r.json())
-        .catch(() => null)
+      const qs = shelfQuery ? `?shelf=${encodeURIComponent(shelfQuery)}` : ''
+      const res = await fetch(`/api/admin/locations${qs}`, { cache: 'no-store' })
+      const locRes = await res.json().catch(() => ({}))
 
-      const supabase = createBrowserClient()
-      const locs: StoreLocation[] =
-        locRes?.success && Array.isArray(locRes.locations)
-          ? locRes.locations
-          : await getLocations(supabase)
+      if (!res.ok || !Array.isArray(locRes?.locations)) {
+        throw new Error(locRes?.error || 'Failed to load locations and shelf topology')
+      }
 
-      // Fetch zone & shelf stats for each location
-      const detailedLocs: LocationWithStats[] = await Promise.all(
-        locs.map(async (loc) => {
-          try {
-            const [zones, shelves] = await Promise.all([
-              getLocationZones(supabase, loc.id),
-              getLocationShelves(supabase, loc.id),
-            ])
-            const matchedShelf = shelfQuery
-              ? shelves.find(
-                  (s) =>
-                    s.coordinate.toUpperCase() === shelfQuery ||
-                    s.barcode.toUpperCase() === shelfQuery ||
-                    s.barcode.toUpperCase() === `LOC-${shelfQuery}`
-                )
-              : undefined
-            return {
-              ...loc,
-              zoneCount: zones.length,
-              shelfCount: shelves.length,
-              matchingShelfId: matchedShelf?.id,
-              matchingShelfCoordinate: matchedShelf?.coordinate,
-            }
-          } catch {
-            return {
-              ...loc,
-              zoneCount: 0,
-              shelfCount: 0,
-            }
-          }
-        })
-      )
+      const detailedLocs: LocationWithStats[] = locRes.locations.map((loc: any) => ({
+        ...loc,
+        zoneCount: Number(loc.zoneCount ?? 0),
+        shelfCount: Number(loc.shelfCount ?? 0),
+      }))
 
       setLocations(detailedLocs)
     } catch (err: any) {
@@ -176,6 +190,7 @@ function LocationsWmsContent() {
       setLocations((prev) =>
         prev.map((l) => (l.id === loc.id ? { ...l, is_active: !loc.is_active } : l))
       )
+      await refreshLocations()
     } catch (err: any) {
       setLoadError(err?.message || 'Failed to toggle location status')
     } finally {
@@ -204,8 +219,7 @@ function LocationsWmsContent() {
           address_line1: address.trim() || 'Address On File',
           city: city.trim() || 'Bengaluru',
           state: state.trim() || 'Karnataka',
-          state_code:
-            (gstin.trim().length >= 2 ? gstin.trim().slice(0, 2) : state.trim().slice(0, 2).toUpperCase()) || '29',
+          state_code: resolveGstStateCode(gstin, state || 'Karnataka', editingLocation?.state_code || '29'),
           pincode: pincode.trim() || '560001',
           phone: editingLocation?.phone || '+91 80 4000 0000',
           gstin: gstin.trim().toUpperCase() || '29AAAAA0000A1Z5',
@@ -219,10 +233,13 @@ function LocationsWmsContent() {
       }
 
       setFormSuccess(
-        isEdit
-          ? `Location ${cleanCode} updated successfully.`
-          : `Location ${cleanCode} and default WMS zones created successfully.`
+        result.warning
+          ? result.warning
+          : isEdit
+            ? `Location ${cleanCode} updated successfully.`
+            : `Location ${cleanCode} and default WMS zones created successfully.`
       )
+      await Promise.all([loadLocations(), refreshLocations()])
       setTimeout(() => {
         setDrawerOpen(false)
         setEditingLocation(null)
@@ -234,7 +251,6 @@ function LocationsWmsContent() {
         setPincode('')
         setGstin('')
         setFormSuccess(null)
-        loadLocations()
       }, 600)
     } catch (err: any) {
       setFormError(err?.message || 'Failed to save location')
@@ -580,17 +596,19 @@ function LocationsWmsContent() {
           </div>
 
           {/* Default zones notification */}
-          <div className="p-2.5 bg-chrome-950 border border-chrome-800 text-3xs text-zinc-400 space-y-1">
-            <span className="font-semibold text-zinc-300 block">Automated Zone Provisioning:</span>
-            <p>
-              Saving this location will automatically generate standard WMS zones:
-              <span className="text-zinc-200"> RCV (Receiving)</span>,
-              <span className="text-zinc-200"> BLK (Bulk Storage)</span>,
-              <span className="text-zinc-200"> FLR (Sales Floor)</span>,
-              <span className="text-zinc-200"> QRN (Quarantine)</span>, and
-              <span className="text-zinc-200"> DSK (Dispatch)</span>.
-            </p>
-          </div>
+          {!editingLocation && (
+            <div className="p-2.5 bg-chrome-950 border border-chrome-800 text-3xs text-zinc-400 space-y-1">
+              <span className="font-semibold text-zinc-300 block">Automated Zone Provisioning:</span>
+              <p>
+                Saving this location will automatically generate standard WMS zones:
+                <span className="text-zinc-200"> RCV (Receiving)</span>,
+                <span className="text-zinc-200"> BLK (Bulk Storage)</span>,
+                <span className="text-zinc-200"> FLR (Sales Floor)</span>,
+                <span className="text-zinc-200"> QRN (Quarantine)</span>, and
+                <span className="text-zinc-200"> BCK (Backroom Reserve)</span>.
+              </p>
+            </div>
+          )}
 
           <div className="pt-2 flex justify-end gap-2">
             <Button
@@ -608,7 +626,7 @@ function LocationsWmsContent() {
               isLoading={isSubmitting}
               className="bg-zinc-100 hover:bg-white text-zinc-950 font-semibold rounded-none"
             >
-              Provision Node
+              {editingLocation ? 'Save Changes' : 'Provision Node'}
             </Button>
           </div>
         </form>

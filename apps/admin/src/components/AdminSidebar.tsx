@@ -30,6 +30,9 @@ import {
   BarChart3,
   Star,
   ShieldCheck,
+  Landmark,
+  AlertOctagon,
+  BookOpen,
 } from 'lucide-react'
 import { createBrowserClient } from '@repo/supabase/browser'
 import { type AdminMetricsSummary } from '@repo/supabase/utils'
@@ -62,6 +65,16 @@ const NAV_GROUPS: NavGroup[] = [
     label: 'Operations',
     items: [
       { href: '/dashboard', label: 'Dashboard', icon: LayoutDashboard, exact: true },
+      {
+        href: '/exceptions',
+        label: 'SLA & Exceptions',
+        icon: AlertOctagon,
+        badge: {
+          key: 'exceptionCount',
+          variant: 'rose',
+          title: 'Active SLA breaches, stalled waves, quarantine holds & GST retries',
+        },
+      },
       {
         href: '/pos',
         label: 'POS Terminal',
@@ -117,6 +130,16 @@ const NAV_GROUPS: NavGroup[] = [
         },
       },
       { href: '/suppliers', label: 'Suppliers', icon: Building2 },
+      {
+        href: '/accounts-payable',
+        label: 'Accounts Payable',
+        icon: Landmark,
+        badge: {
+          key: 'msmeUrgentCount',
+          variant: 'rose',
+          title: 'MSME Sec 43B(h) invoices overdue or due within 7 days',
+        },
+      },
     ],
   },
   {
@@ -174,6 +197,12 @@ const NAV_GROUPS: NavGroup[] = [
       { href: '/cms', label: 'Storefront CMS', icon: Layers },
     ],
   },
+  {
+    label: 'Help & Manual',
+    items: [
+      { href: '/sop', label: 'SOP Manual', icon: BookOpen, exact: false },
+    ],
+  },
 ]
 
 export function AdminSidebar() {
@@ -215,7 +244,7 @@ export function AdminSidebar() {
 
   const visibleNavGroups = useMemo(() => {
     if (userRole !== 'pos_cashier') return NAV_GROUPS
-    const CASHIER_ALLOWED_PREFIXES = ['/pos', '/orders', '/storefront-inventory']
+    const CASHIER_ALLOWED_PREFIXES = ['/pos', '/orders', '/storefront-inventory', '/sop']
     return NAV_GROUPS.map((group) => ({
       ...group,
       items: group.items.filter((item) =>
@@ -237,11 +266,11 @@ export function AdminSidebar() {
 
   return (
     <aside
-      className={`bg-chrome-950 border-r border-chrome-800 flex flex-col justify-between shrink-0 transition-all duration-200 select-none ${
+      className={`bg-chrome-950 border-r border-chrome-800 flex flex-col justify-between shrink-0 h-full max-h-screen min-h-0 transition-all duration-200 select-none ${
         collapsed ? 'w-16' : 'w-60'
       }`}
     >
-      <div className="flex flex-col min-h-0 flex-1 overflow-y-auto">
+      <div className="flex flex-col min-h-0 flex-1 overflow-hidden">
         {/* Brand & Header */}
         <div className="h-12 px-3.5 flex items-center justify-between border-b border-chrome-800 shrink-0">
           {!collapsed ? (
@@ -267,8 +296,11 @@ export function AdminSidebar() {
           </button>
         </div>
 
-        {/* Grouped Navigation */}
-        <nav className="p-2 space-y-4">
+        {/* Grouped Navigation (Independently Scrollable) */}
+        <nav
+          aria-label="Admin navigation"
+          className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden overscroll-contain p-2 pb-4 space-y-4 sidebar-scroller"
+        >
           {visibleNavGroups.map((group) => (
             <div key={group.label} className="space-y-0.5">
               {!collapsed && (

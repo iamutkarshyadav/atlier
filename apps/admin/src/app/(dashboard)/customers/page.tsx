@@ -634,12 +634,27 @@ export default function LuxuryCustomersPage() {
                 <div className="space-y-1.5">
                   {selectedProfile.addresses.map((addr: any, idx: number) => (
                     <div key={addr.id || idx} className="p-2.5 bg-chrome-950 border border-chrome-800 text-2xs text-zinc-300">
-                      <div className="font-semibold text-zinc-100">{addr.label || addr.full_name || `Address ${idx + 1}`}</div>
+                      <div className="font-semibold text-zinc-100">
+                        {addr.label || addr.recipient_name || addr.full_name || addr.address_type || `Address ${idx + 1}`}
+                        {addr.is_default || addr.is_default_shipping ? ' (Default)' : ''}
+                      </div>
                       <div>
-                        {[addr.address_line1 || addr.street, addr.city, addr.state, addr.pincode || addr.postal_code]
+                        {[
+                          addr.flat_building,
+                          addr.street_area || addr.street_address || addr.address_line1 || addr.street,
+                          addr.unit_or_suite || addr.address_line2,
+                          addr.landmark,
+                          addr.city,
+                          addr.state_or_province || addr.state,
+                          addr.postal_code || addr.pincode,
+                          addr.country,
+                        ]
                           .filter(Boolean)
                           .join(', ')}
                       </div>
+                      {addr.phone && (
+                        <div className="text-3xs text-zinc-500 mt-0.5">{addr.phone}</div>
+                      )}
                     </div>
                   ))}
                 </div>

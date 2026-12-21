@@ -21,8 +21,6 @@ import { createBrowserClient } from '@repo/supabase/browser'
 import {
   getAllProductsAdmin,
   getProductVariants,
-  getLocations,
-  getLocationShelves,
   type Product,
   type ProductVariant,
   type StoreLocation,
@@ -103,12 +101,15 @@ export default function BarcodeStudioPage() {
       setIsLoading(true)
       try {
         const supabase = createBrowserClient()
-        const [invRes, allLocs] = await Promise.all([
+        const [invRes, locRes] = await Promise.all([
           fetch('/api/admin/storefront-inventory', { cache: 'no-store' })
             .then((r) => (r.ok ? r.json() : null))
             .catch(() => null),
-          getLocations(supabase),
+          fetch('/api/admin/locations', { cache: 'no-store' })
+            .then((r) => (r.ok ? r.json() : null))
+            .catch(() => null),
         ])
+        const allLocs: StoreLocation[] = Array.isArray(locRes?.locations) ? locRes.locations : []
         const allProds: Array<Product & { variants?: ProductVariant[] }> = Array.isArray(invRes?.products)
           ? invRes.products
           : await getAllProductsAdmin(supabase)
@@ -129,7 +130,12 @@ export default function BarcodeStudioPage() {
         // Load Shelves for location
         const targetLoc = allLocs.find((l) => l.code === selectedLocationCode) || allLocs[0]
         if (targetLoc) {
-          const locShelves = await getLocationShelves(supabase, targetLoc.id)
+          const shRes = await fetch(`/api/admin/shelves?locationId=${encodeURIComponent(targetLoc.id)}`, {
+            cache: 'no-store',
+          })
+            .then((r) => (r.ok ? r.json() : null))
+            .catch(() => null)
+          const locShelves: Shelf[] = Array.isArray(shRes?.shelves) ? shRes.shelves : []
           setShelves(locShelves)
           if (locShelves.length > 0) {
             setSelectedShelfId(locShelves[0]!.id)
@@ -148,12 +154,17 @@ export default function BarcodeStudioPage() {
     if (!selectedLocationCode || locations.length === 0) return
     const targetLoc = locations.find((l) => l.code === selectedLocationCode) || locations[0]
     if (!targetLoc) return
-    getLocationShelves(createBrowserClient(), targetLoc.id).then((locShelves) => {
-      setShelves(locShelves)
-      if (locShelves.length > 0) {
-        setSelectedShelfId(locShelves[0]!.id)
-      }
-    })
+    fetch(`/api/admin/shelves?locationId=${encodeURIComponent(targetLoc.id)}`, { cache: 'no-store' })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((shRes) => {
+        const locShelves: Shelf[] = Array.isArray(shRes?.shelves) ? shRes.shelves : []
+        setShelves(locShelves)
+        setSelectedShelfId(locShelves[0]?.id || '')
+      })
+      .catch(() => {
+        setShelves([])
+        setSelectedShelfId('')
+      })
   }, [selectedLocationCode, locations])
 
   // Handle Product Change

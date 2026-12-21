@@ -12,14 +12,17 @@ const config: Config = {
   theme: {
     extend: {
       colors: {
+        background: 'hsl(var(--background) / <alpha-value>)',
+        foreground: 'hsl(var(--foreground) / <alpha-value>)',
         card: {
           DEFAULT: 'rgb(var(--chrome-900) / <alpha-value>)',
-          foreground: 'rgb(var(--text-main, 15 23 42) / <alpha-value>)',
+          foreground: 'rgb(var(--text-main) / <alpha-value>)',
         },
         border: 'rgb(var(--chrome-800) / <alpha-value>)',
+        input: 'rgb(var(--chrome-750) / <alpha-value>)',
         muted: {
           DEFAULT: 'rgb(var(--chrome-850) / <alpha-value>)',
-          foreground: 'rgb(var(--text-muted, 100 116 139) / <alpha-value>)',
+          foreground: 'hsl(var(--muted-foreground) / <alpha-value>)',
         },
         chrome: {
           950: 'rgb(var(--chrome-950) / <alpha-value>)',
@@ -34,7 +37,7 @@ const config: Config = {
           panel: 'rgb(var(--chrome-900) / <alpha-value>)',
           surface: 'rgb(var(--chrome-900) / <alpha-value>)',
           border: 'rgb(var(--chrome-800) / <alpha-value>)',
-          muted: 'rgb(var(--text-muted, 100 116 139) / <alpha-value>)',
+          muted: 'rgb(var(--text-muted) / <alpha-value>)',
           accent: '#D4AF37',
         },
         status: {

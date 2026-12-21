@@ -89,13 +89,15 @@ export async function GET() {
         .limit(100),
       supabase
         .from('users')
-        .select('id, name, email, phone')
-        .in('role', ['delivery_partner', 'delivery'] as any),
+        .select('id, name, email, phone, role'),
     ])
 
     const courierById = new Map<string, { id: string; name: string; email: string | null; phone: string | null }>()
     for (const c of couriersRes.data || []) {
-      courierById.set(c.id, c)
+      const r = String((c as any).role || '').toLowerCase()
+      if (r === 'delivery_partner' || r === 'delivery') {
+        courierById.set(c.id, { id: c.id, name: c.name, email: c.email, phone: c.phone })
+      }
     }
 
     const nowMs = Date.now()

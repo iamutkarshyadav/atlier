@@ -58,16 +58,25 @@ function positionFromSurfaceTier(surfaceTier?: DbSurfaceTier): PopupPosition {
 
 function mapCampaignRow(row: any): PopupCampaign {
   const promo = row.promotions
-  const contentObj =
-    row.content && typeof row.content === 'object' && !Array.isArray(row.content)
-      ? (row.content as Record<string, any>)
-      : {}
+  let contentObj: Record<string, any> = {}
+  if (row.content && typeof row.content === 'object' && !Array.isArray(row.content)) {
+    contentObj = row.content as Record<string, any>
+  } else if (typeof row.content === 'string' && row.content.trim().startsWith('{')) {
+    try {
+      const parsed = JSON.parse(row.content)
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        contentObj = parsed
+      }
+    } catch {
+      contentObj = {}
+    }
+  }
 
   const isPromoActive = promo ? Boolean(promo.is_active) : true
   const liveStartAt = promo?.starts_at || contentObj.start_at || null
   const liveEndAt = promo?.ends_at || contentObj.end_at || null
 
-  const storedPrimaryCta = (contentObj.primary_cta || row.primary_cta) as PopupCta | undefined
+  const storedPrimaryCta = (row.primary_cta || contentObj.primary_cta) as PopupCta | undefined
   let activeCouponCode = storedPrimaryCta?.coupon_code
   if (promo?.coupons && promo.coupons.length > 0) {
     const pubCoupon =
@@ -109,36 +118,41 @@ function mapCampaignRow(row: any): PopupCampaign {
     id: row.id,
     promotion_id: row.promotion_id || null,
     title: row.title,
-    headline: contentObj.headline || row.title,
-    subheadline: contentObj.subheadline || '',
+    headline: row.headline || contentObj.headline || row.title,
+    subheadline: row.subheadline ?? contentObj.subheadline ?? '',
     content: rawBodyContent,
-    badge_text: contentObj.badge_text || '',
-    type: (contentObj.type as PopupType) || 'sale',
+    badge_text: row.badge_text ?? contentObj.badge_text ?? '',
+    type: ((row.type || contentObj.type) as PopupType) || 'sale',
     surface_tier: (row.surface_tier as PopupSurfaceTier) || 'bottom_sheet',
     is_active: Boolean(row.is_active) && isPromoActive,
-    banner_image_url: contentObj.banner_image_url || '',
+    banner_image_url: row.banner_image_url ?? contentObj.banner_image_url ?? '',
     bg_color: contentObj.bg_color || '',
     text_color: contentObj.text_color || '',
     position:
-      (contentObj.position as PopupPosition) || positionFromSurfaceTier(row.surface_tier),
+      (row.position as PopupPosition) ||
+      (contentObj.position as PopupPosition) ||
+      positionFromSurfaceTier(row.surface_tier),
     trigger: (contentObj.trigger as PopupTrigger) || (row.trigger_type as PopupTrigger) || 'delay',
     trigger_delay_seconds: row.trigger_delay_seconds ?? 4,
     trigger_scroll_percentage: row.trigger_scroll_percentage ?? 40,
     target_pages:
-      Array.isArray(row.target_routes) && row.target_routes.length > 0
-        ? row.target_routes
-        : ['*'],
-    frequency: (contentObj.frequency as PopupFrequency) || 'once_per_session',
+      Array.isArray(row.target_pages) && row.target_pages.length > 0
+        ? row.target_pages
+        : Array.isArray(row.target_routes) && row.target_routes.length > 0
+          ? row.target_routes
+          : ['*'],
+    frequency: ((row.frequency || contentObj.frequency) as PopupFrequency) || 'once_per_session',
     priority_rank: row.priority_rank ?? 10,
     cooldown_minutes:
+      row.cooldown_minutes ??
       contentObj.cooldown_minutes ??
       (typeof row.cooldown_seconds === 'number' ? Math.round(row.cooldown_seconds / 60) : 2),
-    start_at: liveStartAt,
-    end_at: liveEndAt,
+    start_at: row.start_at || liveStartAt,
+    end_at: row.end_at || liveEndAt,
     primary_cta: primaryCta,
-    secondary_cta: (contentObj.secondary_cta as PopupCta | undefined) || undefined,
-    impression_count: Number(contentObj.impression_count) || 0,
-    click_count: Number(contentObj.click_count) || 0,
+    secondary_cta: (row.secondary_cta || contentObj.secondary_cta) as PopupCta | undefined,
+    impression_count: Number(row.impression_count ?? contentObj.impression_count) || 0,
+    click_count: Number(row.click_count ?? contentObj.click_count) || 0,
     created_at: row.created_at || new Date().toISOString(),
     updated_at: row.updated_at || new Date().toISOString(),
   }
@@ -326,111 +340,178 @@ export async function saveStorefrontPopup(
     existingRow = data
   }
 
-  const prevContent =
+  let prevContent: Record<string, any> = {}
+  if (
     existingRow?.content &&
     typeof existingRow.content === 'object' &&
     !Array.isArray(existingRow.content)
-      ? (existingRow.content as Record<string, any>)
-      : {}
-
-  const mergedContent = {
-    ...prevContent,
-    headline: campaign.headline ?? prevContent.headline ?? campaign.title ?? 'Exclusive Announcement',
-    subheadline: campaign.subheadline ?? prevContent.subheadline ?? '',
-    body: campaign.content ?? prevContent.body ?? '',
-    badge_text: campaign.badge_text ?? prevContent.badge_text ?? '',
-    type: campaign.type ?? prevContent.type ?? 'sale',
-    banner_image_url: campaign.banner_image_url ?? prevContent.banner_image_url ?? '',
-    bg_color: campaign.bg_color ?? prevContent.bg_color ?? '',
-    text_color: campaign.text_color ?? prevContent.text_color ?? '',
-    position: campaign.position ?? prevContent.position ?? 'bottom_right',
-    trigger: campaign.trigger ?? prevContent.trigger ?? 'delay',
-    frequency: campaign.frequency ?? prevContent.frequency ?? 'once_per_session',
-    cooldown_minutes: campaign.cooldown_minutes ?? prevContent.cooldown_minutes ?? 2,
-    start_at: campaign.start_at !== undefined ? campaign.start_at : (prevContent.start_at ?? null),
-    end_at: campaign.end_at !== undefined ? campaign.end_at : (prevContent.end_at ?? null),
-    primary_cta:
-      campaign.primary_cta !== undefined
-        ? campaign.primary_cta
-        : prevContent.primary_cta || { text: 'Shop Now', action: 'navigate', link: '/shop' },
-    secondary_cta:
-      campaign.secondary_cta !== undefined ? campaign.secondary_cta : prevContent.secondary_cta,
-    impression_count: Number(prevContent.impression_count) || 0,
-    click_count: Number(prevContent.click_count) || 0,
+  ) {
+    prevContent = existingRow.content as Record<string, any>
+  } else if (typeof existingRow?.content === 'string') {
+    if (existingRow.content.trim().startsWith('{')) {
+      try {
+        prevContent = JSON.parse(existingRow.content)
+      } catch {
+        prevContent = { body: existingRow.content }
+      }
+    } else {
+      prevContent = { body: existingRow.content }
+    }
   }
 
-  const dbPayload = {
+  const nextStartAt =
+    campaign.start_at !== undefined ? campaign.start_at : (prevContent.start_at ?? null)
+  const nextEndAt =
+    campaign.end_at !== undefined ? campaign.end_at : (prevContent.end_at ?? null)
+  const nextBody = campaign.content ?? prevContent.body ?? ''
+  const nextHeadline =
+    campaign.headline ?? existingRow?.headline ?? prevContent.headline ?? campaign.title ?? 'Exclusive Announcement'
+  const nextSubheadline =
+    campaign.subheadline ?? existingRow?.subheadline ?? prevContent.subheadline ?? ''
+  const nextBadgeText =
+    campaign.badge_text ?? existingRow?.badge_text ?? prevContent.badge_text ?? ''
+  const nextType = campaign.type ?? existingRow?.type ?? prevContent.type ?? 'sale'
+  const nextBannerUrl =
+    campaign.banner_image_url ?? existingRow?.banner_image_url ?? prevContent.banner_image_url ?? ''
+  const nextPosition =
+    campaign.position ?? existingRow?.position ?? prevContent.position ?? 'bottom_right'
+  const nextTrigger =
+    campaign.trigger ?? prevContent.trigger ?? existingRow?.trigger_type ?? 'delay'
+  const nextFrequency =
+    campaign.frequency ?? existingRow?.frequency ?? prevContent.frequency ?? 'once_per_session'
+  const nextCooldownMinutes =
+    campaign.cooldown_minutes ?? existingRow?.cooldown_minutes ?? prevContent.cooldown_minutes ?? 2
+  const nextTargetPages =
+    campaign.target_pages && campaign.target_pages.length > 0
+      ? campaign.target_pages
+      : existingRow?.target_pages || existingRow?.target_routes || ['*']
+  const nextPrimaryCta =
+    campaign.primary_cta !== undefined
+      ? campaign.primary_cta
+      : existingRow?.primary_cta || prevContent.primary_cta || { text: 'Shop Now', action: 'navigate', link: '/shop' }
+  const nextSecondaryCta =
+    campaign.secondary_cta !== undefined
+      ? campaign.secondary_cta
+      : (existingRow?.secondary_cta ?? prevContent.secondary_cta ?? null)
+
+  // Flat-column payload matching live public.popup_campaigns schema (start_at/end_at stored in content JSON text when set)
+  const flatContentText =
+    nextStartAt || nextEndAt
+      ? JSON.stringify({
+          body: nextBody,
+          start_at: nextStartAt,
+          end_at: nextEndAt,
+          trigger: nextTrigger,
+        })
+      : nextBody
+
+  const flatDbPayload = {
     promotion_id:
       campaign.promotion_id !== undefined
         ? campaign.promotion_id
         : (existingRow?.promotion_id ?? null),
     title: campaign.title || existingRow?.title || 'Untitled Campaign',
+    headline: nextHeadline,
+    subheadline: nextSubheadline,
+    content: flatContentText,
+    badge_text: nextBadgeText,
+    type: nextType,
     surface_tier: toDbSurfaceTier(
       campaign.surface_tier || existingRow?.surface_tier,
-      campaign.position
+      nextPosition
     ),
-    target_routes:
-      campaign.target_pages && campaign.target_pages.length > 0
-        ? campaign.target_pages
-        : existingRow?.target_routes || ['*'],
-    trigger_type: toDbTriggerType(campaign.trigger || prevContent.trigger),
+    is_active: campaign.is_active ?? existingRow?.is_active ?? true,
+    banner_image_url: nextBannerUrl,
+    position: nextPosition,
+    trigger_type: toDbTriggerType(nextTrigger),
     trigger_delay_seconds:
       campaign.trigger_delay_seconds ?? existingRow?.trigger_delay_seconds ?? 3,
     trigger_scroll_percentage:
       campaign.trigger_scroll_percentage ?? existingRow?.trigger_scroll_percentage ?? 30,
+    target_pages: nextTargetPages,
+    frequency: nextFrequency,
     priority_rank: campaign.priority_rank ?? existingRow?.priority_rank ?? 10,
-    cooldown_seconds:
-      typeof mergedContent.cooldown_minutes === 'number'
-        ? mergedContent.cooldown_minutes * 60
-        : existingRow?.cooldown_seconds ?? 120,
-    is_active: campaign.is_active ?? existingRow?.is_active ?? true,
+    cooldown_minutes: nextCooldownMinutes,
+    primary_cta: nextPrimaryCta,
+    secondary_cta: nextSecondaryCta,
+    updated_at: now,
+  }
+
+  const mergedContent = {
+    ...prevContent,
+    headline: nextHeadline,
+    subheadline: nextSubheadline,
+    body: nextBody,
+    badge_text: nextBadgeText,
+    type: nextType,
+    banner_image_url: nextBannerUrl,
+    bg_color: campaign.bg_color ?? prevContent.bg_color ?? '',
+    text_color: campaign.text_color ?? prevContent.text_color ?? '',
+    position: nextPosition,
+    trigger: nextTrigger,
+    frequency: nextFrequency,
+    cooldown_minutes: nextCooldownMinutes,
+    start_at: nextStartAt,
+    end_at: nextEndAt,
+    primary_cta: nextPrimaryCta,
+    secondary_cta: nextSecondaryCta,
+    impression_count: Number(prevContent.impression_count) || 0,
+    click_count: Number(prevContent.click_count) || 0,
+  }
+
+  const legacyDbPayload = {
+    promotion_id: flatDbPayload.promotion_id,
+    title: flatDbPayload.title,
+    surface_tier: flatDbPayload.surface_tier,
+    target_routes: nextTargetPages,
+    trigger_type: flatDbPayload.trigger_type,
+    trigger_delay_seconds: flatDbPayload.trigger_delay_seconds,
+    trigger_scroll_percentage: flatDbPayload.trigger_scroll_percentage,
+    priority_rank: flatDbPayload.priority_rank,
+    is_active: flatDbPayload.is_active,
     content: mergedContent as any,
     updated_at: now,
   }
 
-  if (isUpdate && existingRow) {
-    const { data, error } = await supabase
-      .from('popup_campaigns')
-      .update(dbPayload)
-      .eq('id', existingRow.id)
-      .select(`
-        *,
-        promotions:promotions(
-          id,
-          is_active,
-          starts_at,
-          ends_at,
-          coupons:promotion_coupons(code, is_public, is_active)
-        )
-      `)
-      .single()
+  const selectClause = `
+    *,
+    promotions:promotions(
+      id,
+      is_active,
+      starts_at,
+      ends_at,
+      coupons:promotion_coupons(code, is_public, is_active)
+    )
+  `
 
-    if (error || !data) {
-      return { success: false, error: error?.message || 'Failed to update popup campaign' }
+  const executeWrite = async (payload: Record<string, any>) => {
+    if (isUpdate && existingRow) {
+      return supabase
+        .from('popup_campaigns')
+        .update(payload as any)
+        .eq('id', existingRow.id)
+        .select(selectClause)
+        .single()
     }
-    return { success: true, popup: mapCampaignRow(data) }
+    return supabase
+      .from('popup_campaigns')
+      .insert({ ...payload, created_at: now } as any)
+      .select(selectClause)
+      .single()
   }
 
-  const { data, error } = await supabase
-    .from('popup_campaigns')
-    .insert({
-      ...dbPayload,
-      created_at: now,
-    })
-    .select(`
-      *,
-      promotions:promotions(
-        id,
-        is_active,
-        starts_at,
-        ends_at,
-        coupons:promotion_coupons(code, is_public, is_active)
-      )
-    `)
-    .single()
+  let { data, error } = await executeWrite(flatDbPayload)
+  if (error && (error.code === 'PGRST204' || /schema cache/i.test(error.message || ''))) {
+    const fallbackRes = await executeWrite(legacyDbPayload)
+    data = fallbackRes.data
+    error = fallbackRes.error
+  }
 
   if (error || !data) {
-    return { success: false, error: error?.message || 'Failed to create popup campaign' }
+    return {
+      success: false,
+      error: error?.message || `Failed to ${isUpdate ? 'update' : 'create'} popup campaign`,
+    }
   }
 
   return { success: true, popup: mapCampaignRow(data) }

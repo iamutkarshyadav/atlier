@@ -124,6 +124,47 @@ export async function GET(req: NextRequest) {
       shelvesQuery = shelvesQuery.eq('location_id', locationId)
     }
 
+    // 11. MSME Sec 43B(h) urgent vendor payables (overdue or due within 7 days)
+    const msmeCutoffIso = new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10)
+    const msmePromise = (supabase as any)
+      .from('purchase_tax_invoices')
+      .select('id, payment_status, msme_due_date')
+      .not('msme_due_date', 'is', null)
+      .lte('msme_due_date', msmeCutoffIso)
+
+    // 12. Lightweight SLA & exception counters (graceful if optional sprint tables missing)
+    const openWavesPromise = (() => {
+      let q = (supabase as any)
+        .from('pick_waves')
+        .select('id', { count: 'exact', head: true })
+        .in('status', ['open', 'in_progress'])
+      if (locationId) q = q.eq('location_id', locationId)
+      return q
+    })()
+
+    const openReplenPromise = (() => {
+      let q = (supabase as any)
+        .from('replenishment_tasks')
+        .select('id', { count: 'exact', head: true })
+        .in('status', ['pending', 'in_progress'])
+      if (locationId) q = q.eq('location_id', locationId)
+      return q
+    })()
+
+    const openCyclePromise = (() => {
+      let q = (supabase as any)
+        .from('cycle_count_sessions')
+        .select('id', { count: 'exact', head: true })
+        .in('status', ['open', 'in_progress', 'pending_approval'])
+      if (locationId) q = q.eq('location_id', locationId)
+      return q
+    })()
+
+    const gstRetryPromise = (supabase as any)
+      .from('gst_einvoices')
+      .select('id', { count: 'exact', head: true })
+      .eq('cancel_retry_pending', true)
+
     const [
       posRes,
       openOrdersRes,
@@ -138,6 +179,11 @@ export async function GET(req: NextRequest) {
       shelvesRes,
       zonesRes,
       quarantineInvRes,
+      msmeRes,
+      openWavesRes,
+      openReplenRes,
+      openCycleRes,
+      gstRetryRes,
     ] = await Promise.all([
       posQuery,
       openOrdersQuery,
@@ -152,6 +198,11 @@ export async function GET(req: NextRequest) {
       shelvesQuery,
       supabase.from('location_zones').select('id, type, zone_type'),
       supabase.from('shelf_inventory').select('shelf_id, quantity').gt('quantity', 0),
+      msmePromise,
+      openWavesPromise,
+      openReplenPromise,
+      openCyclePromise,
+      gstRetryPromise,
     ])
 
     const zoneTypes = new Map<string, string>(
@@ -182,6 +233,17 @@ export async function GET(req: NextRequest) {
       : inboundPendingRes.count ?? 0
     const lowStockCount = lowStockRes.error ? 0 : lowStockRes.count ?? 0
 
+    const pendingReviewsCount = reviewsRes.error ? 0 : reviewsRes.count ?? 0
+    const msmeUrgentCount = msmeRes.error
+      ? 0
+      : (msmeRes.data || []).filter((r: any) => r.payment_status !== 'paid').length
+    const exceptionCount =
+      (openWavesRes.error ? 0 : openWavesRes.count ?? 0) +
+      (openReplenRes.error ? 0 : openReplenRes.count ?? 0) +
+      (openCycleRes.error ? 0 : openCycleRes.count ?? 0) +
+      (gstRetryRes.error ? 0 : gstRetryRes.count ?? 0) +
+      quarantineItemsCount
+
     const metrics: AdminMetricsSummary = {
       activePosSessionsCount: posRes.error ? 0 : posRes.count ?? 0,
       openOrdersCount: openOrdersRes.error ? 0 : openOrdersRes.count ?? 0,
@@ -195,7 +257,9 @@ export async function GET(req: NextRequest) {
       storefrontAttentionCount: inboundPendingPublishCount + lowStockCount,
       pendingTransfersCount: transfersRes.error ? 0 : transfersRes.count ?? 0,
       openPoCount: poRes.error ? 0 : poRes.count ?? 0,
-      pendingReviewsCount: reviewsRes.error ? 0 : reviewsRes.count ?? 0,
+      pendingReviewsCount,
+      msmeUrgentCount,
+      exceptionCount,
     }
 
     const alerts = buildAdminNotificationAlerts(metrics)

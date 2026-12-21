@@ -102,16 +102,21 @@ export async function GET(req: NextRequest) {
         getLocationZones(supabase, locationId),
         getLocationShelves(supabase, locationId),
       ])
-      return NextResponse.json({ location: loc, zones, shelves }, { status: 200 })
+      return NextResponse.json({ success: true, location: loc, zones, shelves }, { status: 200 })
     }
 
+    const shelfQuery = searchParams.get('shelf')?.trim().toUpperCase() || ''
     const locations = await getLocations(supabase)
     const locationIds = locations.map((l) => l.id)
 
     const [{ data: allZones }, { data: allShelves }] = locationIds.length > 0
       ? await Promise.all([
           supabase.from('location_zones').select('id, location_id').in('location_id', locationIds),
-          supabase.from('shelves').select('id, location_id').in('location_id', locationIds).eq('is_active', true),
+          supabase
+            .from('shelves')
+            .select('id, location_id, coordinate, barcode')
+            .in('location_id', locationIds)
+            .eq('is_active', true),
         ])
       : [{ data: [] as any[] }, { data: [] as any[] }]
 
@@ -120,16 +125,32 @@ export async function GET(req: NextRequest) {
       zoneCounts.set(z.location_id, (zoneCounts.get(z.location_id) || 0) + 1)
     }
     const shelfCounts = new Map<string, number>()
+    const matchedShelfByLoc = new Map<string, { id: string; coordinate: string }>()
     for (const s of allShelves || []) {
       shelfCounts.set(s.location_id, (shelfCounts.get(s.location_id) || 0) + 1)
+      if (
+        shelfQuery &&
+        !matchedShelfByLoc.has(s.location_id) &&
+        (String(s.coordinate || '').toUpperCase() === shelfQuery ||
+          String(s.barcode || '').toUpperCase() === shelfQuery ||
+          String(s.barcode || '').toUpperCase() === `LOC-${shelfQuery}`)
+      ) {
+        matchedShelfByLoc.set(s.location_id, { id: s.id, coordinate: s.coordinate })
+      }
     }
 
-    const detailed = locations.map((loc) => ({
-      ...loc,
-      zoneCount: zoneCounts.get(loc.id) || 0,
-      shelfCount: shelfCounts.get(loc.id) || 0,
-    }))
-    return NextResponse.json({ locations: detailed }, { status: 200 })
+    const detailed = locations.map((loc) => {
+      const matched = matchedShelfByLoc.get(loc.id)
+      return {
+        ...loc,
+        zoneCount: zoneCounts.get(loc.id) || 0,
+        shelfCount: shelfCounts.get(loc.id) || 0,
+        ...(matched
+          ? { matchingShelfId: matched.id, matchingShelfCoordinate: matched.coordinate }
+          : {}),
+      }
+    })
+    return NextResponse.json({ success: true, locations: detailed }, { status: 200 })
   } catch (err: any) {
     return NextResponse.json({ error: err?.message || 'Failed to list locations' }, { status: 500 })
   }
@@ -173,11 +194,23 @@ export async function POST(req: NextRequest) {
       code: z.code,
       name: z.name,
       type: z.type,
+      zone_type: z.type,
       is_active: true,
       created_at: new Date().toISOString(),
     }))
 
-    await supabase.from('location_zones').insert(zoneInserts as any)
+    const { error: zonesErr } = await supabase.from('location_zones').insert(zoneInserts as any)
+    if (zonesErr) {
+      console.error('[locations] Failed to auto-provision default zones:', zonesErr)
+      return NextResponse.json(
+        {
+          success: true,
+          location: newLoc,
+          warning: `Location created, but default zones failed to provision: ${zonesErr.message}`,
+        },
+        { status: 201 }
+      )
+    }
 
     return NextResponse.json({ success: true, location: newLoc }, { status: 201 })
   } catch (err: any) {

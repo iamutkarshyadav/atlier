@@ -1,6 +1,6 @@
 'use client'
 
-import React, { useEffect, useState, useMemo } from 'react'
+import React, { Suspense, useEffect, useState, useMemo } from 'react'
 import Link from 'next/link'
 import { useParams, useRouter, useSearchParams } from 'next/navigation'
 import {
@@ -96,6 +96,20 @@ const BIN_ROLE_STYLES: Record<BinRole, string> = {
 }
 
 export default function LocationShelvesWmsPage() {
+  return (
+    <Suspense
+      fallback={
+        <div className="p-8 text-xs font-mono text-zinc-500">
+          Loading shelf-level WMS topology...
+        </div>
+      }
+    >
+      <LocationShelvesWmsContent />
+    </Suspense>
+  )
+}
+
+function LocationShelvesWmsContent() {
   const params = useParams()
   const router = useRouter()
   const locationId = params?.id as string

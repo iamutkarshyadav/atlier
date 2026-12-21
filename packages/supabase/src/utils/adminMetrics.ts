@@ -18,6 +18,8 @@ export interface AdminMetricsSummary {
   pendingTransfersCount: number
   openPoCount: number
   pendingReviewsCount: number
+  msmeUrgentCount: number
+  exceptionCount: number
 }
 
 export type AdminAlertSeverity = 'critical' | 'warning' | 'info' | 'live'
@@ -35,6 +37,8 @@ export interface AdminNotificationAlert {
     | 'transfers'
     | 'reviews'
     | 'pos'
+    | 'accounts_payable'
+    | 'exceptions'
   severity: AdminAlertSeverity
   title: string
   detail: string
@@ -56,6 +60,8 @@ export const EMPTY_ADMIN_METRICS: AdminMetricsSummary = {
   pendingTransfersCount: 0,
   openPoCount: 0,
   pendingReviewsCount: 0,
+  msmeUrgentCount: 0,
+  exceptionCount: 0,
 }
 
 /**
@@ -184,6 +190,30 @@ export function buildAdminNotificationAlerts(
       detail: 'Awaiting moderation approval before appearing on Storefront',
       count: metrics.pendingReviewsCount,
       href: '/reviews',
+    })
+  }
+
+  if (metrics.exceptionCount > 0) {
+    alerts.push({
+      id: 'sla-exceptions',
+      category: 'exceptions',
+      severity: 'critical',
+      title: `${metrics.exceptionCount} Active SLA Exception${metrics.exceptionCount === 1 ? '' : 's'}`,
+      detail: 'Review stalled waves, Bolt SLA alerts, late ASNs, or GST retries',
+      count: metrics.exceptionCount,
+      href: '/exceptions',
+    })
+  }
+
+  if (metrics.msmeUrgentCount > 0) {
+    alerts.push({
+      id: 'msme-urgent',
+      category: 'accounts_payable',
+      severity: 'warning',
+      title: `${metrics.msmeUrgentCount} MSME Sec 43B(h) Payable${metrics.msmeUrgentCount === 1 ? '' : 's'} Due`,
+      detail: 'Overdue or due within 7 days — review on Accounts Payable Desk',
+      count: metrics.msmeUrgentCount,
+      href: '/accounts-payable?msmeOnly=true',
     })
   }
 
