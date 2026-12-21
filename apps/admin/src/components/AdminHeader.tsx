@@ -15,8 +15,6 @@ import {
   Store,
   X,
   Type,
-  Sun,
-  Moon,
   Package,
   Layers,
   ArrowRight,
@@ -29,7 +27,6 @@ import {
 } from 'lucide-react'
 import { createBrowserClient } from '@repo/supabase/browser'
 import { useLocation } from '@/context/LocationContext'
-import { useTheme } from '@/context/ThemeContext'
 import { useAdminMetrics } from '@/context/AdminMetricsContext'
 import { useBarcodeScanner } from '@/lib/useBarcodeScanner'
 import { StatusBadge } from '@/components/ui/StatusBadge'
@@ -61,7 +58,6 @@ const AVAILABLE_FONTS = [
 export function AdminHeader() {
   const router = useRouter()
   const { locations, activeLocation, setActiveLocation, activeLocationCode } = useLocation()
-  const { toggleTheme, isLight } = useTheme()
   const { alerts, totalAlertCount, isRefreshing, lastUpdatedAt, refreshMetrics } = useAdminMetrics()
 
   const [staffName, setStaffName] = useState('Staff Operator')
@@ -359,103 +355,132 @@ export function AdminHeader() {
     router.refresh()
   }
 
+  const staffInitials = (staffName || 'SO')
+    .split(/\s+/)
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((p) => p[0]?.toUpperCase() || '')
+    .join('') || 'ST'
+
   return (
     <>
-      <header className="h-12 border-b border-chrome-800 bg-chrome-950 px-4 flex items-center justify-between gap-4 select-none shrink-0 z-30">
-        {/* Left: Location Selector Dropdown */}
-        <div className="flex items-center gap-3 relative" ref={dropdownRef}>
+      <header className="h-16 border-b border-chrome-800 bg-chrome-900 px-4 sm:px-6 flex items-center justify-between gap-4 select-none shrink-0 z-30">
+        {/* Left: Refined Operational Node Switcher */}
+        <div className="flex items-center gap-3 relative shrink-0" ref={dropdownRef}>
           <button
+            type="button"
             onClick={() => setLocationDropdownOpen((prev) => !prev)}
-            className="flex items-center gap-2 px-2.5 py-1 bg-chrome-900 hover:bg-chrome-850 border border-chrome-800 text-xs font-mono text-zinc-200 transition-colors"
+            className="h-10 flex items-center gap-2.5 pl-2.5 pr-3 rounded-xl bg-chrome-950 hover:bg-chrome-850 border border-chrome-800 hover:border-chrome-750 text-xs text-zinc-100 transition-all shadow-sm"
           >
-            <MapPin className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-            <span className="font-semibold">{activeLocationCode}</span>
-            <span className="text-zinc-500 hidden md:inline">
-              — {activeLocation === 'ALL' ? 'Global ATP' : activeLocation.name}
+            <span className="w-6 h-6 rounded-lg bg-emerald-950/60 border border-emerald-700/60 flex items-center justify-center shrink-0">
+              <MapPin className="w-3.5 h-3.5 text-emerald-400" />
             </span>
-            <ChevronDown className="w-3 h-3 text-zinc-500 ml-1" />
+            <div className="flex items-center gap-1.5 min-w-0">
+              <span className="font-bold tracking-wide text-zinc-100">{activeLocationCode}</span>
+              <span className="text-zinc-400 hidden lg:inline truncate max-w-[140px]">
+                {activeLocation === 'ALL' ? 'Global ATP' : activeLocation.name}
+              </span>
+            </div>
+            <ChevronDown
+              className={`w-3.5 h-3.5 text-zinc-400 ml-0.5 transition-transform duration-150 ${
+                locationDropdownOpen ? 'rotate-180' : ''
+              }`}
+            />
           </button>
 
           {locationDropdownOpen && (
-            <div className="absolute top-10 left-0 w-80 bg-chrome-900 border border-chrome-750 shadow-2xl py-1 z-50 font-mono text-xs">
-              <div className="px-3 py-1.5 text-3xs uppercase tracking-wider text-zinc-500 border-b border-chrome-800 font-semibold">
+            <div className="absolute top-12 left-0 w-80 rounded-xl bg-chrome-900 border border-chrome-750 shadow-2xl py-1.5 z-50 text-xs overflow-hidden">
+              <div className="px-3.5 py-2 text-3xs uppercase tracking-wider text-zinc-400 border-b border-chrome-800 font-bold">
                 Switch Operational Node
               </div>
-              <button
-                onClick={() => {
-                  setActiveLocation('ALL')
-                  setLocationDropdownOpen(false)
-                }}
-                className={`w-full text-left px-3 py-2 flex items-center justify-between hover:bg-chrome-800 transition-colors ${
-                  activeLocation === 'ALL' ? 'bg-chrome-850 text-emerald-400 font-semibold' : 'text-zinc-300'
-                }`}
-              >
-                <div className="flex items-center gap-2">
-                  <Warehouse className="w-3.5 h-3.5 text-zinc-400" />
-                  <span>ALL — Global Aggregate ATP</span>
-                </div>
-                {activeLocation === 'ALL' && <span className="text-emerald-400 text-2xs">ACTIVE</span>}
-              </button>
+              <div className="p-1.5 space-y-0.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveLocation('ALL')
+                    setLocationDropdownOpen(false)
+                  }}
+                  className={`w-full text-left px-3 py-2.5 rounded-lg flex items-center justify-between transition-colors ${
+                    activeLocation === 'ALL'
+                      ? 'bg-emerald-950/50 border border-emerald-700/60 text-emerald-300 font-bold'
+                      : 'border border-transparent text-zinc-200 hover:bg-chrome-850'
+                  }`}
+                >
+                  <div className="flex items-center gap-2.5">
+                    <Warehouse className="w-4 h-4 text-emerald-400 shrink-0" />
+                    <span>ALL — Global Aggregate ATP</span>
+                  </div>
+                  {activeLocation === 'ALL' && <span className="text-3xs font-bold uppercase">Active</span>}
+                </button>
 
-              {locations.map((loc) => {
-                const isSelected = activeLocation !== 'ALL' && activeLocation.id === loc.id
-                return (
-                  <button
-                    key={loc.id}
-                    onClick={() => {
-                      setActiveLocation(loc)
-                      setLocationDropdownOpen(false)
-                    }}
-                    className={`w-full text-left px-3 py-2 flex items-center justify-between hover:bg-chrome-800 transition-colors ${
-                      isSelected ? 'bg-chrome-850 text-emerald-400 font-semibold' : 'text-zinc-300'
-                    }`}
-                  >
-                    <div className="flex flex-col">
-                      <div className="flex items-center gap-2">
-                        {loc.type === 'warehouse' ? (
-                          <Warehouse className="w-3.5 h-3.5 text-zinc-400" />
-                        ) : (
-                          <Store className="w-3.5 h-3.5 text-zinc-400" />
-                        )}
-                        <span className="font-semibold text-zinc-100">{loc.code}</span>
-                        <span className="text-zinc-400 text-2xs uppercase">[{loc.type}]</span>
+                {locations.map((loc) => {
+                  const isSelected = activeLocation !== 'ALL' && activeLocation.id === loc.id
+                  return (
+                    <button
+                      key={loc.id}
+                      type="button"
+                      onClick={() => {
+                        setActiveLocation(loc)
+                        setLocationDropdownOpen(false)
+                      }}
+                      className={`w-full text-left px-3 py-2.5 rounded-lg flex items-center justify-between transition-colors ${
+                        isSelected
+                          ? 'bg-emerald-950/50 border border-emerald-700/60 text-emerald-300 font-bold'
+                          : 'border border-transparent text-zinc-200 hover:bg-chrome-850'
+                      }`}
+                    >
+                      <div className="flex flex-col min-w-0">
+                        <div className="flex items-center gap-2">
+                          {loc.type === 'warehouse' ? (
+                            <Warehouse className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+                          ) : (
+                            <Store className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                          )}
+                          <span className="font-bold text-zinc-100">{loc.code}</span>
+                          <span className="text-3xs uppercase px-1.5 py-0.5 rounded bg-chrome-950 border border-chrome-800 text-zinc-400">
+                            {loc.type}
+                          </span>
+                        </div>
+                        <span className="text-3xs text-zinc-400 pl-5.5 truncate max-w-[210px] mt-0.5">
+                          {loc.name}
+                        </span>
                       </div>
-                      <span className="text-3xs text-zinc-500 pl-5.5 truncate max-w-[240px]">{loc.name}</span>
-                    </div>
-                    {isSelected && <span className="text-emerald-400 text-2xs">ACTIVE</span>}
-                  </button>
-                )
-              })}
+                      {isSelected && <span className="text-3xs font-bold uppercase">Active</span>}
+                    </button>
+                  )
+                })}
+              </div>
             </div>
           )}
         </div>
 
-        {/* Center: Command Palette Trigger */}
-        <div className="flex-1 max-w-md hidden sm:block">
+        {/* Center: Command Palette & Hardware Scanner Trigger */}
+        <div className="flex-1 max-w-lg hidden sm:block">
           <button
+            type="button"
             onClick={() => setPaletteOpen(true)}
-            className="w-full flex items-center justify-between px-3 py-1.5 bg-chrome-900 hover:bg-chrome-850 border border-chrome-800 text-xs font-mono text-zinc-400 transition-colors"
+            className="w-full h-10 flex items-center justify-between px-3.5 rounded-xl bg-chrome-950 hover:bg-chrome-850 border border-chrome-800 hover:border-chrome-750 text-xs text-zinc-400 transition-all shadow-sm"
           >
-            <div className="flex items-center gap-2 truncate">
-              <Search className="w-3.5 h-3.5 text-zinc-500 shrink-0" />
-              <span className="text-zinc-500 truncate">
-                Scan barcode, SKU, Shelf (<span className="text-zinc-400">LOC-</span>), Order #...
+            <div className="flex items-center gap-2.5 truncate">
+              <Search className="w-4 h-4 text-zinc-400 shrink-0" />
+              <span className="truncate">
+                Search or scan barcode, SKU, shelf <span className="font-semibold text-zinc-300">LOC-</span>, order #...
               </span>
             </div>
-            <kbd className="hidden lg:inline-block px-1.5 py-0.5 text-3xs font-mono bg-chrome-950 text-zinc-400 border border-chrome-800">
+            <kbd className="hidden lg:inline-flex items-center px-2 py-0.5 rounded-md text-3xs font-bold bg-chrome-900 text-zinc-300 border border-chrome-750">
               ⌘K
             </kbd>
           </button>
         </div>
 
-        {/* Right: Live Operations Notification Center, Staff Profile & Session Actions */}
-        <div className="flex items-center gap-3">
+        {/* Right: Clean Utility Cluster (Alerts • Typography • Profile) */}
+        <div className="flex items-center gap-2 shrink-0">
           {/* Live Operations Notification Center */}
           <div className="relative" ref={notifDropdownRef}>
             <button
               type="button"
               onClick={() => setNotificationsOpen((prev) => !prev)}
-              className="relative p-1.5 text-zinc-300 hover:text-white hover:bg-chrome-900 transition-colors border border-chrome-800 bg-chrome-900/60 rounded flex items-center gap-1.5"
+              className="relative h-10 px-2.5 rounded-xl text-zinc-200 hover:bg-chrome-850 transition-all border border-chrome-800 bg-chrome-950 flex items-center gap-1.5 shadow-sm"
               title={
                 totalAlertCount > 0
                   ? `${totalAlertCount} active operational alert(s) (${activeLocationCode})`
@@ -463,16 +488,16 @@ export function AdminHeader() {
               }
               aria-label="Live Operational Alerts"
             >
-              <Bell className="w-3.5 h-3.5 text-zinc-300" />
+              <Bell className="w-4 h-4 text-zinc-300" />
               {totalAlertCount > 0 && (
                 <>
-                  <span className="text-2xs font-mono font-bold px-1.5 py-0.2 rounded-full bg-rose-950/70 text-rose-300 border border-rose-800/70 tabular-nums leading-tight">
+                  <span className="text-3xs font-bold px-1.5 py-0.5 rounded-full bg-rose-950/70 text-rose-300 border border-rose-700/70 tabular-nums leading-none">
                     {totalAlertCount > 99 ? '99+' : totalAlertCount}
                   </span>
                   {alerts.some((a) => a.severity === 'critical' || a.severity === 'live') && (
-                    <span className="relative flex h-1.5 w-1.5">
+                    <span className="relative flex h-2 w-2">
                       <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
-                      <span className="relative inline-flex rounded-full h-1.5 w-1.5 bg-emerald-500" />
+                      <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500" />
                     </span>
                   )}
                 </>
@@ -480,13 +505,13 @@ export function AdminHeader() {
             </button>
 
             {notificationsOpen && (
-              <div className="absolute right-0 top-full mt-1.5 w-80 sm:w-96 bg-chrome-900 border border-chrome-750 shadow-2xl z-50 font-mono text-xs">
-                <div className="px-3 py-2 border-b border-chrome-800 bg-chrome-950 flex items-center justify-between">
+              <div className="absolute right-0 top-full mt-2 w-80 sm:w-96 rounded-xl bg-chrome-900 border border-chrome-750 shadow-2xl z-50 text-xs overflow-hidden">
+                <div className="px-4 py-3 border-b border-chrome-800 bg-chrome-950 flex items-center justify-between">
                   <div>
-                    <div className="text-3xs uppercase tracking-wider text-zinc-300 font-bold">
-                      Live Operational Alerts &bull; {activeLocationCode}
+                    <div className="text-3xs uppercase tracking-wider text-zinc-200 font-bold">
+                      Operational Alerts • {activeLocationCode}
                     </div>
-                    <div className="text-[10px] text-zinc-500">
+                    <div className="text-3xs text-zinc-400 mt-0.5">
                       {lastUpdatedAt
                         ? `Synced ${new Date(lastUpdatedAt).toLocaleTimeString([], {
                             hour: '2-digit',
@@ -499,23 +524,23 @@ export function AdminHeader() {
                   <button
                     type="button"
                     onClick={() => refreshMetrics()}
-                    className="p-1 text-zinc-400 hover:text-white hover:bg-chrome-850 rounded transition-colors"
+                    className="p-1.5 rounded-lg text-zinc-400 hover:text-zinc-100 hover:bg-chrome-850 transition-colors"
                     title="Refresh live alerts"
                   >
-                    <RefreshCw className={`w-3.5 h-3.5 ${isRefreshing ? 'animate-spin text-emerald-400' : ''}`} />
+                    <RefreshCw className={`w-4 h-4 ${isRefreshing ? 'animate-spin text-emerald-400' : ''}`} />
                   </button>
                 </div>
 
                 {alerts.length === 0 ? (
-                  <div className="px-4 py-8 text-center text-zinc-400 space-y-1">
-                    <CheckCircle2 className="w-5 h-5 text-emerald-400 mx-auto" />
-                    <div className="text-xs font-semibold text-zinc-200">All Operations Clear</div>
-                    <div className="text-[11px] text-zinc-500">
+                  <div className="px-4 py-8 text-center text-zinc-400 space-y-1.5">
+                    <CheckCircle2 className="w-6 h-6 text-emerald-400 mx-auto" />
+                    <div className="text-xs font-bold text-zinc-100">All Operations Clear</div>
+                    <div className="text-2xs text-zinc-400">
                       Zero pending orders, transfers, low-stock items, or holds for {activeLocationCode}.
                     </div>
                   </div>
                 ) : (
-                  <div className="max-h-80 overflow-y-auto divide-y divide-chrome-800">
+                  <div className="max-h-80 overflow-y-auto sidebar-scroller divide-y divide-chrome-800">
                     {alerts.map((alert) => {
                       const dotClass =
                         alert.severity === 'critical'
@@ -528,11 +553,11 @@ export function AdminHeader() {
 
                       const badgeClass =
                         alert.severity === 'critical'
-                          ? 'bg-rose-950/70 text-rose-300 border-rose-800/70'
+                          ? 'bg-rose-950/70 text-rose-300 border-rose-700/70'
                           : alert.severity === 'warning'
-                            ? 'bg-amber-950/70 text-amber-300 border-amber-800/70'
+                            ? 'bg-amber-950/70 text-amber-300 border-amber-700/70'
                             : alert.severity === 'live'
-                              ? 'bg-emerald-950/70 text-emerald-300 border-emerald-800/70'
+                              ? 'bg-emerald-950/70 text-emerald-300 border-emerald-700/70'
                               : 'bg-zinc-800 text-zinc-300 border-zinc-700'
 
                       return (
@@ -543,21 +568,21 @@ export function AdminHeader() {
                             setNotificationsOpen(false)
                             router.push(alert.href)
                           }}
-                          className="w-full text-left px-3 py-2.5 hover:bg-chrome-850 transition-colors flex items-start justify-between gap-3"
+                          className="w-full text-left px-4 py-3 hover:bg-chrome-850 transition-colors flex items-start justify-between gap-3"
                         >
                           <div className="flex items-start gap-2.5 min-w-0">
-                            <span className={`w-2 h-2 rounded-full mt-1 shrink-0 ${dotClass}`} />
+                            <span className={`w-2 h-2 rounded-full mt-1.5 shrink-0 ${dotClass}`} />
                             <div className="min-w-0">
-                              <div className="text-xs font-semibold text-zinc-100 truncate">
+                              <div className="text-xs font-bold text-zinc-100 truncate">
                                 {alert.title}
                               </div>
-                              <div className="text-[11px] font-sans text-zinc-400 truncate mt-0.5">
+                              <div className="text-2xs text-zinc-400 truncate mt-0.5">
                                 {alert.detail}
                               </div>
                             </div>
                           </div>
                           <span
-                            className={`px-1.5 py-0.5 text-2xs font-bold border rounded-full shrink-0 tabular-nums ${badgeClass}`}
+                            className={`px-2 py-0.5 text-3xs font-bold border rounded-full shrink-0 tabular-nums ${badgeClass}`}
                           >
                             {alert.count > 99 ? '99+' : alert.count}
                           </span>
@@ -570,33 +595,24 @@ export function AdminHeader() {
             )}
           </div>
 
-          <div className="flex items-center gap-2 text-xs font-mono">
-            <div className="hidden md:flex flex-col text-right leading-tight">
-              <span className="text-zinc-200 font-semibold truncate max-w-[150px]">{staffName}</span>
-              <span className="text-3xs text-zinc-500 truncate max-w-[150px]">{staffEmail}</span>
-            </div>
-            <StatusBadge variant={staffRole} className="font-mono">
-              {formatRoleLabel(staffRole)}
-            </StatusBadge>
-          </div>
-
-          {/* Font Typography Selector */}
+          {/* Typography & Text Size Selector */}
           <div className="relative" ref={fontDropdownRef}>
             <button
+              type="button"
               onClick={() => setFontDropdownOpen(!fontDropdownOpen)}
-              className="p-1.5 text-zinc-400 hover:text-zinc-100 hover:bg-chrome-900 transition-colors border border-transparent hover:border-chrome-800 rounded flex items-center gap-1"
-              title="Change Admin Font"
-              aria-label="Change Admin Font"
+              className="h-10 w-10 rounded-xl text-zinc-300 hover:text-zinc-100 bg-chrome-950 hover:bg-chrome-850 transition-all border border-chrome-800 flex items-center justify-center shadow-sm"
+              title="Font & Text Size"
+              aria-label="Font and Text Size"
             >
-              <Type className="w-3.5 h-3.5" />
+              <Type className="w-4 h-4" />
             </button>
 
             {fontDropdownOpen && (
-              <div className="absolute right-0 top-full mt-1.5 w-56 bg-chrome-900 border border-chrome-750 shadow-2xl py-1 z-50 text-xs font-sans">
-                <div className="px-3 py-1.5 border-b border-chrome-800 text-3xs font-mono font-semibold uppercase tracking-wider text-zinc-400">
+              <div className="absolute right-0 top-full mt-2 w-60 rounded-xl bg-chrome-900 border border-chrome-750 shadow-2xl py-1.5 z-50 text-xs overflow-hidden">
+                <div className="px-3.5 py-2 border-b border-chrome-800 text-3xs font-bold uppercase tracking-wider text-zinc-400">
                   Text Size
                 </div>
-                <div className="px-2.5 py-2 border-b border-chrome-800 grid grid-cols-3 gap-1">
+                <div className="px-3 py-2.5 border-b border-chrome-800 grid grid-cols-3 gap-1.5">
                   {(
                     [
                       { id: 'compact', label: 'A-', title: 'Compact (14.5px)' },
@@ -609,63 +625,68 @@ export function AdminHeader() {
                       type="button"
                       onClick={() => handleSelectTextSize(opt.id)}
                       title={opt.title}
-                      className={`py-1 px-2 text-2xs border transition-colors font-semibold ${
+                      className={`py-1.5 px-2 rounded-lg text-2xs border transition-colors font-bold ${
                         textSize === opt.id
                           ? 'bg-emerald-500 text-zinc-950 border-emerald-400'
-                          : 'bg-chrome-950 text-zinc-300 border-chrome-800 hover:bg-chrome-850'
+                          : 'bg-chrome-950 text-zinc-200 border-chrome-800 hover:bg-chrome-850'
                       }`}
                     >
                       {opt.label}
                     </button>
                   ))}
                 </div>
-                <div className="px-3 py-1.5 border-b border-chrome-800 text-3xs font-mono font-semibold uppercase tracking-wider text-zinc-400">
-                  Select Typography
+                <div className="px-3.5 py-2 border-b border-chrome-800 text-3xs font-bold uppercase tracking-wider text-zinc-400">
+                  Font Family
                 </div>
-                {AVAILABLE_FONTS.map((font) => {
-                  const isSelected = selectedFont === font.id
-                  return (
-                    <button
-                      key={font.id}
-                      onClick={() => handleSelectFont(font.id)}
-                      className={`w-full text-left px-3 py-1.5 flex items-center justify-between transition-colors ${
-                        isSelected
-                          ? 'bg-chrome-850 text-emerald-400 font-semibold'
-                          : 'text-zinc-300 hover:bg-chrome-850 hover:text-zinc-100'
-                      }`}
-                      style={{ fontFamily: font.family }}
-                    >
-                      <span className="text-xs">{font.name}</span>
-                      {isSelected && <span className="text-3xs font-mono text-emerald-400">✓</span>}
-                    </button>
-                  )
-                })}
+                <div className="p-1.5 space-y-0.5">
+                  {AVAILABLE_FONTS.map((font) => {
+                    const isSelected = selectedFont === font.id
+                    return (
+                      <button
+                        key={font.id}
+                        type="button"
+                        onClick={() => handleSelectFont(font.id)}
+                        className={`w-full text-left px-3 py-2 rounded-lg flex items-center justify-between transition-colors ${
+                          isSelected
+                            ? 'bg-emerald-950/50 text-emerald-300 font-bold'
+                            : 'text-zinc-200 hover:bg-chrome-850'
+                        }`}
+                        style={{ fontFamily: font.family }}
+                      >
+                        <span className="text-xs">{font.name}</span>
+                        {isSelected && <span className="text-3xs text-emerald-400">✓</span>}
+                      </button>
+                    )
+                  })}
+                </div>
               </div>
             )}
           </div>
 
-          {/* Light / Dark Mode Toggle */}
-          <button
-            onClick={toggleTheme}
-            className="p-1.5 text-zinc-400 hover:text-zinc-100 hover:bg-chrome-900 transition-colors border border-transparent hover:border-chrome-800 rounded flex items-center gap-1"
-            title={isLight ? 'Switch to Dark Theme' : 'Switch to Light Theme'}
-            aria-label={isLight ? 'Switch to Dark Theme' : 'Switch to Light Theme'}
-          >
-            {isLight ? (
-              <Moon className="w-3.5 h-3.5 text-amber-500" />
-            ) : (
-              <Sun className="w-3.5 h-3.5 text-amber-400" />
-            )}
-          </button>
+          <div className="h-6 w-px bg-chrome-800 mx-1 hidden md:block" />
 
-          <button
-            onClick={handleSignOut}
-            className="p-1.5 text-zinc-400 hover:text-rose-400 hover:bg-chrome-900 transition-colors border border-transparent hover:border-chrome-800 rounded"
-            title="Sign Out"
-            aria-label="Sign Out"
-          >
-            <LogOut className="w-3.5 h-3.5" />
-          </button>
+          {/* Staff Identity Pill (Theme & Sign-Out live in the sidebar dock) */}
+          <div className="flex items-center gap-2.5 pl-1.5 pr-2.5 py-1 rounded-xl bg-chrome-950 border border-chrome-800 shadow-sm">
+            <span
+              className="w-7 h-7 rounded-lg shrink-0 flex items-center justify-center text-3xs font-extrabold text-white shadow-sm"
+              style={{
+                background: 'linear-gradient(135deg, #059669 0%, #0d9488 100%)',
+              }}
+            >
+              {staffInitials}
+            </span>
+            <div className="hidden md:flex flex-col leading-tight min-w-0">
+              <span className="text-2xs font-bold text-zinc-100 truncate max-w-[130px]">
+                {staffName}
+              </span>
+              <span className="text-3xs text-zinc-400 truncate max-w-[130px]">
+                {formatRoleLabel(staffRole)}
+              </span>
+            </div>
+            <StatusBadge variant={staffRole} className="md:hidden">
+              {formatRoleLabel(staffRole)}
+            </StatusBadge>
+          </div>
         </div>
       </header>
 

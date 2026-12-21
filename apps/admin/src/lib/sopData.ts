@@ -110,6 +110,7 @@ export const FIRST_TIME_SETUP_IDS: string[] = [
   'categories',
   'suppliers',
   'inbound-intake',
+  'ai-media-studio',
   'storefront-publish',
   'barcodes',
   'orders-fulfillment',
@@ -379,8 +380,84 @@ export const SOP_GUIDES: SopGuide[] = [
         answer: 'If you ordered 100 kurtas and the truck only brought 60 today and 40 next week, Split-GRN lets you receive 60 today and keep the PO open for the remaining 40.',
       },
     ],
-    nextGuideId: 'storefront-publish',
+    nextGuideId: 'ai-media-studio',
     keywords: ['inbound', 'intake', 'first order', 'po', 'purchase order', 'grn', 'split grn', 'asn', 'receipt', 'wac', 'vendor direct', 'freight', 'landed cost'],
+  },
+  {
+    id: 'ai-media-studio',
+    category: 'start_here',
+    title: 'AI Media Studio: Drop Photo Folders & Generate Studio Assets',
+    shortTitle: 'AI Media Studio',
+    route: '/media-studio',
+    routeLabel: 'Open AI Media Studio',
+    timeEstimate: '4 min',
+    difficulty: 'Easy',
+    emoji: 'A',
+    summary:
+      'Drag entire folders of raw garment photos from your computer, assign them to inventory items, draft product copy with AI, and generate editorial studio photos before publishing.',
+    analogy:
+      'A digital photo studio and copywriter right inside your admin panel — drop messy vendor photos in one side, get polished boutique descriptions and model shots out the other.',
+    whenToUse: 'After receiving new stock on the Inbound Desk, before publishing products in Storefront Inventory, or when refreshing photos/copy on existing items.',
+    prerequisites: [
+      { guideId: 'inbound-intake', label: 'Received Inventory Item' },
+    ],
+    steps: [
+      {
+        id: 'ai-1',
+        title: 'Stage 1 — Drop Folders in Vault & Folders',
+        action:
+          'Open AI Media Studio and drag an entire folder (including subfolders) of garment photos anywhere onto the screen — or click "Drop / Import Folder". Nested folders recreate automatically and duplicate photos are skipped via SHA-256 checks.',
+        whereToClick: 'Sidebar → AI Media Studio → 1. Vault & Folders',
+        tip: 'Supported formats: JPEG, PNG, WebP & AVIF (up to 10 MB per photo).',
+      },
+      {
+        id: 'ai-2',
+        title: 'Pick your Active Inventory Item & assign photos',
+        action:
+          'Use the searchable Active Inventory Item bar at the top to choose a [DRAFT] or [LIVE] garment. Select one or more photos in the grid — a floating bar slides up at the bottom. Click "Assign to Item" to link them.',
+        whereToClick: 'Floating Bottom Bar → Assign to Item',
+      },
+      {
+        id: 'ai-3',
+        title: 'Stage 2 — Generate Product Copy',
+        action:
+          'Switch to "2. AI Copywriter". Add optional tone notes, then click "Generate Product Copy". Review the draft title, editorial description, material, edition tag, occasion tags, and suggested HSN code. Tick the fields you want and press "Apply Selected Fields to Product".',
+        whereToClick: '2. AI Copywriter → Generate Product Copy → Apply Selected Fields',
+        simpleWhy: 'Nothing overwrites your live product automatically — you always review and approve first.',
+      },
+      {
+        id: 'ai-4',
+        title: 'Stage 3 — Generate Studio Photos & Approve',
+        action:
+          'Switch to "3. AI Photo Studio". Choose from 6 fashion presets (Editorial Indian Model, Architectural Lookbook, Ghost Mannequin Studio, Luxury Flat-Lay Drape, Macro Weave Detail, or Pure E-Commerce Backdrop), pick aspect ratio (3:4, 4:5, 1:1), and click "Generate Studio Photo". Compare Before vs After side-by-side, then click "Add to Product Gallery" or "Approve & Set as Primary Photo".',
+        whereToClick: '3. AI Photo Studio → Generate Studio Photo → Approve & Set as Primary Photo',
+      },
+      {
+        id: 'ai-5',
+        title: 'Stage 4 — Monitor Activity, Test Mode & Gemini Keys',
+        action:
+          'Switch to "4. Activity & Keys" to view daily quota usage, job logs, and provider status. By default, AI_TEST_MODE=true runs safely at zero cost with realistic previews. When ready for live Gemini output, add GEMINI_API_KEY to apps/admin/.env.local and set AI_TEST_MODE=false.',
+        whereToClick: '4. Activity & Keys',
+        warning: 'Run migration packages/supabase/migrations/20261224_ai_media_studio.sql in Supabase SQL Editor once so folders, assets, and job history persist.',
+      },
+    ],
+    verifyChecks: [
+      'Dropped folders appear in the left Library Folders tree with accurate photo counts.',
+      'Approved AI photos appear inside the product gallery on Storefront Inventory and persist on reload.',
+      'Applied copy fields (Title, Description, Material, HSN) appear immediately on the product edit page.',
+    ],
+    faqs: [
+      {
+        question: 'Can I swap Gemini for another image provider later?',
+        answer: 'Yes! Text (AI_TEXT_PROVIDER) and images (AI_IMAGE_PROVIDER) are configured separately in .env.local so you can plug in another provider anytime without changing the UI.',
+      },
+      {
+        question: 'Does AI Media Studio work without spending API credits?',
+        answer: 'Yes — while AI_TEST_MODE=true, both Copywriter and Photo Studio run free offline simulations so your team can practice the entire flow first.',
+      },
+    ],
+    nextGuideId: 'storefront-publish',
+    keywords: ['ai', 'media studio', 'folder', 'drag and drop', 'gemini', 'copywriter', 'photo studio', 'preset', 'studio photos', 'sample', 'raw', 'test mode', 'sha256', 'approve'],
   },
   {
     id: 'storefront-publish',
@@ -547,13 +624,15 @@ export const SOP_GUIDES: SopGuide[] = [
       },
       {
         id: 'dash-2',
-        title: 'Check the trend charts and KPI cards',
-        action: 'Review revenue, orders placed, and fulfillment activity. Use the top header hub selector to inspect a single store or ALL stores together.',
+        title: 'Navigate effortlessly with the redesigned Sidebar & Top Bar',
+        action:
+          'Use "Quick find menu..." in the sidebar to jump straight to any module. Click any group header to collapse/expand sections (collapsed groups still show total pending badge counts). Use the sidebar footer for the Light/Dark theme switcher and Sign Out. In the top bar, use the Node Switcher (ALL / specific hub), ⌘K Search/Scanner, Alerts Bell, and the Typography (T) menu for Font Family + Text Size (A- / A / A+).',
+        tip: 'Press T → A+ in the top header anytime if you want larger, easier-to-read text across the entire app!',
       },
       {
         id: 'dash-3',
-        title: 'Look at the red/amber badges in the sidebar',
-        action: 'Any colored number next to a sidebar item means work is waiting (for example, open orders, exceptions, reviews, or urgent MSME bills).',
+        title: 'Look at the colored badges in the sidebar',
+        action: 'Any colored number next to a sidebar item means work is waiting (open orders, exceptions, reviews, or urgent MSME bills).',
         tip: 'Your daily goal: drive red badges down to zero!',
       },
     ],
@@ -620,54 +699,68 @@ export const SOP_GUIDES: SopGuide[] = [
   {
     id: 'orders-fulfillment',
     category: 'operations',
-    title: 'Step 7: Manage Orders & Download GST Invoice PDFs',
-    shortTitle: 'Orders & Invoices',
+    title: 'Orders, Auto-Routing Pipeline & Ekart Pickup',
+    shortTitle: 'Orders & Auto-Routing',
     route: '/orders',
     routeLabel: 'Open Orders',
     timeEstimate: '3 min',
     difficulty: 'Easy',
     emoji: '7',
     summary:
-      'View every customer order (online, Bolt try-on, or store), track status, check payment details, and download print-ready GST invoice PDFs with QR codes.',
+      'Every order — Online Direct, Bolt 45-min, Offline/POS, and Endless Aisle — lands in one view with its exact Next Step, 1-click Auto-Routing to Outbound Dispatch, Ekart AWB booking, and GST Invoice PDFs.',
     analogy:
-      'The master notebook of every customer purchase — who bought what, where it ships, and the official tax bill.',
-    whenToUse: 'Whenever checking an order status, helping a customer, or printing a tax invoice PDF.',
+      'A smart air-traffic controller for orders: instead of guessing what to do next, each order tells you its next step and moves straight to shelf picking or Ekart pickup in one click.',
+    whenToUse: 'Continuously as orders arrive, when routing batches to Outbound Dispatch, booking Ekart pickups, or downloading GST invoice PDFs.',
     steps: [
       {
         id: 'ord-1',
-        title: 'Open Orders and find the order',
-        action: 'Click "Orders" in the sidebar. Search by order number, customer name, or filter by status.',
-        whereToClick: 'Sidebar → Orders',
+        title: 'Check the 6-Stage Pipeline Strip at the top of Orders',
+        action:
+          'Click any stage card to filter the manifest: 1. New / Unrouted → 2. Pick from Shelf → 3. Pack & Ekart AWB → 4. Pickup / Transit → 5. Delivered → Offline / POS.',
+        whereToClick: 'Sidebar → Orders → Pipeline Stage Cards',
       },
       {
         id: 'ord-2',
-        title: 'Inspect line items, shipping & tax split',
-        action: 'Open an order to check SKU, size, delivery mode, address, and payment status.',
+        title: 'Run 1-click Auto-Route (single or batch)',
+        action:
+          'Click "Auto-Route Ready (N)" to route every pending online order at once — or use the Next Steps Requiring Action queue to advance orders one by one. Auto-routing assigns the best active warehouse hub, moves pending → processing, auto-picks available shelf stock, and books an Ekart AWB for eligible online orders.',
+        whereToClick: 'Orders → Auto-Route Ready (N)',
+        tip: 'Bolt 45-min orders stay routed to Bolt Courier (never Ekart), and POS/offline orders appear under Offline / POS for counter handoff.',
       },
       {
         id: 'ord-3',
-        title: 'Download the Invoice PDF',
-        action: 'Click Download Invoice PDF. If the order already has an active GST E-Invoice (IRN), the PDF automatically prints the IRN, Acknowledgement Number, E-Way Bill Number (if any), and the scannable QR code.',
-        simpleWhy: 'Keeping IRN + QR inside the PDF makes your invoice legally compliant for B2B and transit checks.',
+        title: 'Book Ekart Pickup & monitor AWB status',
+        action:
+          'When items are picked, click "Book Ekart Pickup" to generate the AWB tracking number and schedule pickup. By default, COURIER_TEST_MODE=true generates safe EKART-TEST-* AWBs with zero shipping charges. Add EKART_API_BASE_URL & EKART_API_KEY in apps/admin/.env.local and set COURIER_TEST_MODE=false when going live.',
       },
       {
         id: 'ord-4',
-        title: 'Send ready orders to Outbound Dispatch',
-        action: 'New paid orders automatically queue up in Outbound Dispatch for picking, packing, and shipping.',
+        title: 'Jump to Outbound Dispatch or Download Invoice PDF',
+        action:
+          'Click "Open Outbound Dispatch" for wave picking, packing verification, returns, or quarantine. Expand any order row to download its GST Invoice PDF (automatically includes IRN, Ack No., E-Way Bill No., and scannable QR code when an active E-Invoice exists).',
       },
     ],
     verifyChecks: [
-      'Order details match the customer’s items and payment.',
-      'Generated invoice PDF opens cleanly and includes IRN/QR when an E-Invoice exists.',
+      'Pipeline stage counts match your open orders across Online, Bolt, and Offline/POS.',
+      'Auto-routed online orders receive a hub assignment and Ekart AWB badge.',
+      'Generated invoice PDF opens cleanly and displays IRN/QR when an E-Invoice exists.',
     ],
     faqs: [
       {
+        question: 'Does Auto-Route touch live Ekart shipping before I am ready?',
+        answer: 'No! While COURIER_TEST_MODE=true (the safe default), Ekart bookings generate simulated EKART-TEST-* tracking numbers with zero charges.',
+      },
+      {
+        question: 'What if an order cannot be auto-picked because shelf stock is empty?',
+        answer: 'Auto-Route still assigns the hub and moves the order to processing, then displays a clear note telling you which items need manual shelf pick or stock in Outbound Dispatch.',
+      },
+      {
         question: 'Why don’t I see a QR code on a small customer invoice?',
-        answer: 'QR codes and IRNs only appear on invoices that have an active record in E-Invoices (gst_einvoices). Normal B2C receipts without an IRN still generate a clean tax invoice PDF.',
+        answer: 'QR codes and IRNs only appear on invoices that have an active record in E-Invoices (gst_einvoices). Normal B2C receipts still generate a clean tax invoice PDF.',
       },
     ],
     nextGuideId: 'dispatch',
-    keywords: ['orders', 'invoice', 'pdf', 'qr', 'irn', 'ack', 'ewb', 'customer order', 'fulfillment', 'bill'],
+    keywords: ['orders', 'auto route', 'auto-routing', 'pipeline', 'ekart', 'ecard', 'awb', 'pickup', 'tracking', 'outbound', 'invoice', 'pdf', 'qr', 'irn', 'offline', 'pos', 'courier test mode'],
     cashierVisible: true,
   },
   {
@@ -1653,5 +1746,33 @@ export const SOP_GLOSSARY: GlossaryTerm[] = [
     simpleMeaning: 'Total money one loyal customer has spent with you across all orders.',
     example: 'Shown inside the Customer 360 Drawer.',
     relatedGuideId: 'customers',
+  },
+  {
+    term: 'AWB',
+    fullName: 'Air Waybill Number',
+    simpleMeaning: 'The unique tracking number a shipping partner gives a packed parcel.',
+    example: 'EKART-TEST-ATL1006-4821 generated when booking Ekart pickup.',
+    relatedGuideId: 'orders-fulfillment',
+  },
+  {
+    term: 'Ekart',
+    fullName: 'Ekart Logistics API',
+    simpleMeaning: 'Courier integration that books warehouse pickups, generates AWBs, and tracks delivery.',
+    example: 'Runs safely in COURIER_TEST_MODE=true until live keys are added.',
+    relatedGuideId: 'orders-fulfillment',
+  },
+  {
+    term: 'SHA-256',
+    fullName: 'Duplicate File Fingerprint',
+    simpleMeaning: 'A unique digital fingerprint used to skip duplicate photos if you drop the same folder twice.',
+    example: 'Re-dropping Banarasi-Red skips already uploaded images automatically.',
+    relatedGuideId: 'ai-media-studio',
+  },
+  {
+    term: 'ISR',
+    fullName: 'Instant Storefront Refresh',
+    simpleMeaning: 'Automatically refreshes the customer website right after you approve photos or prices.',
+    example: 'Approving an AI studio photo updates the storefront product page automatically.',
+    relatedGuideId: 'ai-media-studio',
   },
 ]

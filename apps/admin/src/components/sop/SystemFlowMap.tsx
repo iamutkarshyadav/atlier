@@ -108,6 +108,17 @@ const FLOW_NODES: FlowNode[] = [
     accent: 'emerald',
   },
   {
+    id: 'ai_studio',
+    label: 'AI Media Studio',
+    shortDesc: 'Drops photo folders, assigns samples, writes product copy & generates studio shots.',
+    lane: 'inbound',
+    route: '/media-studio',
+    guideId: 'ai-media-studio',
+    lenses: ['all', 'growth'],
+    badge: 'Gemini Ready',
+    accent: 'violet',
+  },
+  {
     id: 'storefront_inv',
     label: 'Storefront Inventory',
     shortDesc: 'Adds studio photos, selling price, MRP, HSN code, and publishes live.',
@@ -152,12 +163,13 @@ const FLOW_NODES: FlowNode[] = [
   },
   {
     id: 'orders',
-    label: 'Orders & Invoice PDF',
-    shortDesc: 'Every customer purchase (online, Bolt, or store) plus printable GST PDF/QR.',
+    label: 'Orders & Auto-Route',
+    shortDesc: 'Online, Bolt & POS orders with 1-click Auto-Route, Ekart AWB & GST PDF/QR.',
     lane: 'sell',
     route: '/orders',
     guideId: 'orders-fulfillment',
     lenses: ['all', 'stock', 'money', 'growth'],
+    badge: 'Ekart Auto',
     accent: 'emerald',
   },
   {
@@ -245,6 +257,8 @@ const FLOW_EDGES: FlowEdge[] = [
   { from: 'categories', to: 'cms_promos', effect: 'Powers collection links on homepage banners and promos.', lenses: ['all', 'growth'] },
   { from: 'suppliers', to: 'inbound', effect: 'Links each PO, ASN, and receipt to the vendor who sent it.', lenses: ['all', 'stock', 'money'] },
   { from: 'suppliers', to: 'accounts_payable', effect: 'Supplies MSME 45-day deadline, GSTIN & payment terms.', lenses: ['all', 'money'] },
+  { from: 'inbound', to: 'ai_studio', effect: 'Newly received items appear as [DRAFT] targets for sample folders & AI assets.', lenses: ['all', 'growth'] },
+  { from: 'ai_studio', to: 'storefront_inv', effect: 'Approved AI copy & studio photos publish straight into product_media & storefront.', lenses: ['all', 'growth'] },
   { from: 'inbound', to: 'storefront_inv', effect: 'Stages received items privately with WAC cost for margin safety.', lenses: ['all', 'stock'] },
   { from: 'inbound', to: 'accounts_payable', effect: 'Creates purchase tax invoices owed to the supplier.', lenses: ['all', 'money'] },
   { from: 'inbound', to: 'ledger', effect: 'Records positive stock additions permanently in the diary.', lenses: ['all', 'stock', 'money'] },
@@ -299,6 +313,18 @@ const RIPPLE_CARDS = [
     outcome: 'Reserves stock, queues Dispatch/Bolt SLA timer, builds Invoice PDF (with IRN + QR), and feeds GSTR-1.',
     color: 'border-cyan-700/60 bg-cyan-950/25',
     tagColor: 'text-cyan-400',
+  },
+  {
+    trigger: 'You drop a folder in AI Media Studio',
+    outcome: 'Subfolders mirror automatically, duplicates are skipped, and AI drafts copy + studio shots ready for 1-click approval.',
+    color: 'border-violet-700/60 bg-violet-950/25',
+    tagColor: 'text-violet-400',
+  },
+  {
+    trigger: 'You click Auto-Route on Orders',
+    outcome: 'Assigns best warehouse hub, auto-picks shelf stock, books Ekart AWB (mock in Test Mode), and routes Bolt/POS cleanly.',
+    color: 'border-emerald-700/60 bg-emerald-950/25',
+    tagColor: 'text-emerald-400',
   },
   {
     trigger: 'Anything runs late or gets stuck',
@@ -361,7 +387,7 @@ export function SystemFlowMap({ onOpenGuide }: { onOpenGuide: (guideId: string) 
   const downstreamIds = useMemo(() => new Set(outgoing.map((x) => x.node.id)), [outgoing])
 
   const lenses: Array<{ id: FlowLens; label: string }> = [
-    { id: 'all', label: 'Complete Map (All 16)' },
+    { id: 'all', label: 'Complete Map (All 17)' },
     { id: 'stock', label: 'Stock & Warehouse Flow' },
     { id: 'money', label: 'Money, Vendor & GST Flow' },
     { id: 'growth', label: 'Storefront & Sales Flow' },

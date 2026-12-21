@@ -1077,9 +1077,10 @@ function FirstSaleFlowDiagram({
     { id: 'categories', label: '2. Category' },
     { id: 'suppliers', label: '3. Vendor' },
     { id: 'inbound-intake', label: '4. Inbound' },
-    { id: 'storefront-publish', label: '5. Publish' },
-    { id: 'barcodes', label: '6. Barcodes' },
-    { id: 'orders-fulfillment', label: '7. First Order' },
+    { id: 'ai-media-studio', label: '5. AI Studio' },
+    { id: 'storefront-publish', label: '6. Publish' },
+    { id: 'barcodes', label: '7. Barcodes' },
+    { id: 'orders-fulfillment', label: '8. Auto-Route Order' },
   ]
   return (
     <div className="bg-chrome-900 border border-chrome-800 p-4 space-y-2.5">

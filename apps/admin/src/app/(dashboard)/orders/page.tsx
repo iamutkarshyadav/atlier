@@ -47,6 +47,9 @@ import {
 } from '@repo/supabase/utils'
 import { ConfirmModal } from '@/components/ui/ConfirmModal'
 import { useLocation } from '@/context/LocationContext'
+import { OrderPipelineStrip } from '@/components/orders/OrderPipelineStrip'
+import { evaluateOrderPipeline } from '@/lib/courier/pipeline'
+import type { CourierRuntimeStatus, PipelineStage } from '@/lib/courier/types'
 
 type ChannelType = 'all' | 'online_direct' | 'bolt_tryon' | 'pos' | 'endless_aisle'
 
@@ -104,6 +107,8 @@ function LuxuryAdminOrdersContent() {
   const [feedback, setFeedback] = useState<string | null>(null)
   const [expandedOrderId, setExpandedOrderId] = useState<string | null>(null)
   const [selectedChannel, setSelectedChannel] = useState<ChannelType>('all')
+  const [pipelineStageFilter, setPipelineStageFilter] = useState<PipelineStage | 'all'>('all')
+  const [courierRuntime, setCourierRuntime] = useState<CourierRuntimeStatus | null>(null)
   const [searchQuery, setSearchQuery] = useState(initialSearchParam)
 
   useEffect(() => {
@@ -127,6 +132,12 @@ function LuxuryAdminOrdersContent() {
         if (data.success && Array.isArray(data.orders)) {
           fetchedOrders = data.orders
         }
+      } catch { }
+
+      try {
+        const pRes = await fetch('/api/admin/orders/pipeline', { cache: 'no-store' })
+        const pData = await pRes.json().catch(() => ({}))
+        if (pData?.runtime) setCourierRuntime(pData.runtime)
       } catch { }
 
       // 2. Fetch couriers via server route and fallback orders
@@ -331,6 +342,12 @@ function LuxuryAdminOrdersContent() {
   // Filtered Orders
   const filteredOrders = useMemo(() => {
     return orders.filter((ord) => {
+      // Pipeline Stage Filter
+      if (pipelineStageFilter !== 'all') {
+        const stageInfo = evaluateOrderPipeline(ord as any)
+        if (stageInfo.stage !== pipelineStageFilter) return false
+      }
+
       // Channel Filter
       if (selectedChannel !== 'all') {
         const ch = getOrderChannel(ord)
@@ -354,7 +371,7 @@ function LuxuryAdminOrdersContent() {
 
       return true
     })
-  }, [orders, selectedChannel, searchQuery])
+  }, [orders, selectedChannel, pipelineStageFilter, searchQuery])
 
   return (
     <div className="space-y-4 font-mono pb-16">
@@ -405,6 +422,20 @@ function LuxuryAdminOrdersContent() {
           </button>
         </div>
       )}
+
+      {/* Unified Orders -> Outbound Auto-Routing & Ekart Pickup Pipeline */}
+      <OrderPipelineStrip
+        orders={orders}
+        runtime={courierRuntime}
+        activeStageFilter={pipelineStageFilter}
+        onStageFilterChange={setPipelineStageFilter}
+        onRefresh={() => loadData(true)}
+        onOrderStatusChange={executeStatusChange}
+        onNotify={(msg) => {
+          setFeedback(msg)
+          setTimeout(() => setFeedback(null), 5000)
+        }}
+      />
 
       {/* Channel Filter Pills & Search Bar */}
       <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-3">
