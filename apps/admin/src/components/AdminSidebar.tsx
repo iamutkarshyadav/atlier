@@ -273,39 +273,72 @@ export function AdminSidebar() {
     >
       <div className="flex flex-col min-h-0 flex-1 overflow-hidden">
         {/* Brand & Header */}
-        <div className="h-12 px-3.5 flex items-center justify-between border-b border-chrome-800 shrink-0">
+        <div className="h-14 px-3.5 flex items-center justify-between border-b border-chrome-800 shrink-0 bg-chrome-900/40">
           {!collapsed ? (
-            <Link href={userRole === 'pos_cashier' ? '/pos' : '/dashboard'} className="flex items-center gap-2">
-              <span className="text-sm font-bold tracking-widest text-zinc-100 font-mono">
-                MAISON TG
+            <Link
+              href={userRole === 'pos_cashier' ? '/pos' : '/dashboard'}
+              className="flex items-center gap-2.5 group min-w-0"
+            >
+              <span
+                className="w-8 h-8 rounded-lg shrink-0 flex items-center justify-center font-bold text-xs tracking-tight text-white shadow-sm ring-1 ring-emerald-400/40 transition-transform group-hover:scale-105"
+                style={{
+                  background:
+                    'linear-gradient(135deg, #059669 0%, #0d9488 55%, #d97706 100%)',
+                }}
+              >
+                TG
               </span>
-              <span className="text-2xs font-mono uppercase bg-chrome-900 text-zinc-400 px-1.5 py-0.5 border border-chrome-800 font-semibold tracking-wider">
-                OMS / WMS
-              </span>
+              <div className="flex flex-col leading-none min-w-0">
+                <div className="flex items-center gap-1">
+                  <span className="text-sm font-extrabold tracking-wider text-zinc-100">
+                    MAISON
+                  </span>
+                  <span className="text-sm font-extrabold tracking-wider text-emerald-500">
+                    TG
+                  </span>
+                </div>
+                <span className="mt-1 text-3xs uppercase font-bold tracking-widest text-amber-400 leading-none">
+                  OMS • WMS
+                </span>
+              </div>
             </Link>
           ) : (
-            <span className="font-mono text-sm text-zinc-100 font-bold mx-auto">TG</span>
+            <Link
+              href={userRole === 'pos_cashier' ? '/pos' : '/dashboard'}
+              className="mx-auto"
+              title="MAISON TG"
+            >
+              <span
+                className="w-8 h-8 rounded-lg flex items-center justify-center font-bold text-xs tracking-tight text-white shadow-sm ring-1 ring-emerald-400/40"
+                style={{
+                  background:
+                    'linear-gradient(135deg, #059669 0%, #0d9488 55%, #d97706 100%)',
+                }}
+              >
+                TG
+              </span>
+            </Link>
           )}
 
           <button
             onClick={() => setCollapsed(!collapsed)}
-            className="p-1 text-zinc-500 hover:text-zinc-200 transition-colors"
+            className="p-1.5 rounded text-zinc-400 hover:text-zinc-100 hover:bg-chrome-850 transition-colors"
             title={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
             aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
           >
-            {collapsed ? <ChevronRight className="w-3.5 h-3.5" /> : <ChevronLeft className="w-3.5 h-3.5" />}
+            {collapsed ? <ChevronRight className="w-4 h-4" /> : <ChevronLeft className="w-4 h-4" />}
           </button>
         </div>
 
         {/* Grouped Navigation (Independently Scrollable) */}
         <nav
           aria-label="Admin navigation"
-          className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden overscroll-contain p-2 pb-4 space-y-4 sidebar-scroller"
+          className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden overscroll-contain p-2.5 pb-5 space-y-4 sidebar-scroller"
         >
           {visibleNavGroups.map((group) => (
-            <div key={group.label} className="space-y-0.5">
+            <div key={group.label} className="space-y-1">
               {!collapsed && (
-                <div className="px-2 pt-1 pb-1 text-3xs font-mono uppercase tracking-widest text-zinc-500 font-bold">
+                <div className="px-2.5 pt-1 pb-1 text-3xs font-mono uppercase tracking-widest text-zinc-500 font-bold">
                   {group.label}
                 </div>
               )}
@@ -329,22 +362,29 @@ export function AdminSidebar() {
                   <Link
                     key={item.href}
                     href={item.href}
-                    className={`flex items-center justify-between px-2.5 py-2 text-xs font-mono transition-colors group relative ${
+                    aria-current={isActive ? 'page' : undefined}
+                    className={`flex items-center justify-between px-2.5 py-2 text-2xs font-mono rounded-md transition-all group relative ${
                       isActive
-                        ? 'bg-chrome-850 text-zinc-100 font-semibold border-l-2 border-emerald-500'
-                        : 'text-zinc-400 hover:text-zinc-100 hover:bg-chrome-850 border-l-2 border-transparent'
+                        ? 'bg-emerald-950/60 text-emerald-300 font-bold border border-emerald-700/70 shadow-sm'
+                        : 'text-zinc-400 hover:text-zinc-100 hover:bg-chrome-850 border border-transparent font-medium'
                     }`}
                     title={collapsed ? item.label : undefined}
                   >
-                    <div className="flex items-center gap-2.5 min-w-0">
-                      <div className="relative shrink-0 flex items-center justify-center">
-                        <Icon
-                          className={`w-3.5 h-3.5 ${
-                            isActive
-                              ? 'text-emerald-400'
-                              : 'text-zinc-400 group-hover:text-zinc-100'
-                          }`}
-                        />
+                    {isActive && !collapsed && (
+                      <span
+                        aria-hidden="true"
+                        className="w-1 h-5 rounded-full bg-emerald-500 shrink-0 mr-2 -ml-1"
+                      />
+                    )}
+                    <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                      <div
+                        className={`relative shrink-0 flex items-center justify-center transition-colors ${
+                          isActive
+                            ? 'w-6 h-6 rounded bg-emerald-500 text-zinc-950 shadow-sm'
+                            : 'w-5 h-5 text-zinc-400 group-hover:text-zinc-100'
+                        }`}
+                      >
+                        <Icon className={isActive ? 'w-3.5 h-3.5' : 'w-4 h-4'} />
                         {collapsed && hasActiveBadge && (
                           <SidebarBadge
                             value={badgeValue}
