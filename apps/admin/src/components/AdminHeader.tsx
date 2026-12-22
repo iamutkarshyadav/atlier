@@ -364,17 +364,15 @@ export function AdminHeader() {
 
   return (
     <>
-      <header className="h-16 border-b border-chrome-800 bg-chrome-900 px-4 sm:px-6 flex items-center justify-between gap-4 select-none shrink-0 z-30">
+      <header className="h-14 border-b border-chrome-800 bg-chrome-900 px-4 sm:px-6 flex items-center justify-between gap-4 select-none shrink-0 z-30">
         {/* Left: Refined Operational Node Switcher */}
         <div className="flex items-center gap-3 relative shrink-0" ref={dropdownRef}>
           <button
             type="button"
             onClick={() => setLocationDropdownOpen((prev) => !prev)}
-            className="h-10 flex items-center gap-2.5 pl-2.5 pr-3 rounded-xl bg-chrome-950 hover:bg-chrome-850 border border-chrome-800 hover:border-chrome-750 text-xs text-zinc-100 transition-all shadow-sm"
+            className="h-9 flex items-center gap-2 px-3 rounded-md bg-chrome-950 hover:bg-chrome-850 border border-chrome-800 text-xs text-zinc-100 transition-colors whitespace-nowrap"
           >
-            <span className="w-6 h-6 rounded-lg bg-emerald-950/60 border border-emerald-700/60 flex items-center justify-center shrink-0">
-              <MapPin className="w-3.5 h-3.5 text-emerald-400" />
-            </span>
+            <MapPin className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
             <div className="flex items-center gap-1.5 min-w-0">
               <span className="font-bold tracking-wide text-zinc-100">{activeLocationCode}</span>
               <span className="text-zinc-400 hidden lg:inline truncate max-w-[140px]">
@@ -459,7 +457,7 @@ export function AdminHeader() {
           <button
             type="button"
             onClick={() => setPaletteOpen(true)}
-            className="w-full h-10 flex items-center justify-between px-3.5 rounded-xl bg-chrome-950 hover:bg-chrome-850 border border-chrome-800 hover:border-chrome-750 text-xs text-zinc-400 transition-all shadow-sm"
+            className="w-full h-9 flex items-center justify-between px-3 rounded-md bg-chrome-950 hover:bg-chrome-850 border border-chrome-800 text-xs text-zinc-400 transition-colors"
           >
             <div className="flex items-center gap-2.5 truncate">
               <Search className="w-4 h-4 text-zinc-400 shrink-0" />
@@ -480,7 +478,7 @@ export function AdminHeader() {
             <button
               type="button"
               onClick={() => setNotificationsOpen((prev) => !prev)}
-              className="relative h-10 px-2.5 rounded-xl text-zinc-200 hover:bg-chrome-850 transition-all border border-chrome-800 bg-chrome-950 flex items-center gap-1.5 shadow-sm"
+              className="relative h-9 px-2.5 rounded-md text-zinc-200 hover:bg-chrome-850 transition-colors border border-chrome-800 bg-chrome-950 flex items-center gap-1.5"
               title={
                 totalAlertCount > 0
                   ? `${totalAlertCount} active operational alert(s) (${activeLocationCode})`
@@ -600,7 +598,7 @@ export function AdminHeader() {
             <button
               type="button"
               onClick={() => setFontDropdownOpen(!fontDropdownOpen)}
-              className="h-10 w-10 rounded-xl text-zinc-300 hover:text-zinc-100 bg-chrome-950 hover:bg-chrome-850 transition-all border border-chrome-800 flex items-center justify-center shadow-sm"
+              className="h-9 w-9 rounded-md text-zinc-300 hover:text-zinc-100 bg-chrome-950 hover:bg-chrome-850 transition-colors border border-chrome-800 flex items-center justify-center"
               title="Font & Text Size"
               aria-label="Font and Text Size"
             >
@@ -666,12 +664,10 @@ export function AdminHeader() {
           <div className="h-6 w-px bg-chrome-800 mx-1 hidden md:block" />
 
           {/* Staff Identity Pill (Theme & Sign-Out live in the sidebar dock) */}
-          <div className="flex items-center gap-2.5 pl-1.5 pr-2.5 py-1 rounded-xl bg-chrome-950 border border-chrome-800 shadow-sm">
+          <div className="flex items-center gap-2 pl-1.5 pr-2.5 py-1 rounded-md bg-chrome-950 border border-chrome-800">
             <span
-              className="w-7 h-7 rounded-lg shrink-0 flex items-center justify-center text-3xs font-extrabold text-white shadow-sm"
-              style={{
-                background: 'linear-gradient(135deg, #059669 0%, #0d9488 100%)',
-              }}
+              className="w-6 h-6 rounded shrink-0 flex items-center justify-center text-3xs font-semibold text-white"
+              style={{ backgroundColor: '#065f46' }}
             >
               {staffInitials}
             </span>

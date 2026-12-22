@@ -76,6 +76,7 @@ export function InventoryDataGrid({
   const activeLocationsList = contextLocations && contextLocations.length > 0 ? contextLocations : initialLocations
 
   const [products, setProducts] = useState<CompleteInventoryProduct[]>(initialProducts)
+  const hasLoadedLiveRef = useRef(false)
   const [categoriesList, setCategoriesList] = useState<Category[]>(() =>
     initialCategories.map(normalizeCategoryRow)
   )
@@ -84,11 +85,16 @@ export function InventoryDataGrid({
   )
 
   useEffect(() => {
-    setProducts(initialProducts)
+    // Never let a stale RSC prop clobber live API-fetched inventory state
+    if (!hasLoadedLiveRef.current && initialProducts.length > 0) {
+      setProducts(initialProducts)
+    }
   }, [initialProducts])
 
   useEffect(() => {
-    setCategoriesList(initialCategories.map(normalizeCategoryRow))
+    if (initialCategories.length > 0) {
+      setCategoriesList(initialCategories.map(normalizeCategoryRow))
+    }
   }, [initialCategories])
 
   // Always fetch live inventory from API on mount & location change to bypass Next.js RSC router cache
@@ -102,6 +108,7 @@ export function InventoryDataGrid({
         const res = await fetch(url, { cache: 'no-store' })
         const json = await res.json().catch(() => ({}))
         if (active && res.ok && json.success && Array.isArray(json.products)) {
+          hasLoadedLiveRef.current = true
           setProducts(json.products)
         }
       } catch {
@@ -1155,18 +1162,19 @@ export function InventoryDataGrid({
   const totalColumns = 7 + physicalLocations.length
 
   return (
-    <div className="space-y-3 font-mono">
-      {/* Workflow Tabs: Inbound Queue vs Live Storefront */}
+    <div className="space-y-4">
+      {/* Workflow Tabs: Inbound Queue vs Live Storefront (Zero-reload client switching) */}
       <div className="flex flex-wrap items-center gap-1 border-b border-chrome-800 pb-0">
         {[
-          { id: 'all' as const, label: `All Garments (${queueCounts.all})` },
+          { id: 'all' as const, label: 'All Garments', count: queueCounts.all },
           {
             id: 'inbound' as const,
-            label: `Inbound — Needs Media & Price (${queueCounts.inbound})`,
+            label: 'Inbound — Needs Media & Price',
+            count: queueCounts.inbound,
             highlight: queueCounts.inbound > 0,
           },
-          { id: 'published' as const, label: `Published Live (${queueCounts.published})` },
-          { id: 'low_stock' as const, label: `Low Stock <=15 (${queueCounts.low_stock})` },
+          { id: 'published' as const, label: 'Published Live', count: queueCounts.published },
+          { id: 'low_stock' as const, label: 'Low Stock (≤15)', count: queueCounts.low_stock },
         ].map((t) => {
           const isActive = activeQueueTab === t.id
           return (
@@ -1175,22 +1183,64 @@ export function InventoryDataGrid({
               type="button"
               onClick={() => {
                 setActiveQueueTab(t.id)
-                router.replace(`/storefront-inventory?tab=${t.id}`, { scroll: false })
+                if (typeof window !== 'undefined') {
+                  const nextUrl = new URL(window.location.href)
+                  nextUrl.searchParams.set('tab', t.id)
+                  window.history.replaceState(null, '', nextUrl.pathname + nextUrl.search)
+                }
               }}
-              className={`px-3 py-2 text-2xs border-b-2 transition-colors flex items-center gap-1.5 ${
+              className={`whitespace-nowrap shrink-0 -mb-px px-3.5 py-2.5 text-xs border-b-2 transition-colors flex items-center gap-2 ${
                 isActive
-                  ? 'border-emerald-500 text-white bg-chrome-900 font-semibold'
-                  : 'border-transparent text-zinc-400 hover:text-zinc-200'
+                  ? 'border-emerald-500 text-zinc-100 font-semibold'
+                  : 'border-transparent text-zinc-400 hover:text-zinc-100 hover:border-chrome-700'
               }`}
             >
               <span>{t.label}</span>
-              {t.highlight && !isActive && (
-                <span className="w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse" />
-              )}
+              <span
+                className={`px-1.5 py-0.5 rounded-full text-3xs tabular-nums leading-none ${
+                  isActive
+                    ? 'bg-emerald-950/60 text-emerald-300 border border-emerald-700/60'
+                    : t.highlight
+                      ? 'bg-amber-950/60 text-amber-300 border border-amber-700/60'
+                      : 'bg-chrome-850 text-zinc-400 border border-chrome-800'
+                }`}
+              >
+                {t.count}
+              </span>
             </button>
           )
         })}
       </div>
+
+      {/* Clear 3-Step Publish Guide Banner when Inbound Drafts Exist */}
+      {queueCounts.inbound > 0 && (activeQueueTab === 'inbound' || activeQueueTab === 'all') && (
+        <div className="bg-chrome-900 border border-chrome-800 rounded-lg p-3.5 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <div className="space-y-1">
+            <div className="text-xs font-semibold text-zinc-100 flex items-center gap-2">
+              <Sparkles className="w-4 h-4 text-emerald-500 shrink-0" />
+              <span>
+                {queueCounts.inbound} inbound garment{queueCounts.inbound === 1 ? '' : 's'} waiting to go live on the storefront
+              </span>
+            </div>
+            <p className="text-2xs text-zinc-400">
+              Complete the 3 quick badges right inside any draft row below — each badge opens the exact form you need.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 text-3xs font-medium shrink-0">
+            <span className="px-2.5 py-1 rounded-md bg-chrome-950 border border-chrome-800 text-zinc-200">
+              1. Assign Category
+            </span>
+            <span className="text-zinc-500">→</span>
+            <span className="px-2.5 py-1 rounded-md bg-chrome-950 border border-chrome-800 text-zinc-200">
+              2. Add 1+ Photo (or AI Studio)
+            </span>
+            <span className="text-zinc-500">→</span>
+            <span className="px-2.5 py-1 rounded-md bg-chrome-950 border border-chrome-800 text-zinc-200">
+              3. Set Price &amp; Publish Live
+            </span>
+          </div>
+        </div>
+      )}
 
       {/* Dense Controls Ribbon */}
       <div className="flex flex-col lg:flex-row justify-between items-stretch lg:items-center gap-2 p-2 bg-chrome-900 border border-chrome-800 text-xs">
@@ -1489,7 +1539,7 @@ export function InventoryDataGrid({
                               {(product as any).is_published === false ? 'INBOUND DRAFT' : 'LIVE'}
                             </span>
                           </div>
-                          <div className="flex items-center gap-2 text-3xs text-zinc-500 font-mono flex-wrap">
+                          <div className="flex items-center gap-2 text-3xs text-zinc-400 flex-wrap">
                             <span>{product.variants.length} Size Variants</span>
                             <button
                               type="button"
@@ -1504,6 +1554,59 @@ export function InventoryDataGrid({
                               </span>
                             )}
                           </div>
+                          {/* Interactive Publish Readiness Checklist for Inbound Drafts */}
+                          {(product as any).is_published === false && (() => {
+                            const hasCategory = Boolean(product.category_id && hierarchy.parentCategory !== 'Unassigned')
+                            const hasPhoto = Boolean(firstImage || (product.media && product.media.length > 0))
+                            const hasPrice = Number(product.price) > 0
+                            return (
+                              <div className="flex items-center gap-1.5 flex-wrap pt-1">
+                                <button
+                                  type="button"
+                                  onClick={() => openClassifyDrawer(product)}
+                                  className={`px-2 py-0.5 rounded-md text-3xs font-medium border inline-flex items-center gap-1 transition-colors ${
+                                    hasCategory
+                                      ? 'bg-emerald-950/40 text-emerald-300 border-emerald-700/60'
+                                      : 'bg-amber-950/40 text-amber-300 border-amber-700/60 hover:bg-amber-900/50'
+                                  }`}
+                                >
+                                  {hasCategory ? <Check className="w-3 h-3" /> : <Plus className="w-3 h-3" />}
+                                  <span>Category</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => openMediaDrawer(product)}
+                                  className={`px-2 py-0.5 rounded-md text-3xs font-medium border inline-flex items-center gap-1 transition-colors ${
+                                    hasPhoto
+                                      ? 'bg-emerald-950/40 text-emerald-300 border-emerald-700/60'
+                                      : 'bg-amber-950/40 text-amber-300 border-amber-700/60 hover:bg-amber-900/50'
+                                  }`}
+                                >
+                                  {hasPhoto ? <Check className="w-3 h-3" /> : <Plus className="w-3 h-3" />}
+                                  <span>Photo</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => openPricingDrawer(product)}
+                                  className={`px-2 py-0.5 rounded-md text-3xs font-medium border inline-flex items-center gap-1 transition-colors ${
+                                    hasPrice
+                                      ? 'bg-emerald-950/40 text-emerald-300 border-emerald-700/60'
+                                      : 'bg-amber-950/40 text-amber-300 border-amber-700/60 hover:bg-amber-900/50'
+                                  }`}
+                                >
+                                  {hasPrice ? <Check className="w-3 h-3" /> : <Plus className="w-3 h-3" />}
+                                  <span>Price</span>
+                                </button>
+                                <Link
+                                  href={`/media-studio?productId=${encodeURIComponent(product.id)}`}
+                                  className="px-2 py-0.5 rounded-md text-3xs font-medium border border-chrome-800 bg-chrome-950 text-zinc-200 hover:bg-chrome-850 inline-flex items-center gap-1 transition-colors"
+                                >
+                                  <Sparkles className="w-3 h-3 text-emerald-500" />
+                                  <span>AI Studio</span>
+                                </Link>
+                              </div>
+                            )
+                          })()}
                         </div>
                       </div>
                     </td>
@@ -1604,32 +1707,60 @@ export function InventoryDataGrid({
 
                     {/* Actions */}
                     <td className="py-2 px-3 text-right">
-                      <div className="flex items-center justify-end gap-1">
-                        <button
-                          type="button"
-                          disabled={togglingPublishId === product.id}
-                          onClick={() => handleTogglePublishRow(product)}
-                          title={
-                            (product as any).is_published === false
-                              ? 'Publish Live to Storefront'
-                              : 'Unpublish from Storefront'
-                          }
-                          className={`p-1 border transition-colors ${
-                            (product as any).is_published === false
-                              ? 'border-amber-700/70 text-amber-300 hover:bg-amber-950/40'
-                              : 'border-emerald-800/70 text-emerald-400 hover:bg-emerald-950/40'
-                          }`}
-                        >
-                          {(product as any).is_published === false ? (
-                            <EyeOff className="w-3.5 h-3.5" />
-                          ) : (
+                      <div className="flex items-center justify-end gap-1.5">
+                        {(product as any).is_published === false ? (() => {
+                          const hasCategory = Boolean(product.category_id && hierarchy.parentCategory !== 'Unassigned')
+                          const hasPhoto = Boolean(firstImage || (product.media && product.media.length > 0))
+                          const hasPrice = Number(product.price) > 0
+                          const isReadyToPublish = hasCategory && hasPhoto && hasPrice
+                          return (
+                            <button
+                              type="button"
+                              disabled={togglingPublishId === product.id}
+                              onClick={() => {
+                                if (isReadyToPublish) {
+                                  handleTogglePublishRow(product)
+                                } else if (!hasCategory) {
+                                  openClassifyDrawer(product)
+                                } else if (!hasPhoto) {
+                                  openMediaDrawer(product)
+                                } else {
+                                  openPricingDrawer(product)
+                                }
+                              }}
+                              title={
+                                isReadyToPublish
+                                  ? 'All checks done — publish live!'
+                                  : !hasCategory
+                                    ? 'Next step: Assign a category'
+                                    : !hasPhoto
+                                      ? 'Next step: Add at least 1 photo'
+                                      : 'Next step: Set a selling price'
+                              }
+                              className={`px-2.5 py-1 rounded-md text-3xs font-semibold border whitespace-nowrap inline-flex items-center gap-1 transition-colors ${
+                                isReadyToPublish
+                                  ? 'bg-emerald-600 hover:bg-emerald-500 text-white border-emerald-600'
+                                  : 'bg-chrome-950 hover:bg-chrome-850 text-zinc-200 border-chrome-800'
+                              }`}
+                            >
+                              {isReadyToPublish ? 'Publish Live' : !hasCategory ? '1. Category' : !hasPhoto ? '2. Photo' : '3. Price'}
+                            </button>
+                          )
+                        })() : (
+                          <button
+                            type="button"
+                            disabled={togglingPublishId === product.id}
+                            onClick={() => handleTogglePublishRow(product)}
+                            title="Unpublish from Storefront"
+                            className="p-1.5 rounded-md border border-emerald-800/70 text-emerald-400 hover:bg-emerald-950/40 transition-colors"
+                          >
                             <Eye className="w-3.5 h-3.5" />
-                          )}
-                        </button>
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() => openPricingDrawer(product)}
-                          className="p-1 text-zinc-400 hover:text-emerald-300 hover:bg-chrome-800 transition-colors"
+                          className="p-1.5 rounded-md text-zinc-400 hover:text-zinc-100 hover:bg-chrome-850 transition-colors"
                           title="Edit Price & MRP"
                         >
                           <IndianRupee className="w-3.5 h-3.5" />
@@ -1637,14 +1768,14 @@ export function InventoryDataGrid({
                         <button
                           type="button"
                           onClick={() => openMediaDrawer(product)}
-                          className="p-1 text-zinc-400 hover:text-cyan-300 hover:bg-chrome-800 transition-colors"
+                          className="p-1.5 rounded-md text-zinc-400 hover:text-zinc-100 hover:bg-chrome-850 transition-colors"
                           title="Manage Images (Up to 10)"
                         >
                           <ImageIcon className="w-3.5 h-3.5" />
                         </button>
                         <Link
                           href={`/storefront-inventory/${product.id}`}
-                          className="p-1 text-zinc-400 hover:text-zinc-200 hover:bg-chrome-800 transition-colors"
+                          className="p-1.5 rounded-md text-zinc-400 hover:text-zinc-100 hover:bg-chrome-850 transition-colors"
                           title="Open Full Merchandising Studio"
                         >
                           <Edit className="w-3.5 h-3.5" />
@@ -1654,7 +1785,7 @@ export function InventoryDataGrid({
                             const v = product.variants[0]
                             if (v) printSingleVariantLabel(product, v)
                           }}
-                          className="p-1 text-zinc-400 hover:text-zinc-200 hover:bg-chrome-800 transition-colors"
+                          className="p-1.5 rounded-md text-zinc-400 hover:text-zinc-100 hover:bg-chrome-850 transition-colors"
                           title="Print Barcode Label"
                         >
                           <Printer className="w-3.5 h-3.5" />

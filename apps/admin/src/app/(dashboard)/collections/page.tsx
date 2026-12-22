@@ -2,8 +2,8 @@
 
 import React, { useState, useEffect, useRef, useMemo } from 'react'
 import Image from 'next/image'
+import Link from 'next/link'
 import {
-  Sparkles,
   Plus,
   Trash2,
   Edit3,
@@ -19,20 +19,21 @@ import {
   AlertCircle,
   Eye,
   EyeOff,
-  Tag,
-  Boxes,
-  Globe,
+  Sparkles,
 } from 'lucide-react'
 import { Button } from '@repo/ui'
 import { triggerStorefrontRevalidation } from '@/lib/revalidate'
 import { createBrowserClient } from '@repo/supabase/browser'
-import {
-  getAllProductsAdmin,
-  type Category,
-  type Product,
-  type CollectionWithRelations,
-  type CollectionGroupType,
+import type {
+  Category,
+  Product,
+  CollectionWithRelations,
+  CollectionGroupType,
 } from '@repo/supabase/utils'
+import { PageShell, PageHeader, StatCard } from '@/components/ui/PageShell'
+import { SlideOverDrawer } from '@/components/ui/SlideOverDrawer'
+import { StatusBadge } from '@/components/ui/StatusBadge'
+import { ConfirmModal } from '@/components/ui/ConfirmModal'
 
 const CURATED_PRESETS = [
   {
@@ -56,6 +57,8 @@ const CURATED_PRESETS = [
     url: 'https://images.unsplash.com/photo-1551028719-00167b16eac5?auto=format&fit=crop&w=1200&q=85',
   },
 ]
+
+const FORM_ID = 'collection-editor-form'
 
 export default function AdminCollectionsPage() {
   const [collections, setCollections] = useState<CollectionWithRelations[]>([])
@@ -83,6 +86,10 @@ export default function AdminCollectionsPage() {
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null)
   const [expandedCategories, setExpandedCategories] = useState<Set<string>>(new Set())
 
+  // Delete confirmation modal
+  const [deleteTarget, setDeleteTarget] = useState<{ id: string; name: string } | null>(null)
+  const [isDeleting, setIsDeleting] = useState(false)
+
   // Toolbar state
   const [searchQuery, setSearchQuery] = useState('')
   const [typeFilter, setTypeFilter] = useState<'all' | CollectionGroupType>('all')
@@ -95,7 +102,8 @@ export default function AdminCollectionsPage() {
       if (
         e.key === '/' &&
         document.activeElement?.tagName !== 'INPUT' &&
-        document.activeElement?.tagName !== 'TEXTAREA'
+        document.activeElement?.tagName !== 'TEXTAREA' &&
+        document.activeElement?.tagName !== 'SELECT'
       ) {
         e.preventDefault()
         searchInputRef.current?.focus()
@@ -129,7 +137,6 @@ export default function AdminCollectionsPage() {
         setCategories(catJson.categories)
       }
 
-      // Fetch full catalog (including staged inbound items) via service_role API
       try {
         const invRes = await fetch('/api/admin/storefront-inventory', { cache: 'no-store' })
           .then((r) => (r.ok ? r.json() : null))
@@ -139,7 +146,7 @@ export default function AdminCollectionsPage() {
         }
       } catch {}
     } catch {
-      // Fallback
+      setFeedback({ type: 'error', message: 'Failed to load collections.' })
     } finally {
       setIsLoading(false)
     }
@@ -195,6 +202,25 @@ export default function AdminCollectionsPage() {
     })
     return map
   }, [categories, products])
+
+  // Counts for KPI ribbon & filter pills
+  const counts = useMemo(() => {
+    let active = 0
+    let occasion = 0
+    let collection = 0
+    let season = 0
+    let capsule = 0
+    let resolvedGarments = 0
+    collections.forEach((c) => {
+      if (c.is_active) active++
+      if (c.group_type === 'occasion') occasion++
+      else if (c.group_type === 'collection') collection++
+      else if (c.group_type === 'season') season++
+      else if (c.group_type === 'capsule') capsule++
+      resolvedGarments += c.product_count ?? 0
+    })
+    return { active, occasion, collection, season, capsule, resolvedGarments }
+  }, [collections])
 
   // Filtered collections
   const filteredCollections = useMemo(() => {
@@ -286,14 +312,12 @@ export default function AdminCollectionsPage() {
       const children = subcategoriesMap[catId] || []
 
       if (prev.includes(catId)) {
-        // If unchecking a parent, also uncheck its children
         if (isParent && children.length > 0) {
           const childIds = new Set(children.map((c) => c.id))
           return prev.filter((id) => id !== catId && !childIds.has(id))
         }
         return prev.filter((id) => id !== catId)
       } else {
-        // If checking a parent, also check its children
         if (isParent && children.length > 0) {
           const childIds = children.map((c) => c.id)
           return Array.from(new Set([...prev, catId, ...childIds]))
@@ -341,7 +365,7 @@ export default function AdminCollectionsPage() {
         ])
         setFeedback({
           type: 'success',
-          message: editingId ? `Occasion "${name}" updated.` : `Occasion "${name}" published.`,
+          message: editingId ? `"${name}" updated.` : `"${name}" published.`,
         })
         cancelForm()
         loadData()
@@ -355,12 +379,12 @@ export default function AdminCollectionsPage() {
     }
   }
 
-  // Delete Collection
-  const handleDelete = async (id: string, colName: string) => {
-    if (!confirm(`Are you sure you want to delete "${colName}"?`)) return
-
+  // Confirm Delete Collection
+  const handleConfirmDelete = async () => {
+    if (!deleteTarget) return
+    setIsDeleting(true)
     try {
-      const res = await fetch(`/api/admin/collections?id=${encodeURIComponent(id)}`, {
+      const res = await fetch(`/api/admin/collections?id=${encodeURIComponent(deleteTarget.id)}`, {
         method: 'DELETE',
       })
       const json = await res.json()
@@ -369,13 +393,16 @@ export default function AdminCollectionsPage() {
           triggerStorefrontRevalidation({ path: '/' }),
           triggerStorefrontRevalidation({ path: '/shop' }),
         ])
-        setFeedback({ type: 'success', message: `Occasion "${colName}" removed.` })
+        setFeedback({ type: 'success', message: `"${deleteTarget.name}" removed.` })
+        setDeleteTarget(null)
         loadData()
       } else {
-        setFeedback({ type: 'error', message: json.error || 'Failed to delete' })
+        setFeedback({ type: 'error', message: json.error || 'Failed to delete collection' })
       }
     } catch (err: any) {
       setFeedback({ type: 'error', message: err?.message || 'Delete failed' })
+    } finally {
+      setIsDeleting(false)
     }
   }
 
@@ -416,55 +443,77 @@ export default function AdminCollectionsPage() {
   }
 
   return (
-    <div className="space-y-6 font-sans pb-24 max-w-7xl mx-auto">
-      {/* Header Strip */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-chrome-800 pb-4">
-        <div>
-          <div className="flex items-center gap-3">
-            <div className="w-8 h-8 bg-chrome-900 border border-chrome-800 flex items-center justify-center text-zinc-300">
-              <Sparkles className="w-4 h-4 text-emerald-400" />
-            </div>
-            <div>
-              <div className="flex items-center gap-2.5">
-                <h1 className="text-base font-semibold tracking-tight text-zinc-100">
-                  Collections & Occasion Grouping
-                </h1>
-                <span className="text-2xs font-mono text-zinc-400">
-                  ({collections.length} curations)
-                </span>
-              </div>
-              <p className="text-2xs text-zinc-400 mt-0.5">
-                Curate multi-category merchandising collections, festive edits, and lifestyle occasions.
-              </p>
-            </div>
-          </div>
-        </div>
+    <PageShell>
+      {/* Unified Header */}
+      <PageHeader
+        title="Collections & Occasions"
+        description="Curate multi-category merchandising edits, festive drops, and lifestyle occasions across the storefront."
+        badge={
+          <span className="px-2 py-0.5 rounded-full text-3xs font-medium bg-chrome-900 border border-chrome-800 text-zinc-400 tabular-nums">
+            {collections.length} {collections.length === 1 ? 'curation' : 'curations'}
+          </span>
+        }
+        actions={
+          <>
+            <Link
+              href="/categories"
+              className="min-h-[34px] px-3 py-1.5 rounded-md text-xs font-medium bg-chrome-900 text-zinc-200 border border-chrome-800 hover:bg-chrome-850 inline-flex items-center gap-1.5 whitespace-nowrap transition-colors"
+            >
+              <FolderTree className="w-3.5 h-3.5 text-zinc-400" />
+              <span>Categories</span>
+            </Link>
 
-        {/* Global Action Bar */}
-        <div className="flex items-center gap-2 flex-wrap">
-          <Button
-            variant="terminal"
-            size="sm"
-            onClick={loadData}
-            isLoading={isLoading}
-            className="flex items-center gap-1.5 text-xs h-7 px-2.5 bg-chrome-900 border-chrome-800 text-zinc-300 hover:bg-chrome-850 hover:text-zinc-100 rounded-none"
-          >
-            <RefreshCw className="w-3 h-3 text-zinc-400" /> Refresh
-          </Button>
+            <Button
+              variant="terminal"
+              size="sm"
+              onClick={loadData}
+              isLoading={isLoading}
+              className="min-h-[34px] px-3 rounded-md bg-chrome-900 border-chrome-800 text-zinc-200 hover:bg-chrome-850 inline-flex items-center gap-1.5 whitespace-nowrap"
+            >
+              <RefreshCw className="w-3.5 h-3.5 text-zinc-400" />
+              <span>Refresh</span>
+            </Button>
 
-          <Button
-            variant="default"
-            size="sm"
-            onClick={openAdd}
-            className="bg-zinc-100 hover:bg-white text-zinc-950 font-semibold flex items-center gap-1.5 text-xs h-7 px-3.5 rounded-none shadow-xs"
-          >
-            <Plus className="w-3.5 h-3.5 text-zinc-950" /> Add Collection / Occasion
-          </Button>
-        </div>
+            <Button
+              variant="default"
+              size="sm"
+              onClick={openAdd}
+              className="min-h-[34px] px-3.5 rounded-md bg-zinc-100 hover:bg-white text-zinc-950 font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shadow-xs"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>Add Collection</span>
+            </Button>
+          </>
+        }
+      />
+
+      {/* Compact KPI Summary Strip */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+        <StatCard
+          label="Total Curations"
+          value={collections.length}
+          hint="Occasions, edits, seasons & capsules"
+        />
+        <StatCard
+          label="Active Live"
+          value={counts.active}
+          hint={`${collections.length - counts.active} hidden`}
+          tone="emerald"
+        />
+        <StatCard
+          label="Occasions"
+          value={counts.occasion}
+          hint="Lifestyle & event groupings"
+        />
+        <StatCard
+          label="Garments Mapped"
+          value={counts.resolvedGarments}
+          hint="Resolved across curations"
+        />
       </div>
 
-      {/* Control Ribbon (Architectural Light & Dark Theme Native) */}
-      <div className="flex flex-col lg:flex-row justify-between items-stretch lg:items-center gap-2.5 p-2 bg-chrome-900 border border-chrome-800 text-xs">
+      {/* Unified Search & Filter Toolbar */}
+      <div className="flex flex-col lg:flex-row justify-between items-stretch lg:items-center gap-3 p-3 bg-chrome-900 border border-chrome-800 rounded-lg">
         {/* Search Input */}
         <div className="flex-1 max-w-md relative">
           <Search className="w-3.5 h-3.5 text-zinc-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -474,20 +523,20 @@ export default function AdminCollectionsPage() {
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             placeholder="Search collections or occasions by name or slug..."
-            className="w-full bg-chrome-950 border border-chrome-800 pl-9 pr-12 py-1.5 text-xs text-zinc-100 placeholder-zinc-500 focus:outline-none focus:border-zinc-400 transition-colors"
+            className="w-full h-9 bg-chrome-950 border border-chrome-800 rounded-md pl-9 pr-10 text-xs text-zinc-100 placeholder-zinc-500 focus:outline-none focus:border-emerald-500 transition-colors"
           />
           <div className="absolute right-2.5 top-1/2 -translate-y-1/2 flex items-center">
             {searchQuery ? (
               <button
                 type="button"
                 onClick={() => setSearchQuery('')}
-                className="p-1 text-zinc-400 hover:text-zinc-200 transition-colors"
+                className="p-1 text-zinc-400 hover:text-zinc-100 rounded transition-colors"
                 title="Clear search"
               >
                 <X className="w-3.5 h-3.5" />
               </button>
             ) : (
-              <kbd className="hidden sm:inline-block px-1.5 py-0.5 text-3xs font-mono bg-chrome-900 text-zinc-400 border border-chrome-800 pointer-events-none">
+              <kbd className="hidden sm:inline-block px-1.5 py-0.5 text-3xs font-mono bg-chrome-900 text-zinc-400 border border-chrome-800 rounded pointer-events-none">
                 /
               </kbd>
             )}
@@ -495,71 +544,52 @@ export default function AdminCollectionsPage() {
         </div>
 
         {/* Group Type Segmented Filter */}
-        <div className="flex items-center gap-1 flex-wrap">
-          <button
-            type="button"
-            onClick={() => setTypeFilter('all')}
-            className={`px-2.5 py-1 text-2xs font-mono border transition-colors ${
-              typeFilter === 'all'
-                ? 'bg-chrome-850 text-zinc-100 border-zinc-500 font-semibold shadow-xs'
-                : 'bg-chrome-950 text-zinc-400 border-chrome-800 hover:text-zinc-200 hover:bg-chrome-850'
-            }`}
-          >
-            All ({collections.length})
-          </button>
-          <button
-            type="button"
-            onClick={() => setTypeFilter('occasion')}
-            className={`px-2.5 py-1 text-2xs font-mono border transition-colors ${
-              typeFilter === 'occasion'
-                ? 'bg-chrome-850 text-zinc-100 border-zinc-500 font-semibold shadow-xs'
-                : 'bg-chrome-950 text-zinc-400 border-chrome-800 hover:text-zinc-200 hover:bg-chrome-850'
-            }`}
-          >
-            Occasions ({collections.filter((c) => c.group_type === 'occasion').length})
-          </button>
-          <button
-            type="button"
-            onClick={() => setTypeFilter('collection')}
-            className={`px-2.5 py-1 text-2xs font-mono border transition-colors ${
-              typeFilter === 'collection'
-                ? 'bg-chrome-850 text-zinc-100 border-zinc-500 font-semibold shadow-xs'
-                : 'bg-chrome-950 text-zinc-400 border-chrome-800 hover:text-zinc-200 hover:bg-chrome-850'
-            }`}
-          >
-            Collections ({collections.filter((c) => c.group_type === 'collection').length})
-          </button>
-          <button
-            type="button"
-            onClick={() => setTypeFilter('season')}
-            className={`px-2.5 py-1 text-2xs font-mono border transition-colors ${
-              typeFilter === 'season'
-                ? 'bg-chrome-850 text-zinc-100 border-zinc-500 font-semibold shadow-xs'
-                : 'bg-chrome-950 text-zinc-400 border-chrome-800 hover:text-zinc-200 hover:bg-chrome-850'
-            }`}
-          >
-            Seasons ({collections.filter((c) => c.group_type === 'season').length})
-          </button>
+        <div className="inline-flex items-center p-0.5 bg-chrome-950 border border-chrome-800 rounded-md gap-0.5 overflow-x-auto">
+          {(
+            [
+              { id: 'all', label: 'All', count: collections.length },
+              { id: 'occasion', label: 'Occasions', count: counts.occasion },
+              { id: 'collection', label: 'Collections', count: counts.collection },
+              { id: 'season', label: 'Seasons', count: counts.season },
+              { id: 'capsule', label: 'Capsules', count: counts.capsule },
+            ] as const
+          ).map((opt) => {
+            const active = typeFilter === opt.id
+            return (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => setTypeFilter(opt.id)}
+                className={`whitespace-nowrap px-2.5 py-1 rounded text-xs font-medium transition-colors ${
+                  active
+                    ? 'bg-chrome-850 text-zinc-100 shadow-xs'
+                    : 'text-zinc-400 hover:text-zinc-100'
+                }`}
+              >
+                <span>{opt.label}</span>
+                <span className="ml-1.5 text-3xs tabular-nums text-zinc-500">{opt.count}</span>
+              </button>
+            )
+          })}
         </div>
       </div>
 
-      {/* Collections Grid Cards */}
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+      {/* Collections Grid */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
         {filteredCollections.map((col) => {
           const mappedCats = categories.filter((c) => (col.category_ids || []).includes(c.id))
 
           return (
-            <div
+            <article
               key={col.id}
-              className={`bg-chrome-900 border border-chrome-800 transition-colors flex flex-col justify-between overflow-hidden ${
-                !col.is_active ? 'opacity-65' : ''
+              className={`bg-chrome-900 border border-chrome-800 hover:border-chrome-700 rounded-lg overflow-hidden flex flex-col justify-between transition-colors ${
+                !col.is_active ? 'opacity-70' : ''
               }`}
             >
-              {/* Card Header & Media */}
               <div>
-                <div className="flex gap-3.5 p-3.5 border-b border-chrome-800/80">
-                  {/* Photo Preview */}
-                  <div className="relative h-24 w-36 bg-chrome-950 border border-chrome-800 shrink-0 overflow-hidden">
+                {/* Media + Metadata */}
+                <div className="flex flex-col sm:flex-row gap-4 p-4">
+                  <div className="relative h-32 sm:h-28 sm:w-40 w-full rounded-md bg-chrome-950 border border-chrome-800 shrink-0 overflow-hidden flex items-center justify-center">
                     {col.image_url ? (
                       <Image
                         src={col.image_url}
@@ -569,494 +599,566 @@ export default function AdminCollectionsPage() {
                         className="object-cover"
                       />
                     ) : (
-                      <div className="w-full h-full flex items-center justify-center text-zinc-500 font-mono text-2xs">
-                        No Image
-                      </div>
+                      <ImageIcon className="w-5 h-5 text-zinc-600" />
                     )}
                   </div>
 
-                  {/* Metadata Block */}
-                  <div className="flex-1 min-w-0">
+                  <div className="flex-1 min-w-0 space-y-1.5">
                     <div className="flex items-center gap-1.5 flex-wrap">
-                      <span className="text-3xs uppercase font-mono px-1.5 py-0.5 bg-chrome-950 border border-chrome-800 text-zinc-400 font-semibold">
+                      <StatusBadge
+                        status={col.is_active ? 'emerald' : 'neutral'}
+                        dot
+                        className="rounded-full"
+                      >
+                        {col.is_active ? 'Active' : 'Hidden'}
+                      </StatusBadge>
+                      <span className="text-3xs font-medium capitalize px-2 py-0.5 rounded-full bg-chrome-950 border border-chrome-800 text-zinc-300">
                         {col.group_type}
                       </span>
-                      <span className="text-2xs font-mono text-zinc-500">
-                        Seq #{col.display_order}
+                      <span className="text-3xs text-zinc-500 tabular-nums">
+                        Order #{col.display_order}
                       </span>
-                      {col.is_active ? (
-                        <span className="text-3xs font-mono px-1.5 py-0.2 bg-emerald-950/80 text-emerald-400 border border-emerald-800">
-                          ACTIVE
-                        </span>
-                      ) : (
-                        <span className="text-3xs font-mono px-1.5 py-0.2 bg-zinc-800 text-zinc-400 border border-zinc-700">
-                          HIDDEN
-                        </span>
-                      )}
                     </div>
 
-                    <h2 className="font-semibold text-xs text-zinc-100 tracking-tight mt-1 line-clamp-1">
+                    <h2 className="text-sm font-semibold text-zinc-100 leading-snug truncate">
                       {col.name}
                     </h2>
-                    <span className="text-2xs font-mono text-zinc-500 block mt-0.5">
+                    <span className="text-3xs font-mono text-zinc-500 block truncate">
                       ?collection={col.slug}
                     </span>
 
                     {col.description && (
-                      <p className="text-2xs text-zinc-400 line-clamp-2 mt-1 leading-snug">
+                      <p className="text-xs text-zinc-400 line-clamp-2 leading-relaxed">
                         {col.description}
                       </p>
                     )}
                   </div>
                 </div>
 
-                {/* Scope & Surface Flags */}
-                <div className="p-3 bg-chrome-950/50 text-2xs font-mono text-zinc-400 space-y-1.5 border-b border-chrome-800/60">
-                  <div className="flex items-center justify-between">
-                    <span className="flex items-center gap-1.5">
-                      <FolderTree className="w-3 h-3 text-zinc-500" />
-                      <span>{mappedCats.length} Categories Mapped</span>
+                {/* Scope & Surfaces */}
+                <div className="px-4 py-2.5 border-t border-chrome-800 bg-chrome-950/50 flex flex-wrap items-center justify-between gap-2 text-3xs">
+                  <div className="flex items-center gap-3 text-zinc-400 tabular-nums">
+                    <span className="inline-flex items-center gap-1.5">
+                      <FolderTree className="w-3.5 h-3.5 text-zinc-500" />
+                      <span>
+                        <strong className="text-zinc-200 font-semibold">{mappedCats.length}</strong>{' '}
+                        {mappedCats.length === 1 ? 'category' : 'categories'}
+                      </span>
                     </span>
-                    <span className="text-zinc-200 font-semibold">
-                      {col.product_count ?? 0} Garments Resolved
+                    <span className="text-chrome-700">&middot;</span>
+                    <span>
+                      <strong className="text-zinc-200 font-semibold">
+                        {col.product_count ?? 0}
+                      </strong>{' '}
+                      {(col.product_count ?? 0) === 1 ? 'garment' : 'garments'}
                     </span>
                   </div>
 
-                  <div className="flex items-center gap-2 pt-1">
-                    <span className="text-3xs text-zinc-500">SURFACES:</span>
+                  <div className="flex items-center gap-1.5 flex-wrap">
                     {col.show_in_navbar && (
-                      <span className="px-1.5 py-0.2 bg-chrome-900 border border-chrome-800 text-zinc-300 text-3xs">
-                        Navbar Flyout
+                      <span className="px-2 py-0.5 rounded-full bg-chrome-900 border border-chrome-800 text-zinc-300 font-medium">
+                        Navbar
                       </span>
                     )}
                     {col.show_on_home && (
-                      <span className="px-1.5 py-0.2 bg-chrome-900 border border-chrome-800 text-zinc-300 text-3xs">
-                        Homepage Strip
+                      <span className="px-2 py-0.5 rounded-full bg-chrome-900 border border-chrome-800 text-zinc-300 font-medium">
+                        Homepage
                       </span>
+                    )}
+                    {!col.show_in_navbar && !col.show_on_home && (
+                      <span className="text-zinc-500">Direct link only</span>
                     )}
                   </div>
                 </div>
               </div>
 
-              {/* Action Strip */}
-              <div className="p-2.5 bg-chrome-900 flex items-center justify-between">
+              {/* Card Footer Actions */}
+              <div className="px-4 py-2.5 border-t border-chrome-800 bg-chrome-900 flex items-center justify-between gap-2">
                 <button
                   type="button"
                   onClick={() => toggleActiveState(col)}
-                  className="px-2 py-0.5 text-2xs font-mono text-zinc-400 hover:text-zinc-200 bg-chrome-950 border border-chrome-800 hover:bg-chrome-850 flex items-center gap-1 transition-colors"
+                  className="whitespace-nowrap min-h-[32px] px-2.5 rounded-md text-xs font-medium text-zinc-300 hover:text-zinc-100 bg-chrome-950 border border-chrome-800 hover:bg-chrome-850 inline-flex items-center gap-1.5 transition-colors"
                 >
-                  {col.is_active ? <EyeOff className="w-3 h-3 text-zinc-400" /> : <Eye className="w-3 h-3 text-emerald-400" />}
+                  {col.is_active ? (
+                    <EyeOff className="w-3.5 h-3.5 text-zinc-400" />
+                  ) : (
+                    <Eye className="w-3.5 h-3.5 text-emerald-400" />
+                  )}
                   <span>{col.is_active ? 'Hide' : 'Activate'}</span>
                 </button>
 
-                <div className="flex items-center gap-1">
+                <div className="flex items-center gap-1.5">
                   <button
                     type="button"
                     onClick={() => startEdit(col)}
-                    className="px-2.5 py-0.5 text-2xs font-mono bg-chrome-950 hover:bg-chrome-850 text-zinc-200 border border-chrome-800 flex items-center gap-1 transition-colors"
+                    className="whitespace-nowrap min-h-[32px] px-3 rounded-md text-xs font-medium bg-chrome-950 hover:bg-chrome-850 text-zinc-200 border border-chrome-800 inline-flex items-center gap-1.5 transition-colors"
                   >
-                    <Edit3 className="w-3 h-3 text-zinc-400" />
+                    <Edit3 className="w-3.5 h-3.5 text-zinc-400" />
                     <span>Edit</span>
                   </button>
                   <button
                     type="button"
-                    onClick={() => handleDelete(col.id, col.name)}
-                    className="p-1 text-zinc-500 hover:text-rose-400 hover:bg-chrome-850 transition-colors"
+                    onClick={() => setDeleteTarget({ id: col.id, name: col.name })}
+                    className="min-h-[32px] w-[32px] rounded-md bg-chrome-950 border border-chrome-800 text-zinc-400 hover:text-rose-400 hover:border-rose-800/70 hover:bg-rose-950/30 inline-flex items-center justify-center transition-colors"
                     title="Delete Collection"
+                    aria-label={`Delete ${col.name}`}
                   >
                     <Trash2 className="w-3.5 h-3.5" />
                   </button>
                 </div>
               </div>
-            </div>
+            </article>
           )
         })}
 
         {filteredCollections.length === 0 && !isLoading && (
-          <div className="col-span-full p-12 text-center text-xs text-zinc-400 border border-chrome-800 bg-chrome-900/40">
-            <p className="text-zinc-300 font-mono">No collections found.</p>
-            <Button
-              variant="terminal"
-              size="sm"
-              onClick={openAdd}
-              className="mt-3 h-7 px-3 text-2xs bg-chrome-950 border-chrome-800 text-zinc-300 hover:bg-chrome-850 rounded-none font-mono"
-            >
-              <Plus className="w-3 h-3 text-zinc-400" /> Create First Collection / Occasion
-            </Button>
+          <div className="col-span-full p-12 text-center rounded-lg border border-chrome-800 bg-chrome-900 space-y-2">
+            {searchQuery || typeFilter !== 'all' ? (
+              <>
+                <p className="text-sm font-medium text-zinc-200">
+                  No collections match your current filters
+                </p>
+                <p className="text-xs text-zinc-400">
+                  Try clearing your search query or switching to the All filter.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSearchQuery('')
+                    setTypeFilter('all')
+                  }}
+                  className="mt-2 min-h-[34px] px-3.5 rounded-md text-xs font-medium bg-chrome-950 border border-chrome-800 text-zinc-200 hover:bg-chrome-850 inline-flex items-center gap-1.5 transition-colors"
+                >
+                  Clear Filters
+                </button>
+              </>
+            ) : (
+              <>
+                <Sparkles className="w-6 h-6 text-zinc-500 mx-auto" />
+                <p className="text-sm font-medium text-zinc-200">No collections created yet</p>
+                <p className="text-xs text-zinc-400 max-w-md mx-auto">
+                  Group existing categories into seasonal edits, festive drops, or lifestyle occasions for the storefront.
+                </p>
+                <Button
+                  variant="default"
+                  size="sm"
+                  onClick={openAdd}
+                  className="mt-2 min-h-[34px] px-3.5 rounded-md bg-zinc-100 hover:bg-white text-zinc-950 font-semibold inline-flex items-center gap-1.5"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Create First Collection</span>
+                </Button>
+              </>
+            )}
+          </div>
+        )}
+
+        {isLoading && filteredCollections.length === 0 && (
+          <div className="col-span-full p-12 text-center text-xs text-zinc-400 rounded-lg border border-chrome-800 bg-chrome-900">
+            Loading collections...
           </div>
         )}
       </div>
 
-      {/* Floating Minimalist Feedback Toast */}
+      {/* Floating Feedback Toast */}
       {feedback && (
-        <div className="fixed bottom-6 right-6 z-50 flex items-center gap-2.5 px-3.5 py-2.5 bg-chrome-900 border border-chrome-750 text-zinc-200 shadow-2xl text-xs font-mono backdrop-blur-md">
+        <div className="fixed bottom-6 right-6 z-50 flex items-center gap-2.5 px-4 py-2.5 rounded-lg bg-chrome-900 border border-chrome-750 text-zinc-100 shadow-2xl text-xs">
           {feedback.type === 'success' ? (
-            <Check className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+            <Check className="w-4 h-4 text-emerald-400 shrink-0" />
           ) : (
-            <AlertCircle className="w-3.5 h-3.5 text-rose-400 shrink-0" />
+            <AlertCircle className="w-4 h-4 text-rose-400 shrink-0" />
           )}
-          <span className="font-normal">{feedback.message}</span>
-          <button onClick={() => setFeedback(null)} className="ml-2 text-zinc-500 hover:text-zinc-200">
+          <span>{feedback.message}</span>
+          <button
+            type="button"
+            onClick={() => setFeedback(null)}
+            className="ml-1 p-0.5 text-zinc-400 hover:text-zinc-100 rounded transition-colors"
+            aria-label="Dismiss notification"
+          >
             <X className="w-3.5 h-3.5" />
           </button>
         </div>
       )}
 
-      {/* Slide-Over Drawer for Adding / Editing Collections */}
-      {isDrawerOpen && (
-        <div className="fixed inset-0 z-50 overflow-hidden flex justify-end">
-          <div className="fixed inset-0 bg-black/60 backdrop-blur-xs transition-opacity" onClick={cancelForm} />
-
-          <div className="relative w-full max-w-xl bg-chrome-900 border-l border-chrome-800 h-full shadow-2xl flex flex-col z-10 overflow-y-auto">
-            {/* Header */}
-            <div className="p-4 border-b border-chrome-800 flex items-center justify-between sticky top-0 bg-chrome-900/95 backdrop-blur-md z-20">
-              <div>
-                <h2 className="text-sm font-semibold text-zinc-100 flex items-center gap-2">
-                  <Sparkles className="w-4 h-4 text-emerald-400" />
-                  <span>
-                    {editingId ? `Edit Collection / Occasion` : `New Collection / Occasion`}
-                  </span>
-                </h2>
-                <p className="text-2xs text-zinc-400 mt-0.5 font-mono">
-                  Map existing categories and products into a curated merchandising story.
-                </p>
-              </div>
-
-              <button
-                type="button"
-                onClick={cancelForm}
-                className="p-1 text-zinc-400 hover:text-zinc-200 hover:bg-chrome-850 transition-colors"
-                title="Close drawer"
-              >
-                <X className="w-4 h-4" />
-              </button>
+      {/* Add / Edit Collection Slide-Over Drawer */}
+      <SlideOverDrawer
+        isOpen={isDrawerOpen}
+        onClose={cancelForm}
+        title={editingId ? 'Edit Collection / Occasion' : 'New Collection / Occasion'}
+        description="Map categories and configure where this curation appears on the storefront."
+        width="xl"
+        footer={
+          <>
+            <Button
+              type="button"
+              variant="terminal"
+              size="sm"
+              onClick={cancelForm}
+              className="min-h-[34px] px-3.5 rounded-md text-xs bg-chrome-900 border-chrome-800 text-zinc-200 hover:bg-chrome-850"
+            >
+              Cancel
+            </Button>
+            <Button
+              type="submit"
+              form={FORM_ID}
+              variant="default"
+              size="sm"
+              isLoading={isSaving}
+              className="min-h-[34px] px-4 rounded-md bg-zinc-100 hover:bg-white text-zinc-950 font-semibold text-xs"
+            >
+              {editingId ? 'Save Changes' : 'Publish Collection'}
+            </Button>
+          </>
+        }
+      >
+        <form id={FORM_ID} onSubmit={handleSaveCollection} className="space-y-4 text-xs">
+          {/* Name & Slug */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="space-y-1.5">
+              <label className="text-xs font-medium text-zinc-300 block">
+                Collection Name *
+              </label>
+              <input
+                type="text"
+                placeholder="e.g. Festivals & Celebrations"
+                value={name}
+                onChange={(e) => {
+                  setName(e.target.value)
+                  if (!editingId || !slug) {
+                    setSlug(
+                      e.target.value
+                        .toLowerCase()
+                        .replace(/[^a-z0-9]+/g, '-')
+                        .replace(/(^-|-$)/g, '')
+                    )
+                  }
+                }}
+                className="w-full h-9 bg-chrome-950 border border-chrome-800 rounded-md px-3 text-xs text-zinc-100 placeholder-zinc-500 focus:border-emerald-500 focus:outline-none transition-colors"
+                required
+              />
             </div>
 
-            {/* Form */}
-            <form onSubmit={handleSaveCollection} className="p-4 space-y-4.5 flex-1 text-xs">
-              {/* Name & Slug */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div className="space-y-1">
-                  <label className="text-2xs font-mono font-medium text-zinc-400 block">
-                    Curated Collection Name *
-                  </label>
-                  <input
-                    type="text"
-                    placeholder="e.g. Festivals & Celebrations"
-                    value={name}
-                    onChange={(e) => {
-                      setName(e.target.value)
-                      if (!editingId || !slug) {
-                        setSlug(e.target.value.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, ''))
-                      }
-                    }}
-                    className="w-full h-8 bg-chrome-950 border border-chrome-800 px-2.5 text-xs text-zinc-200 placeholder-zinc-500 focus:border-zinc-400 focus:outline-none transition-colors"
-                    required
-                  />
-                </div>
-
-                <div className="space-y-1">
-                  <label className="text-2xs font-mono font-medium text-zinc-400 block">
-                    URL Slug *
-                  </label>
-                  <div className="relative">
-                    <span className="absolute left-2.5 top-1/2 -translate-y-1/2 text-zinc-500 font-mono text-xs">/</span>
-                    <input
-                      type="text"
-                      placeholder="festivals"
-                      value={slug}
-                      onChange={(e) => setSlug(e.target.value)}
-                      className="w-full h-8 bg-chrome-950 border border-chrome-800 pl-5 pr-2.5 text-xs font-mono text-zinc-200 placeholder-zinc-500 focus:border-zinc-400 focus:outline-none transition-colors"
-                      required
-                    />
-                  </div>
-                </div>
-              </div>
-
-              {/* Group Type & Sequence */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div className="space-y-1">
-                  <label className="text-2xs font-mono font-medium text-zinc-400 block">
-                    Group Classification
-                  </label>
-                  <select
-                    value={groupType}
-                    onChange={(e) => setGroupType(e.target.value as CollectionGroupType)}
-                    className="w-full h-8 bg-chrome-950 border border-chrome-800 px-2.5 text-xs text-zinc-200 font-mono focus:border-zinc-400 focus:outline-none transition-colors"
-                  >
-                    <option value="occasion">Occasion (Festivals, Weddings, Travel)</option>
-                    <option value="collection">Collection (Signature Edits)</option>
-                    <option value="season">Season (Spring/Summer, Festive 2026)</option>
-                    <option value="capsule">Capsule (Limited Micro-Drops)</option>
-                  </select>
-                </div>
-
-                <div className="space-y-1">
-                  <label className="text-2xs font-mono font-medium text-zinc-400 block">
-                    Display Order Sequence
-                  </label>
-                  <input
-                    type="number"
-                    min="1"
-                    value={displayOrder}
-                    onChange={(e) => setDisplayOrder(e.target.value)}
-                    className="w-full h-8 bg-chrome-950 border border-chrome-800 px-2.5 text-xs font-mono text-zinc-200 focus:border-zinc-400 focus:outline-none transition-colors"
-                  />
-                </div>
-              </div>
-
-              {/* Visibility Surface Toggles */}
-              <div className="p-3 bg-chrome-950/60 border border-chrome-800 space-y-2">
-                <span className="text-2xs font-mono font-medium text-zinc-300 block">
-                  Storefront Visibility & Surfaces
+            <div className="space-y-1.5">
+              <label className="text-xs font-medium text-zinc-300 block">
+                URL Slug *
+              </label>
+              <div className="relative">
+                <span className="absolute left-3 top-1/2 -translate-y-1/2 text-zinc-500 font-mono text-xs">
+                  /
                 </span>
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-2xs font-mono">
-                  <label className="flex items-center gap-2 p-1.5 bg-chrome-900 border border-chrome-800 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={isActive}
-                      onChange={(e) => setIsActive(e.target.checked)}
-                      className="rounded-none border-chrome-750 text-zinc-100"
-                    />
-                    <span className="text-zinc-200">Active</span>
-                  </label>
-
-                  <label className="flex items-center gap-2 p-1.5 bg-chrome-900 border border-chrome-800 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={showInNavbar}
-                      onChange={(e) => setShowInNavbar(e.target.checked)}
-                      className="rounded-none border-chrome-750 text-zinc-100"
-                    />
-                    <span className="text-zinc-200">Navbar Menu</span>
-                  </label>
-
-                  <label className="flex items-center gap-2 p-1.5 bg-chrome-900 border border-chrome-800 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={showOnHome}
-                      onChange={(e) => setShowOnHome(e.target.checked)}
-                      className="rounded-none border-chrome-750 text-zinc-100"
-                    />
-                    <span className="text-zinc-200">Home Strip</span>
-                  </label>
-                </div>
-              </div>
-
-              {/* Description */}
-              <div className="space-y-1">
-                <label className="text-2xs font-mono font-medium text-zinc-400 block">
-                  Curatorial Description
-                </label>
-                <textarea
-                  rows={2}
-                  placeholder="Appears on homepage cards and at the top of the collection shop view"
-                  value={description}
-                  onChange={(e) => setDescription(e.target.value)}
-                  className="w-full bg-chrome-950 border border-chrome-800 p-2.5 text-xs text-zinc-200 placeholder-zinc-500 focus:border-zinc-400 focus:outline-none transition-colors"
+                <input
+                  type="text"
+                  placeholder="festivals"
+                  value={slug}
+                  onChange={(e) => setSlug(e.target.value)}
+                  className="w-full h-9 bg-chrome-950 border border-chrome-800 rounded-md pl-6 pr-3 text-xs font-mono text-zinc-100 placeholder-zinc-500 focus:border-emerald-500 focus:outline-none transition-colors"
+                  required
                 />
               </div>
+            </div>
+          </div>
 
-              {/* Photography Section */}
-              <div className="space-y-3 p-3 bg-chrome-950/60 border border-chrome-800">
-                <div className="flex items-center justify-between">
-                  <span className="text-2xs font-mono font-medium text-zinc-300 flex items-center gap-1.5">
-                    <ImageIcon className="w-3.5 h-3.5 text-zinc-400" />
-                    Hero Photography (Homepage & Megamenu)
-                  </span>
-                  <span className="text-2xs font-mono text-zinc-500">4:5 portrait</span>
-                </div>
+          {/* Group Type & Display Order */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="space-y-1.5">
+              <label className="text-xs font-medium text-zinc-300 block">
+                Group Classification
+              </label>
+              <select
+                value={groupType}
+                onChange={(e) => setGroupType(e.target.value as CollectionGroupType)}
+                className="w-full h-9 bg-chrome-950 border border-chrome-800 rounded-md px-3 text-xs text-zinc-100 focus:border-emerald-500 focus:outline-none transition-colors"
+              >
+                <option value="occasion">Occasion (Festivals, Weddings, Travel)</option>
+                <option value="collection">Collection (Signature Edits)</option>
+                <option value="season">Season (Spring/Summer, Festive 2026)</option>
+                <option value="capsule">Capsule (Limited Drops)</option>
+              </select>
+            </div>
 
-                <div className="flex gap-3 items-start">
-                  <div className="w-20 h-25 bg-chrome-900 border border-chrome-800 shrink-0 relative overflow-hidden flex items-center justify-center">
-                    {imageUrl ? (
-                      <Image src={imageUrl} alt={name || 'Preview'} fill unoptimized className="object-cover" />
-                    ) : (
-                      <div className="text-center p-1 text-zinc-500 text-2xs font-mono">No Image</div>
-                    )}
-                  </div>
+            <div className="space-y-1.5">
+              <label className="text-xs font-medium text-zinc-300 block">
+                Display Order
+              </label>
+              <input
+                type="number"
+                min="1"
+                value={displayOrder}
+                onChange={(e) => setDisplayOrder(e.target.value)}
+                className="w-full h-9 bg-chrome-950 border border-chrome-800 rounded-md px-3 text-xs font-mono tabular-nums text-zinc-100 focus:border-emerald-500 focus:outline-none transition-colors"
+              />
+            </div>
+          </div>
 
-                  <div className="flex-1 space-y-2 w-full">
-                    <div>
-                      <input
-                        type="file"
-                        ref={fileInputRef}
-                        accept="image/*"
-                        onChange={handleFileUpload}
-                        className="hidden"
-                      />
-                      <Button
-                        type="button"
-                        variant="terminal"
-                        size="sm"
-                        isLoading={isUploading}
-                        onClick={() => fileInputRef.current?.click()}
-                        className="h-7 px-3 text-2xs bg-chrome-900 border-chrome-800 text-zinc-300 hover:bg-chrome-850 flex items-center gap-1.5 rounded-none font-mono"
-                      >
-                        <Upload className="w-3 h-3 text-zinc-400" />
-                        <span>{isUploading ? 'Uploading...' : 'Upload Image File'}</span>
-                      </Button>
-                    </div>
+          {/* Visibility Toggles */}
+          <div className="p-3.5 rounded-lg bg-chrome-950/60 border border-chrome-800 space-y-2.5">
+            <span className="text-xs font-medium text-zinc-200 block">
+              Storefront Visibility &amp; Surfaces
+            </span>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+              <label className="flex items-center gap-2 px-3 py-2 rounded-md bg-chrome-900 border border-chrome-800 hover:border-chrome-700 cursor-pointer select-none transition-colors">
+                <input
+                  type="checkbox"
+                  checked={isActive}
+                  onChange={(e) => setIsActive(e.target.checked)}
+                  className="w-4 h-4 rounded accent-emerald-600"
+                />
+                <span className="text-xs text-zinc-200">Active</span>
+              </label>
 
-                    <div className="flex items-center gap-2">
-                      <input
-                        type="url"
-                        placeholder="https://images.unsplash.com/..."
-                        value={imageUrl}
-                        onChange={(e) => setImageUrl(e.target.value)}
-                        className="flex-1 h-7.5 bg-chrome-900 border border-chrome-800 px-2.5 text-xs text-zinc-200 placeholder-zinc-500 focus:border-zinc-400 focus:outline-none transition-colors"
-                      />
-                      {imageUrl && (
-                        <button
-                          type="button"
-                          onClick={() => setImageUrl('')}
-                          className="p-1 text-zinc-500 hover:text-zinc-300"
-                        >
-                          <X className="w-3.5 h-3.5" />
-                        </button>
-                      )}
-                    </div>
+              <label className="flex items-center gap-2 px-3 py-2 rounded-md bg-chrome-900 border border-chrome-800 hover:border-chrome-700 cursor-pointer select-none transition-colors">
+                <input
+                  type="checkbox"
+                  checked={showInNavbar}
+                  onChange={(e) => setShowInNavbar(e.target.checked)}
+                  className="w-4 h-4 rounded accent-emerald-600"
+                />
+                <span className="text-xs text-zinc-200">Navbar Menu</span>
+              </label>
 
-                    <div className="flex flex-wrap gap-1 pt-1">
-                      {CURATED_PRESETS.map((preset) => (
-                        <button
-                          key={preset.label}
-                          type="button"
-                          onClick={() => setImageUrl(preset.url)}
-                          className={`text-2xs font-mono px-2 py-0.5 border transition-colors ${
-                            imageUrl === preset.url
-                              ? 'bg-chrome-850 text-zinc-100 border-zinc-500 font-semibold'
-                              : 'bg-chrome-950 text-zinc-400 border-chrome-800 hover:text-zinc-200 hover:bg-chrome-850'
-                          }`}
-                        >
-                          {preset.label}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                </div>
+              <label className="flex items-center gap-2 px-3 py-2 rounded-md bg-chrome-900 border border-chrome-800 hover:border-chrome-700 cursor-pointer select-none transition-colors">
+                <input
+                  type="checkbox"
+                  checked={showOnHome}
+                  onChange={(e) => setShowOnHome(e.target.checked)}
+                  className="w-4 h-4 rounded accent-emerald-600"
+                />
+                <span className="text-xs text-zinc-200">Home Strip</span>
+              </label>
+            </div>
+          </div>
+
+          {/* Description */}
+          <div className="space-y-1.5">
+            <label className="text-xs font-medium text-zinc-300 block">
+              Curatorial Description
+            </label>
+            <textarea
+              rows={2}
+              placeholder="Appears on homepage cards and at the top of the collection shop view"
+              value={description}
+              onChange={(e) => setDescription(e.target.value)}
+              className="w-full bg-chrome-950 border border-chrome-800 rounded-md p-3 text-xs text-zinc-100 placeholder-zinc-500 focus:border-emerald-500 focus:outline-none transition-colors"
+            />
+          </div>
+
+          {/* Hero Photography */}
+          <div className="space-y-3 p-4 rounded-lg bg-chrome-950/60 border border-chrome-800">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-medium text-zinc-200 flex items-center gap-1.5">
+                <ImageIcon className="w-3.5 h-3.5 text-zinc-400" />
+                <span>Hero Photography</span>
+              </span>
+              <span className="text-3xs text-zinc-500">Recommended 4:5 portrait</span>
+            </div>
+
+            <div className="flex flex-col sm:flex-row gap-3 items-start">
+              <div className="w-24 h-28 rounded-md bg-chrome-900 border border-chrome-800 shrink-0 relative overflow-hidden flex items-center justify-center">
+                {imageUrl ? (
+                  <Image
+                    src={imageUrl}
+                    alt={name || 'Collection preview'}
+                    fill
+                    unoptimized
+                    className="object-cover"
+                  />
+                ) : (
+                  <span className="text-3xs text-zinc-500 text-center px-2">No image</span>
+                )}
               </div>
 
-              {/* Visual Category Picker (Many-to-Many) */}
-              <div className="space-y-2 p-3 bg-chrome-950/60 border border-chrome-800">
-                <div className="flex items-center justify-between">
-                  <span className="text-2xs font-mono font-medium text-zinc-300 flex items-center gap-1.5">
-                    <FolderTree className="w-3.5 h-3.5 text-zinc-400" />
-                    Mapped Categories & Subcategories
-                  </span>
-                  <span className="text-2xs font-mono text-emerald-400">
-                    {selectedCategoryIds.length} categories attached
-                  </span>
-                </div>
-                <p className="text-2xs font-mono text-zinc-500">
-                  Select parent categories or specific subcategories. Selecting a parent automatically includes its child subcategories in the occasion storefront view.
-                </p>
-
-                <div className="max-h-56 overflow-y-auto space-y-2 p-2 bg-chrome-900 border border-chrome-800">
-                  {parentCategories.map((parent) => {
-                    const children = subcategoriesMap[parent.id] || []
-                    const isParentSelected = selectedCategoryIds.includes(parent.id)
-                    const isExpanded = expandedCategories.has(parent.id)
-
-                    return (
-                      <div key={parent.id} className="border border-chrome-800 bg-chrome-950">
-                        {/* Parent Row */}
-                        <div className="p-2 flex items-center justify-between gap-2">
-                          <label className="flex items-center gap-2 cursor-pointer min-w-0">
-                            <input
-                              type="checkbox"
-                              checked={isParentSelected}
-                              onChange={() => toggleCategorySelection(parent.id)}
-                              className="rounded-none border-chrome-750 text-zinc-100"
-                            />
-                            <span className="font-semibold text-xs text-zinc-200 truncate">
-                              {parent.name}
-                            </span>
-                            <span className="text-2xs font-mono text-zinc-500">
-                              /{parent.slug}
-                            </span>
-                          </label>
-
-                          <div className="flex items-center gap-2 shrink-0">
-                            <span className="text-2xs font-mono text-zinc-500">
-                              {categoryProductCounts[parent.id] ?? 0} items
-                            </span>
-                            {children.length > 0 && (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setExpandedCategories((prev) => {
-                                    const next = new Set(prev)
-                                    if (next.has(parent.id)) next.delete(parent.id)
-                                    else next.add(parent.id)
-                                    return next
-                                  })
-                                }}
-                                className="p-0.5 text-zinc-400 hover:text-zinc-200"
-                              >
-                                {isExpanded ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
-                              </button>
-                            )}
-                          </div>
-                        </div>
-
-                        {/* Child Subcategories */}
-                        {isExpanded && children.length > 0 && (
-                          <div className="pl-6 pr-2 py-1.5 border-t border-chrome-800 bg-chrome-900/60 space-y-1">
-                            {children.map((child) => {
-                              const isChildSelected = selectedCategoryIds.includes(child.id)
-
-                              return (
-                                <div key={child.id} className="flex items-center justify-between text-2xs py-0.5">
-                                  <label className="flex items-center gap-2 cursor-pointer min-w-0">
-                                    <input
-                                      type="checkbox"
-                                      checked={isChildSelected}
-                                      onChange={() => toggleCategorySelection(child.id)}
-                                      className="rounded-none border-chrome-750 text-zinc-100"
-                                    />
-                                    <span className="text-zinc-300 truncate">{child.name}</span>
-                                    <span className="text-3xs font-mono text-zinc-500">/{child.slug}</span>
-                                  </label>
-                                  <span className="text-3xs font-mono text-zinc-500">
-                                    {categoryProductCounts[child.id] ?? 0} items
-                                  </span>
-                                </div>
-                              )
-                            })}
-                          </div>
-                        )}
-                      </div>
-                    )
-                  })}
-                </div>
-              </div>
-
-              {/* Drawer Footer Actions */}
-              <div className="pt-3 flex items-center justify-end gap-2 border-t border-chrome-800 sticky bottom-0 bg-chrome-900/95 py-3 -mx-4 px-4 z-20">
+              <div className="flex-1 space-y-2.5 w-full">
+                <input
+                  type="file"
+                  ref={fileInputRef}
+                  accept="image/*"
+                  onChange={handleFileUpload}
+                  className="hidden"
+                />
                 <Button
                   type="button"
                   variant="terminal"
                   size="sm"
-                  onClick={cancelForm}
-                  className="h-7 px-3.5 text-2xs bg-chrome-900 border-chrome-800 text-zinc-300 hover:bg-chrome-850 rounded-none font-mono"
+                  isLoading={isUploading}
+                  onClick={() => fileInputRef.current?.click()}
+                  className="min-h-[34px] px-3 rounded-md text-xs bg-chrome-900 border-chrome-800 text-zinc-200 hover:bg-chrome-850 inline-flex items-center gap-1.5"
                 >
-                  Cancel
+                  <Upload className="w-3.5 h-3.5 text-zinc-400" />
+                  <span>{isUploading ? 'Uploading...' : 'Upload Image'}</span>
                 </Button>
-                <Button
-                  type="submit"
-                  variant="default"
-                  size="sm"
-                  isLoading={isSaving}
-                  className="bg-zinc-100 hover:bg-white text-zinc-950 font-semibold h-7 px-4 text-2xs rounded-none shadow-xs font-mono"
-                >
-                  {editingId ? 'Save Changes' : 'Publish Collection / Occasion'}
-                </Button>
+
+                <div className="flex items-center gap-1.5">
+                  <input
+                    type="url"
+                    placeholder="https://images.unsplash.com/..."
+                    value={imageUrl}
+                    onChange={(e) => setImageUrl(e.target.value)}
+                    className="flex-1 h-9 bg-chrome-900 border border-chrome-800 rounded-md px-3 text-xs text-zinc-100 placeholder-zinc-500 focus:border-emerald-500 focus:outline-none transition-colors"
+                  />
+                  {imageUrl && (
+                    <button
+                      type="button"
+                      onClick={() => setImageUrl('')}
+                      className="h-9 w-9 rounded-md border border-chrome-800 bg-chrome-900 text-zinc-400 hover:text-zinc-100 inline-flex items-center justify-center transition-colors"
+                      title="Clear image"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+
+                <div className="space-y-1">
+                  <span className="text-3xs text-zinc-500 block">Quick presets</span>
+                  <div className="flex flex-wrap gap-1.5">
+                    {CURATED_PRESETS.map((preset) => {
+                      const selected = imageUrl === preset.url
+                      return (
+                        <button
+                          key={preset.label}
+                          type="button"
+                          onClick={() => setImageUrl(preset.url)}
+                          className={`text-3xs font-medium px-2 py-1 rounded-md border transition-colors ${
+                            selected
+                              ? 'bg-chrome-850 text-zinc-100 border-emerald-500/70'
+                              : 'bg-chrome-900 text-zinc-400 border-chrome-800 hover:text-zinc-100 hover:bg-chrome-850'
+                          }`}
+                        >
+                          {preset.label}
+                        </button>
+                      )
+                    })}
+                  </div>
+                </div>
               </div>
-            </form>
+            </div>
           </div>
-        </div>
-      )}
-    </div>
+
+          {/* Mapped Categories Tree Picker */}
+          <div className="space-y-2.5 p-4 rounded-lg bg-chrome-950/60 border border-chrome-800">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-medium text-zinc-200 flex items-center gap-1.5">
+                <FolderTree className="w-3.5 h-3.5 text-zinc-400" />
+                <span>Mapped Categories &amp; Subcategories</span>
+              </span>
+              <span className="px-2 py-0.5 rounded-full text-3xs font-medium bg-emerald-950/40 text-emerald-400 border border-emerald-800/60 tabular-nums">
+                {selectedCategoryIds.length} attached
+              </span>
+            </div>
+            <p className="text-3xs text-zinc-400 leading-relaxed">
+              Selecting a parent category automatically includes all of its child subcategories in this collection.
+            </p>
+
+            <div className="max-h-60 overflow-y-auto space-y-2 p-2.5 rounded-md bg-chrome-900 border border-chrome-800 admin-scroller">
+              {parentCategories.length === 0 ? (
+                <p className="py-6 text-center text-xs text-zinc-500">
+                  No categories available yet.
+                </p>
+              ) : (
+                parentCategories.map((parent) => {
+                  const children = subcategoriesMap[parent.id] || []
+                  const isParentSelected = selectedCategoryIds.includes(parent.id)
+                  const isExpanded = expandedCategories.has(parent.id)
+
+                  return (
+                    <div
+                      key={parent.id}
+                      className="rounded-md border border-chrome-800 bg-chrome-950 overflow-hidden"
+                    >
+                      <div className="px-3 py-2 flex items-center justify-between gap-2">
+                        <label className="flex items-center gap-2.5 cursor-pointer min-w-0 select-none">
+                          <input
+                            type="checkbox"
+                            checked={isParentSelected}
+                            onChange={() => toggleCategorySelection(parent.id)}
+                            className="w-4 h-4 rounded accent-emerald-600 shrink-0"
+                          />
+                          <span className="font-medium text-xs text-zinc-100 truncate">
+                            {parent.name}
+                          </span>
+                          <span className="text-3xs font-mono text-zinc-500 truncate">
+                            /{parent.slug}
+                          </span>
+                        </label>
+
+                        <div className="flex items-center gap-2 shrink-0">
+                          <span className="text-3xs text-zinc-500 tabular-nums">
+                            {categoryProductCounts[parent.id] ?? 0} items
+                          </span>
+                          {children.length > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setExpandedCategories((prev) => {
+                                  const next = new Set(prev)
+                                  if (next.has(parent.id)) next.delete(parent.id)
+                                  else next.add(parent.id)
+                                  return next
+                                })
+                              }}
+                              className="p-1 rounded text-zinc-400 hover:text-zinc-100 hover:bg-chrome-850 transition-colors"
+                              aria-label={`Toggle ${parent.name} subcategories`}
+                            >
+                              {isExpanded ? (
+                                <ChevronDown className="w-3.5 h-3.5" />
+                              ) : (
+                                <ChevronRight className="w-3.5 h-3.5" />
+                              )}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+
+                      {isExpanded && children.length > 0 && (
+                        <div className="pl-9 pr-3 py-2 border-t border-chrome-800 bg-chrome-900/60 space-y-1.5">
+                          {children.map((child) => {
+                            const isChildSelected = selectedCategoryIds.includes(child.id)
+                            return (
+                              <div
+                                key={child.id}
+                                className="flex items-center justify-between gap-2 text-xs py-0.5"
+                              >
+                                <label className="flex items-center gap-2 cursor-pointer min-w-0 select-none">
+                                  <input
+                                    type="checkbox"
+                                    checked={isChildSelected}
+                                    onChange={() => toggleCategorySelection(child.id)}
+                                    className="w-3.5 h-3.5 rounded accent-emerald-600 shrink-0"
+                                  />
+                                  <span className="text-zinc-200 truncate">{child.name}</span>
+                                  <span className="text-3xs font-mono text-zinc-500 truncate">
+                                    /{child.slug}
+                                  </span>
+                                </label>
+                                <span className="text-3xs text-zinc-500 tabular-nums shrink-0">
+                                  {categoryProductCounts[child.id] ?? 0} items
+                                </span>
+                              </div>
+                            )
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  )
+                })
+              )}
+            </div>
+          </div>
+        </form>
+      </SlideOverDrawer>
+
+      {/* Delete Confirmation Modal */}
+      <ConfirmModal
+        isOpen={!!deleteTarget}
+        title={deleteTarget ? `Delete "${deleteTarget.name}"?` : 'Delete collection?'}
+        description="This will remove the collection grouping from the storefront homepage, navigation, and shop filters. Underlying categories and garments will not be deleted."
+        confirmLabel="Delete Collection"
+        variant="danger"
+        isLoading={isDeleting}
+        onConfirm={handleConfirmDelete}
+        onCancel={() => {
+          if (!isDeleting) setDeleteTarget(null)
+        }}
+      />
+    </PageShell>
   )
 }

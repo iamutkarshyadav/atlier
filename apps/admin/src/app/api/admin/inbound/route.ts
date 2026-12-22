@@ -234,7 +234,15 @@ export async function POST(req: NextRequest) {
           items.map(async (it, idx) => {
             let pdBarcode = it.barcode_pd?.trim() || it.barcode?.trim() || ''
             if (!pdBarcode) {
-              const { data: seqCode } = await (supabase as any).rpc('next_pd_barcode').catch(() => ({ data: null }))
+              let seqCode: string | null = null
+              try {
+                const rpcRes = await (supabase as any).rpc('next_pd_barcode')
+                if (!rpcRes?.error && rpcRes?.data) {
+                  seqCode = String(rpcRes.data)
+                }
+              } catch {
+                seqCode = null
+              }
               pdBarcode = seqCode || `PD${String(Date.now()).slice(-4)}${idx}`
             }
             const serial = (it.serial_number || String(idx + 1)).trim()

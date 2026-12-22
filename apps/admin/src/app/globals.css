@@ -897,3 +897,193 @@ html.light .buying-sheet-scroller select:focus {
     display: none !important;
   }
 }
+
+/* ============================================================================
+   ADMIN-WIDE DESIGN UNIFICATION ("Calm Architectural ERP")
+   1. One consistent corner radius (6px controls, 8px cards — no sharp/round mix)
+   2. Zero text clipping or 2-line wrapping inside tight buttons/tabs
+   3. Consistent page headings across every route
+   4. Legible disabled states & safe light-mode `text-white` overrides
+   ============================================================================ */
+
+/* Consistent rounded-md corners wherever legacy pages used rounded-none */
+main .rounded-none,
+[role="dialog"] .rounded-none {
+  border-radius: 0.375rem !important;
+}
+
+/* Calm excessive wide letter-spacing inside admin content so headings never wrap awkwardly */
+main .tracking-caps,
+main .tracking-widest,
+main .tracking-luxury {
+  letter-spacing: 0.04em !important;
+}
+
+main .tracking-wider {
+  letter-spacing: 0.03em !important;
+}
+
+/* Consistent crisp page headings across all 30+ admin routes */
+main h1 {
+  font-size: 1.25rem !important;
+  line-height: 1.35 !important;
+  font-weight: 650 !important;
+  letter-spacing: -0.02em !important;
+  text-transform: none !important;
+}
+
+/* Zero clipping / wrapping on buttons & tab triggers inside the admin workspace */
+main button,
+main a[role="button"] {
+  white-space: nowrap;
+}
+
+/* Prevent fixed tiny h-6 / h-7 / h-8 buttons from slicing taller readable text */
+main button.h-6,
+main button.h-7,
+main button.h-8,
+main a > button.h-6,
+main a > button.h-7,
+main a > button.h-8 {
+  height: auto !important;
+  min-height: 2rem;
+  padding-top: 0.375rem !important;
+  padding-bottom: 0.375rem !important;
+  line-height: 1.25 !important;
+  letter-spacing: 0.01em !important;
+}
+
+/* Clean calm inputs & selects matching 6px control radius */
+main input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):not([type="range"]),
+main select,
+main textarea {
+  border-radius: 0.375rem;
+}
+
+/* Legible disabled buttons (prevents washed-out green + white text) */
+main button:disabled,
+main button[disabled] {
+  opacity: 0.6 !important;
+  cursor: not-allowed;
+}
+
+html.light main button:disabled[class*="bg-emerald"],
+html.light main button:disabled[class*="bg-zinc-100"] {
+  background-color: #e2e8f0 !important;
+  color: #475569 !important;
+  border-color: #cbd5e1 !important;
+  opacity: 1 !important;
+}
+
+html.light main button:disabled[class*="bg-emerald"] *,
+html.light main button:disabled[class*="bg-zinc-100"] * {
+  color: #475569 !important;
+}
+
+html.dark main button:disabled[class*="bg-emerald"] {
+  background-color: #1f2937 !important;
+  color: #9ca3af !important;
+  border-color: #374151 !important;
+  opacity: 1 !important;
+}
+
+/* Fix invisible `text-white` on light surfaces in Light Mode (tabs, titles, drawers) */
+html.light .text-white:not(
+  [class*="bg-emerald-600"],
+  [class*="bg-emerald-700"],
+  [class*="bg-rose-600"],
+  [class*="bg-rose-700"],
+  [class*="bg-cyan-600"],
+  [class*="bg-blue-600"],
+  [class*="bg-amber-600"],
+  [class*="bg-indigo-600"],
+  [class*="bg-black"],
+  [class*="bg-slate-900"],
+  [class*="bg-slate-800"],
+  [class*="bg-zinc-900"],
+  [class*="bg-neutral-900"],
+  [class*="bg-[#166534]"],
+  [class*="bg-[#14293a]"],
+  [class*="bg-[#0f172a]"]
+) {
+  color: #0f172a !important;
+}
+
+/* Re-assert crisp white text on solid dark/colored CTA buttons & badges */
+html.light [class*="bg-emerald-600"],
+html.light [class*="bg-emerald-700"],
+html.light [class*="bg-rose-600"],
+html.light [class*="bg-rose-700"],
+html.light [class*="bg-cyan-600"],
+html.light [class*="bg-blue-600"],
+html.light [class*="bg-amber-600"],
+html.light [class*="bg-indigo-600"],
+html.light button.bg-black,
+html.light a.bg-black,
+html.light span.bg-black,
+html.light button.bg-zinc-900,
+html.light a.bg-zinc-900,
+html.light button.bg-neutral-900,
+html.light a.bg-neutral-900,
+html.light button.bg-slate-900,
+html.light a.bg-slate-900,
+html.light [class*="bg-[#166534]"]:not([class*="bg-[#166534]/"]),
+html.light [class*="bg-[#14293a]"],
+html.light [class*="bg-[#0f172a]"] {
+  color: #ffffff !important;
+}
+
+html.light [class*="bg-emerald-600"] *,
+html.light [class*="bg-emerald-700"] *,
+html.light [class*="bg-rose-600"] *,
+html.light [class*="bg-rose-700"] *,
+html.light [class*="bg-cyan-600"] *,
+html.light [class*="bg-blue-600"] *,
+html.light [class*="bg-amber-600"] *,
+html.light [class*="bg-indigo-600"] *,
+html.light button.bg-black *,
+html.light a.bg-black *,
+html.light button.bg-zinc-900 *,
+html.light a.bg-zinc-900 *,
+html.light button.bg-neutral-900 *,
+html.light a.bg-neutral-900 *,
+html.light button.bg-slate-900 *,
+html.light a.bg-slate-900 *,
+html.light [class*="bg-[#166534]"]:not([class*="bg-[#166534]/"]) *,
+html.light [class*="bg-[#14293a]"] *,
+html.light [class*="bg-[#0f172a]"] * {
+  color: #ffffff !important;
+}
+
+/* Keep the sidebar gradient emblem monogram white in both themes */
+aside a span[style*="linear-gradient"] {
+  color: #ffffff !important;
+}
+
+/* Unified crisp hover feedback across buttons, tabs, and rows */
+main button:not(:disabled),
+main a {
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+
+/* Stop `font-mono` from making UI labels/descriptions look like raw terminal output */
+main,
+header,
+aside {
+  font-family: var(--font-sans);
+}
+main label,
+main p,
+main h1,
+main h2,
+main h3,
+main h4,
+main button,
+main th {
+  font-family: var(--font-sans);
+  letter-spacing: -0.005em;
+}
+main .tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+

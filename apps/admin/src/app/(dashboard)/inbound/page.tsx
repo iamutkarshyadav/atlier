@@ -987,60 +987,55 @@ function InboundPageContent() {
   }
 
   return (
-    <div className="space-y-4 font-mono pb-16">
+    <div className="space-y-5 max-w-[1600px] mx-auto pb-16">
       {/* Header */}
-      <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 border-b border-chrome-800 pb-3">
-        <div>
-          <h1 className="text-base font-semibold text-zinc-100 flex items-center gap-2">
-            <PackageCheck className="w-4 h-4 text-emerald-400" />
-            <span>Inbound & Vendor Intake Desk</span>
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 border-b border-chrome-800 pb-4">
+        <div className="min-w-0">
+          <h1 className="text-xl font-semibold text-zinc-100 flex items-center gap-2">
+            <PackageCheck className="w-5 h-5 text-emerald-500 shrink-0" />
+            <span>Inbound &amp; Vendor Intake Desk</span>
           </h1>
-          <p className="text-2xs text-zinc-400">
-            Ingest vendor deliveries by Supplier ID, SKU & unit cost (WAC). New garments stage privately until published in Storefront Inventory.
+          <p className="text-xs text-zinc-400 mt-1">
+            Ingest vendor deliveries by Supplier ID, SKU &amp; unit cost (WAC). New garments stage privately until published in Storefront Inventory.
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
-          <Button
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <button
             type="button"
-            variant="terminal"
-            size="sm"
             onClick={() => setIncomingEwbOpen(true)}
-            className="h-7 px-2.5 text-2xs bg-cyan-950/40 text-cyan-300 border border-cyan-700/60 hover:bg-cyan-900/50 flex items-center gap-1.5 rounded-none"
+            className="min-h-[34px] px-3 py-1.5 rounded-md text-xs font-medium bg-chrome-900 text-zinc-200 border border-chrome-800 hover:bg-chrome-850 inline-flex items-center gap-1.5 whitespace-nowrap transition-colors"
           >
-            <RefreshCw className="w-3 h-3" /> Sync Incoming EWBs
-          </Button>
-          <Link href="/suppliers">
-            <Button
-              variant="terminal"
-              size="sm"
-              className="h-7 px-2.5 text-2xs bg-chrome-900 text-zinc-300 border border-chrome-800 hover:bg-chrome-850 flex items-center gap-1.5 rounded-none"
-            >
-              <Building2 className="w-3 h-3 text-zinc-400" /> Suppliers
-            </Button>
+            <RefreshCw className="w-3.5 h-3.5 text-zinc-400" />
+            <span>Sync Incoming EWBs</span>
+          </button>
+          <Link
+            href="/suppliers"
+            className="min-h-[34px] px-3 py-1.5 rounded-md text-xs font-medium bg-chrome-900 text-zinc-200 border border-chrome-800 hover:bg-chrome-850 inline-flex items-center gap-1.5 whitespace-nowrap transition-colors"
+          >
+            <Building2 className="w-3.5 h-3.5 text-zinc-400" />
+            <span>Suppliers</span>
           </Link>
-          <Link href="/storefront-inventory?tab=inbound">
-            <Button
-              variant="terminal"
-              size="sm"
-              className="h-7 px-2.5 text-2xs bg-emerald-950/50 text-emerald-300 border border-emerald-700/70 hover:bg-emerald-900/60 flex items-center gap-1.5 rounded-none"
-            >
-              <Sparkles className="w-3 h-3" /> Storefront Inventory Queue
-            </Button>
+          <Link
+            href="/storefront-inventory?tab=inbound"
+            className="min-h-[34px] px-3 py-1.5 rounded-md text-xs font-medium bg-chrome-900 text-zinc-200 border border-chrome-800 hover:bg-chrome-850 inline-flex items-center gap-1.5 whitespace-nowrap transition-colors"
+          >
+            <Sparkles className="w-3.5 h-3.5 text-emerald-500" />
+            <span>Storefront Queue</span>
           </Link>
           <button
             type="button"
             onClick={loadInboundWorkspace}
-            className="h-7 px-2.5 bg-chrome-900 hover:bg-chrome-850 border border-chrome-800 text-zinc-300 text-2xs flex items-center gap-1.5"
+            className="min-h-[34px] px-3 py-1.5 rounded-md text-xs font-medium bg-chrome-900 text-zinc-200 border border-chrome-800 hover:bg-chrome-850 inline-flex items-center gap-1.5 whitespace-nowrap transition-colors"
           >
-            <RefreshCw className={`w-3 h-3 ${isLoading ? 'animate-spin' : ''}`} />
+            <RefreshCw className={`w-3.5 h-3.5 ${isLoading ? 'animate-spin' : ''}`} />
             <span>Refresh</span>
           </button>
         </div>
       </div>
 
       {/* Mode Tabs */}
-      <div className="flex items-center gap-1 border-b border-chrome-800">
+      <div className="flex items-center gap-1 border-b border-chrome-800 overflow-x-auto">
         {[
           { id: 'intake' as const, label: 'Vendor Direct Intake', icon: Plus },
           {
@@ -1062,13 +1057,13 @@ function InboundPageContent() {
               key={t.id}
               type="button"
               onClick={() => switchTab(t.id)}
-              className={`px-3.5 py-2 text-xs flex items-center gap-1.5 border-b-2 transition-colors ${
+              className={`whitespace-nowrap shrink-0 -mb-px px-3.5 py-2.5 text-xs flex items-center gap-2 border-b-2 transition-colors ${
                 active
-                  ? 'border-emerald-500 text-white bg-chrome-900/70 font-semibold'
-                  : 'border-transparent text-zinc-400 hover:text-zinc-200'
+                  ? 'border-emerald-500 text-zinc-100 font-semibold'
+                  : 'border-transparent text-zinc-400 hover:text-zinc-100 hover:border-chrome-700'
               }`}
             >
-              <Icon className="w-3.5 h-3.5" />
+              <Icon className={`w-3.5 h-3.5 ${active ? 'text-emerald-500' : ''}`} />
               <span>{t.label}</span>
             </button>
           )
@@ -1362,50 +1357,46 @@ function InboundPageContent() {
                 onChange={handleCsvUpload}
                 className="hidden"
               />
-              <Button
+              <button
                 type="button"
-                variant="terminal"
-                size="sm"
                 onClick={handleDownloadCsvTemplate}
-                className="h-8 px-2.5 text-2xs bg-chrome-950 border-chrome-800 text-zinc-300 hover:text-white flex items-center gap-1.5 rounded-none"
+                className="min-h-[34px] px-3 py-1.5 rounded-md text-xs font-medium bg-chrome-950 border border-chrome-800 text-zinc-200 hover:bg-chrome-850 inline-flex items-center gap-1.5 whitespace-nowrap transition-colors"
               >
-                <Download className="w-3 h-3 text-zinc-400" /> CSV Template
-              </Button>
-              <Button
+                <Download className="w-3.5 h-3.5 text-zinc-400" />
+                <span>CSV Template</span>
+              </button>
+              <button
                 type="button"
-                variant="terminal"
-                size="sm"
                 onClick={() => csvInputRef.current?.click()}
-                className="h-8 px-2.5 text-2xs bg-chrome-950 border-emerald-800/70 text-emerald-300 hover:bg-emerald-950/40 flex items-center gap-1.5 rounded-none"
+                className="min-h-[34px] px-3 py-1.5 rounded-md text-xs font-medium bg-chrome-950 border border-chrome-800 text-zinc-200 hover:bg-chrome-850 inline-flex items-center gap-1.5 whitespace-nowrap transition-colors"
               >
-                <Upload className="w-3 h-3" /> Bulk CSV Import (100+ SKUs)
-              </Button>
-              <Button
+                <Upload className="w-3.5 h-3.5 text-zinc-400" />
+                <span>Bulk CSV Import</span>
+              </button>
+              <button
                 type="button"
-                variant="terminal"
-                size="sm"
                 onClick={() => setPasteSheetOpen(true)}
-                className="h-8 px-2.5 text-2xs bg-chrome-950 border-cyan-800/70 text-cyan-300 hover:bg-cyan-950/40 flex items-center gap-1.5 rounded-none"
+                className="min-h-[34px] px-3 py-1.5 rounded-md text-xs font-medium bg-chrome-950 border border-chrome-800 text-zinc-200 hover:bg-chrome-850 inline-flex items-center gap-1.5 whitespace-nowrap transition-colors"
               >
-                <ClipboardList className="w-3 h-3" /> Paste Buying Sheet (TSV/CSV)
-              </Button>
-              <Button
+                <ClipboardList className="w-3.5 h-3.5 text-zinc-400" />
+                <span>Paste Buying Sheet</span>
+              </button>
+              <button
                 type="button"
-                variant="terminal"
-                size="sm"
                 onClick={() => setSizeRunOpen(true)}
-                className="h-8 px-2.5 text-2xs bg-chrome-950 border-chrome-800 text-amber-300 hover:bg-chrome-850 flex items-center gap-1.5 rounded-none"
+                className="min-h-[34px] px-3 py-1.5 rounded-md text-xs font-medium bg-chrome-950 border border-chrome-800 text-zinc-200 hover:bg-chrome-850 inline-flex items-center gap-1.5 whitespace-nowrap transition-colors"
               >
-                <Layers className="w-3 h-3" /> + Size Run (S–XL)
-              </Button>
-              <Button
+                <Layers className="w-3.5 h-3.5 text-zinc-400" />
+                <span>Size Run (S–XL)</span>
+              </button>
+              <button
                 type="button"
-                size="sm"
                 onClick={() => setRows((prev) => [...prev, createBlankRow(defaultShelfId)])}
-                className="h-8 px-3 text-2xs bg-zinc-100 hover:bg-white text-zinc-950 font-semibold flex items-center gap-1 rounded-none"
+                className="min-h-[34px] px-3.5 py-1.5 rounded-md text-xs font-semibold bg-zinc-100 hover:bg-white text-zinc-950 inline-flex items-center gap-1.5 whitespace-nowrap transition-colors"
               >
-                <Plus className="w-3.5 h-3.5" /> Add Row
-              </Button>
+                <Plus className="w-3.5 h-3.5" />
+                <span>Add Row</span>
+              </button>
             </div>
           </div>
 

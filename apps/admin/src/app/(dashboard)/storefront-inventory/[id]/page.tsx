@@ -1,7 +1,7 @@
 'use client'
 
-import React, { useState, useEffect } from 'react'
-import { useParams, useRouter } from 'next/navigation'
+import React, { useState, useEffect, useCallback } from 'react'
+import { useParams } from 'next/navigation'
 import Link from 'next/link'
 import Image from 'next/image'
 import {
@@ -15,13 +15,15 @@ import {
   UploadCloud,
   Printer,
   Barcode as BarcodeIcon,
-  Tag,
   Scissors,
-  Layers,
   Save,
   Check,
+  FolderOpen,
+  Wand2,
+  X,
+  ExternalLink,
 } from 'lucide-react'
-import { Button, Input, Badge, Barcode } from '@repo/ui'
+import { Barcode } from '@repo/ui'
 import { createBrowserClient } from '@repo/supabase/browser'
 import {
   getCategories,
@@ -41,10 +43,25 @@ import {
 } from '@repo/supabase/utils'
 import { CategorySubcategorySelector } from '@/components/CategorySubcategorySelector'
 import { triggerStorefrontRevalidation } from '@/lib/revalidate'
+import { STUDIO_PHOTO_PRESETS } from '@/lib/ai/presets'
+
+interface VaultFolder {
+  id: string
+  name: string
+  full_path: string
+}
+
+interface VaultAsset {
+  id: string
+  folder_id: string | null
+  asset_kind: 'raw_sample' | 'ai_generated'
+  url: string
+  original_filename: string | null
+  product_id: string | null
+}
 
 export default function GarmentEditStudioPage() {
   const params = useParams()
-  const router = useRouter()
   const productId = params?.id as string
 
   const [isLoading, setIsLoading] = useState(true)
@@ -76,7 +93,17 @@ export default function GarmentEditStudioPage() {
   const [isUploadingMedia, setIsUploadingMedia] = useState(false)
   const [updatingVariantId, setUpdatingVariantId] = useState<string | null>(null)
 
-  // Load Garment Dossier via service_role API (works cleanly for unpublished inbound items too)
+  // Integrated AI Media Studio & Folder Vault State
+  const [isWritingAi, setIsWritingAi] = useState(false)
+  const [isGeneratingAiPhoto, setIsGeneratingAiPhoto] = useState(false)
+  const [aiPresetOpen, setAiPresetOpen] = useState(false)
+  const [selectedPresetId, setSelectedPresetId] = useState<string>(STUDIO_PHOTO_PRESETS[0]!.id)
+  const [vaultOpen, setVaultOpen] = useState(false)
+  const [vaultFolders, setVaultFolders] = useState<VaultFolder[]>([])
+  const [vaultAssets, setVaultAssets] = useState<VaultAsset[]>([])
+  const [vaultFolderFilter, setVaultFolderFilter] = useState<string>('ALL')
+  const [isLoadingVault, setIsLoadingVault] = useState(false)
+
   useEffect(() => {
     async function loadGarment() {
       setIsLoading(true)
@@ -100,9 +127,7 @@ export default function GarmentEditStudioPage() {
           setCategoryId(p.category_id || (parents[0]?.id ?? cats[0]?.id ?? ''))
           setDescription(p.description || '')
           setPrice(Number(p.price) || 0)
-          setCompareAtPrice(
-            (p as any).compare_at_price ? Number((p as any).compare_at_price) : ''
-          )
+          setCompareAtPrice((p as any).compare_at_price ? Number((p as any).compare_at_price) : '')
           setCostPrice(Number((p as any).cost_price) || 0)
           setSupplier((p as any).supplier || null)
           setIsPublished((p as any).is_published !== false)
@@ -126,20 +151,133 @@ export default function GarmentEditStudioPage() {
                 is_primary: m.is_primary,
               }))
             : dossier?.product?.image_url
-            ? [{ url: dossier.product.image_url, is_primary: true }]
-            : []
+              ? [{ url: dossier.product.image_url, is_primary: true }]
+              : []
         )
       } finally {
         setIsLoading(false)
       }
     }
 
-    if (productId) {
-      loadGarment()
-    }
+    if (productId) loadGarment()
   }, [productId])
 
-  // Multi-image upload handler via unified server endpoint
+  const loadFolderVault = useCallback(async () => {
+    setIsLoadingVault(true)
+    try {
+      const [fRaw, aRaw] = await Promise.all([
+        fetch('/api/admin/media-studio/folders', { cache: 'no-store' }),
+        fetch('/api/admin/media-studio/assets', { cache: 'no-store' }),
+      ])
+      const [fRes, aRes] = await Promise.all([
+        fRaw.json().catch(() => ({})),
+        aRaw.json().catch(() => ({})),
+      ])
+      setVaultFolders(Array.isArray(fRes?.folders) ? fRes.folders : [])
+      setVaultAssets(Array.isArray(aRes?.assets) ? aRes.assets : [])
+    } finally {
+      setIsLoadingVault(false)
+    }
+  }, [])
+
+  const openVaultPicker = async () => {
+    setVaultOpen(true)
+    await loadFolderVault()
+  }
+
+  const handleAttachFromVault = (asset: VaultAsset) => {
+    setMediaList((prev) => {
+      if (prev.some((m) => m.url === asset.url)) return prev
+      const next = [
+        ...prev,
+        {
+          url: asset.url,
+          alt_text: title || asset.original_filename || 'Garment photo',
+          is_primary: prev.length === 0,
+        },
+      ]
+      if (!primaryImageUrl) setPrimaryImageUrl(asset.url)
+      return next
+    })
+    setFeedback({
+      type: 'success',
+      message: `Attached "${asset.original_filename || 'photo'}" from Folder Vault. Click Save Changes to persist.`,
+    })
+  }
+
+  const handleWriteWithAi = async () => {
+    if (!productId) return
+    setIsWritingAi(true)
+    setFeedback(null)
+    try {
+      const res = await fetch('/api/admin/media-studio/ai/generate-copy', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ productId }),
+      })
+      const json = await res.json().catch(() => ({}))
+      if (!res.ok || !json.success || !json.copy) {
+        throw new Error(json.error || 'AI copywriting failed')
+      }
+      const c = json.copy
+      if (c.title) setTitle(c.title)
+      if (c.description) setDescription(c.description)
+      if (c.material) setMaterial(c.material)
+      if (c.edition) setEdition(c.edition)
+      if (c.suggested_hsn_code && !hsnCode.trim()) setHsnCode(c.suggested_hsn_code)
+
+      setFeedback({
+        type: 'success',
+        message: json.testMode
+          ? 'AI filled draft copy (Test Mode). Review the fields below and click Save Changes.'
+          : `AI copy drafted via ${json.provider} (${json.model}). Review and click Save Changes.`,
+      })
+    } catch (err: any) {
+      setFeedback({ type: 'error', message: err?.message || 'AI copywriting failed' })
+    } finally {
+      setIsWritingAi(false)
+    }
+  }
+
+  const handleGenerateAiPhotoInline = async () => {
+    if (!productId) return
+    setIsGeneratingAiPhoto(true)
+    setFeedback(null)
+    try {
+      const preset = STUDIO_PHOTO_PRESETS.find((p) => p.id === selectedPresetId) || STUDIO_PHOTO_PRESETS[0]!
+      const res = await fetch('/api/admin/media-studio/ai/generate-image', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          productId,
+          presetId: preset.id,
+          aspectRatio: preset.defaultAspect,
+        }),
+      })
+      const json = await res.json().catch(() => ({}))
+      if (!res.ok || !json.success || !json.asset?.url) {
+        throw new Error(json.error || 'AI studio photo generation failed')
+      }
+      const newUrl = json.asset.url as string
+      setMediaList((prev) => [
+        ...prev,
+        { url: newUrl, alt_text: title || preset.label, is_primary: prev.length === 0 },
+      ])
+      if (!primaryImageUrl) setPrimaryImageUrl(newUrl)
+      setAiPresetOpen(false)
+      setFeedback({
+        type: 'success',
+        message: json.testMode
+          ? `Added AI Studio preview (${preset.label}) in Test Mode. Click Save Changes to persist.`
+          : `Generated "${preset.label}" studio photo and added it to your gallery!`,
+      })
+    } catch (err: any) {
+      setFeedback({ type: 'error', message: err?.message || 'AI photo generation failed' })
+    } finally {
+      setIsGeneratingAiPhoto(false)
+    }
+  }
+
   const handleMultiFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = e.target.files
     if (!files || files.length === 0) return
@@ -148,19 +286,14 @@ export default function GarmentEditStudioPage() {
     setFeedback(null)
     try {
       const newUploads: string[] = []
-
       for (let i = 0; i < files.length; i++) {
         const file = files[i]!
         const formData = new FormData()
         formData.append('file', file)
         formData.append('folder', 'products')
 
-        const res = await fetch('/api/admin/upload', {
-          method: 'POST',
-          body: formData,
-        })
+        const res = await fetch('/api/admin/upload', { method: 'POST', body: formData })
         const data = await res.json()
-
         if (res.ok && data.success && data.publicUrl) {
           newUploads.push(data.publicUrl)
         } else {
@@ -171,15 +304,10 @@ export default function GarmentEditStudioPage() {
       if (newUploads.length > 0) {
         setMediaList((prev) => [
           ...prev,
-          ...newUploads.map((u, idx) => ({
-            url: u,
-            is_primary: prev.length === 0 && idx === 0,
-          })),
+          ...newUploads.map((u, idx) => ({ url: u, is_primary: prev.length === 0 && idx === 0 })),
         ])
-        if (!primaryImageUrl && newUploads[0]) {
-          setPrimaryImageUrl(newUploads[0])
-        }
-        setFeedback({ type: 'success', message: `Uploaded ${newUploads.length} product image(s) to Supabase Storage.` })
+        if (!primaryImageUrl && newUploads[0]) setPrimaryImageUrl(newUploads[0])
+        setFeedback({ type: 'success', message: `Uploaded ${newUploads.length} photo(s) to storage.` })
       }
     } catch (err: any) {
       setFeedback({ type: 'error', message: err?.message || 'Error uploading media' })
@@ -188,7 +316,6 @@ export default function GarmentEditStudioPage() {
     }
   }
 
-  // Adjust stock for an individual variant via shelf-backed BFF ledger endpoint
   const handleVariantStockChange = async (variantId: string, delta: number) => {
     const target = variants.find((v) => v.id === variantId)
     if (!target || delta === 0) return
@@ -197,11 +324,7 @@ export default function GarmentEditStudioPage() {
     const appliedDelta = nextStock - prevStock
     if (appliedDelta === 0) return
 
-    // Optimistic UI update
-    setVariants((prev) =>
-      prev.map((v) => (v.id === variantId ? { ...v, stock: nextStock } : v))
-    )
-
+    setVariants((prev) => prev.map((v) => (v.id === variantId ? { ...v, stock: nextStock } : v)))
     setUpdatingVariantId(variantId)
     setFeedback(null)
     try {
@@ -227,24 +350,16 @@ export default function GarmentEditStudioPage() {
       }
 
       if (typeof data.newStock === 'number') {
-        setVariants((prev) =>
-          prev.map((v) => (v.id === variantId ? { ...v, stock: data.newStock } : v))
-        )
+        setVariants((prev) => prev.map((v) => (v.id === variantId ? { ...v, stock: data.newStock } : v)))
       }
     } catch (err: any) {
-      setVariants((prev) =>
-        prev.map((v) => (v.id === variantId ? { ...v, stock: prevStock } : v))
-      )
-      setFeedback({
-        type: 'error',
-        message: err?.message || 'Failed to adjust shelf-backed stock',
-      })
+      setVariants((prev) => prev.map((v) => (v.id === variantId ? { ...v, stock: prevStock } : v)))
+      setFeedback({ type: 'error', message: err?.message || 'Failed to adjust shelf-backed stock' })
     } finally {
       setUpdatingVariantId(null)
     }
   }
 
-  // Save all changes via Storefront Inventory Merchandise API (enforces publish guardrails + ISR revalidation)
   const saveGarmentMerchandising = async (nextPublishState = isPublished) => {
     setIsSaving(true)
     setFeedback(null)
@@ -273,11 +388,9 @@ export default function GarmentEditStudioPage() {
       if (!pricingBounds.validMrp) {
         throw new Error(pricingBounds.mrpError || 'Listing Price / MRP must be >= Selling Price')
       }
-
       if (nextPublishState && !readiness.ready) {
-        throw new Error(`Cannot publish to Storefront: ${readiness.reasons.join(' ')}`)
+        throw new Error(`Cannot publish live yet: ${readiness.reasons.join(' ')}`)
       }
-
       if (nextPublishState && pricingBounds.belowCost && !confirmBelowCost) {
         throw new Error(
           `Pricing below Vendor Cost (WAC) on: ${pricingBounds.affectedSkus.join(', ')}. Confirm below-cost publish first.`
@@ -330,8 +443,8 @@ export default function GarmentEditStudioPage() {
       setFeedback({
         type: 'success',
         message: nextPublishState
-          ? 'Garment specifications, images, pricing & publish state synchronized live to Storefront!'
-          : 'Changes saved to staged draft (not yet live on Storefront).',
+          ? 'Saved and published live to Storefront!'
+          : 'Saved as draft (not yet visible on Storefront).',
       })
     } catch (err: any) {
       setFeedback({ type: 'error', message: err?.message || 'Error saving changes.' })
@@ -340,19 +453,11 @@ export default function GarmentEditStudioPage() {
     }
   }
 
-  const handleSaveChanges = async (e: React.FormEvent) => {
-    e.preventDefault()
-    await saveGarmentMerchandising(isPublished)
-  }
-
-  // Print single variant warehouse label
   const handlePrintVariantLabel = (variant: ProductVariant) => {
     const printWindow = window.open('', '_blank', 'width=450,height=300')
     if (!printWindow) return
-
     const barcodeVal = variant.barcode || variant.barcode_data || generateStandardBarcode(variant.sku)
     const barcodeSvg = generateBarcodeDataUrl(barcodeVal)
-
     printWindow.document.write(`
       <!DOCTYPE html>
       <html>
@@ -368,12 +473,12 @@ export default function GarmentEditStudioPage() {
           </style>
         </head>
         <body onload="window.print(); window.close();">
-          <div class="brand">ATELIER • DROP 01</div>
+          <div class="brand">ATELIER</div>
           <div class="title">${title}</div>
           <div class="meta">
             <span>SIZE: <strong>${variant.size}</strong></span>
             <span>SKU: ${variant.sku}</span>
-            <span>₹${price.toLocaleString("en-IN")}</span>
+            <span>₹${price.toLocaleString('en-IN')}</span>
           </div>
           <img class="barcode-img" src="${barcodeSvg}" alt="${barcodeVal}" />
         </body>
@@ -384,6 +489,11 @@ export default function GarmentEditStudioPage() {
 
   const totalVariantStock = variants.reduce((sum, v) => sum + (Number(v.stock) || 0), 0)
   const grossMargin = computeGrossMarginPercent(price, costPrice)
+  const hasCategory = Boolean(categoryId)
+  const hasPhoto = mediaList.length > 0 || Boolean(primaryImageUrl)
+  const hasPrice = Number(price) > 0
+  const hasHsn = Boolean(hsnCode.trim())
+
   const publishReadiness = validateStorefrontPublishReadiness({
     price,
     category_id: categoryId,
@@ -403,178 +513,173 @@ export default function GarmentEditStudioPage() {
     })),
   })
 
+  const filteredVaultAssets =
+    vaultFolderFilter === 'ALL'
+      ? vaultAssets
+      : vaultAssets.filter((a) => a.folder_id === vaultFolderFilter)
+
   if (isLoading) {
     return (
-      <div className="py-20 flex flex-col items-center justify-center space-y-3 font-mono text-xs text-neutral-400">
-        <RefreshCw className="w-6 h-6 animate-spin text-amber-400" />
-        <span>Loading Storefront Merchandising Studio...</span>
+      <div className="py-20 flex flex-col items-center justify-center gap-3 text-xs text-zinc-400">
+        <RefreshCw className="w-5 h-5 animate-spin text-emerald-500" />
+        <span>Loading Merchandising Studio...</span>
       </div>
     )
   }
 
   return (
-    <div className="max-w-6xl mx-auto space-y-8 pb-24 font-mono">
-      {/* Top Header Bar */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-6 border-b border-chrome-800">
-        <div>
-          <Link
-            href="/storefront-inventory"
-            className="inline-flex items-center gap-1.5 text-xs text-neutral-400 hover:text-white transition-colors mb-2"
-          >
-            <ArrowLeft className="w-3.5 h-3.5" /> Back to Storefront Inventory
-          </Link>
-          <div className="flex flex-wrap items-center gap-3">
-            <h1 className="text-2xl sm:text-3xl font-light text-white tracking-tight uppercase">
-              {title || 'Edit Garment'}
-            </h1>
-            <Badge variant="terminal" className="text-amber-400 border-amber-800">
-              {totalVariantStock} Units In Production
-            </Badge>
-            <span
-              className={`px-2 py-0.5 text-[10px] font-mono uppercase border ${
-                isPublished
-                  ? 'bg-emerald-950/60 text-emerald-300 border-emerald-700'
-                  : 'bg-amber-950/60 text-amber-300 border-amber-700'
-              }`}
-            >
-              {isPublished ? 'Live on Storefront' : 'Unpublished Inbound Draft'}
-            </span>
-          </div>
-          <div className="flex flex-wrap items-center gap-4 text-xs text-neutral-400 font-sans mt-1.5">
-            <span>
-              Product ID: <span className="text-neutral-300 font-mono">{productId}</span>
-            </span>
-            {supplier && (
-              <span>
-                Vendor:{' '}
-                <span className="text-zinc-200 font-mono">
-                  {supplier.name} [{supplier.vendor_code}]
-                </span>
-              </span>
-            )}
-            <span>
-              Vendor Cost (WAC):{' '}
-              <span className="text-zinc-200 font-mono">{formatINR(costPrice)}</span>
-            </span>
-            {grossMargin !== null && (
-              <span>
-                Gross Margin:{' '}
-                <span
-                  className={`font-mono font-semibold ${
-                    grossMargin >= 35 ? 'text-emerald-400' : 'text-amber-400'
-                  }`}
-                >
-                  {grossMargin}%
-                </span>
-              </span>
-            )}
-          </div>
-        </div>
+    <div className="max-w-[1440px] mx-auto space-y-5 pb-20">
+      {/* Clean Single-Row Header */}
+      <div className="pb-4 border-b border-chrome-800 space-y-3">
+        <Link
+          href="/storefront-inventory"
+          className="inline-flex items-center gap-1.5 text-2xs text-zinc-400 hover:text-zinc-100 transition-colors"
+        >
+          <ArrowLeft className="w-3.5 h-3.5" /> Back to Storefront Inventory
+        </Link>
 
-        <div className="flex flex-wrap items-center gap-2.5">
-          <Link href={`/media-studio?productId=${encodeURIComponent(productId)}`}>
-            <Button
-              variant="terminal"
-              size="sm"
-              className="text-xs border border-emerald-600/70 text-emerald-300 hover:bg-emerald-950/40 flex items-center gap-1.5"
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+          <div className="min-w-0 space-y-1.5">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <h1 className="text-xl font-semibold text-zinc-100 truncate">
+                {title || 'Untitled Garment'}
+              </h1>
+              <span
+                className={`px-2 py-0.5 rounded-full text-3xs font-medium border ${
+                  isPublished
+                    ? 'bg-emerald-950/50 text-emerald-300 border-emerald-700/60'
+                    : 'bg-amber-950/50 text-amber-300 border-amber-700/60'
+                }`}
+              >
+                {isPublished ? 'Live on Storefront' : 'Draft'}
+              </span>
+              <span className="px-2 py-0.5 rounded-full text-3xs font-medium bg-chrome-900 border border-chrome-800 text-zinc-300 tabular-nums">
+                {totalVariantStock} {totalVariantStock === 1 ? 'unit' : 'units'}
+              </span>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-2xs text-zinc-400">
+              <span>
+                Vendor: <strong className="text-zinc-200">{supplier ? `${supplier.name} (${supplier.vendor_code})` : '—'}</strong>
+              </span>
+              <span>
+                WAC Cost: <strong className="text-zinc-200 tabular-nums">{formatINR(costPrice)}</strong>
+              </span>
+              {grossMargin !== null && (
+                <span>
+                  Margin: <strong className={grossMargin >= 35 ? 'text-emerald-400' : 'text-amber-400'}>{grossMargin}%</strong>
+                </span>
+              )}
+              <span className="text-zinc-500 font-mono tabular-nums">ID: {productId.slice(0, 8)}</span>
+            </div>
+          </div>
+
+          {/* Aligned Horizontal Action Row */}
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <Link
+              href={`/media-studio?productId=${encodeURIComponent(productId)}`}
+              className="min-h-[36px] px-3 py-1.5 rounded-md text-xs font-medium bg-chrome-900 hover:bg-chrome-850 border border-chrome-800 text-zinc-200 inline-flex items-center gap-1.5 whitespace-nowrap"
             >
-              <Sparkles className="w-3.5 h-3.5" /> AI Media Studio
-            </Button>
-          </Link>
-          <Link href="/storefront-inventory">
-            <Button variant="terminal" size="sm" className="bg-chrome-850 border-chrome-750 text-xs">
-              Cancel
-            </Button>
-          </Link>
-          <Button
-            type="button"
-            disabled={isSaving}
-            onClick={() => saveGarmentMerchandising(!isPublished)}
-            variant="terminal"
-            size="sm"
-            className={`text-xs border ${
-              isPublished
-                ? 'border-amber-700 text-amber-300 hover:bg-amber-950/40'
-                : 'border-emerald-600 text-emerald-300 hover:bg-emerald-950/40'
-            }`}
-          >
-            {isPublished ? 'Unpublish from Storefront' : 'Publish to Storefront'}
-          </Button>
-          <Button
-            onClick={handleSaveChanges}
-            disabled={isSaving}
-            className="bg-[#166534] hover:bg-[#14532d] text-white font-semibold text-xs border-none flex items-center gap-2"
-          >
-            {isSaving ? (
-              <>
-                <RefreshCw className="w-3.5 h-3.5 animate-spin" /> Saving Changes...
-              </>
-            ) : (
-              <>
-                <Save className="w-3.5 h-3.5" /> Save & Synchronize Storefront
-              </>
-            )}
-          </Button>
+              <Sparkles className="w-3.5 h-3.5 text-emerald-500" />
+              <span>AI Studio</span>
+            </Link>
+            <button
+              type="button"
+              disabled={isSaving}
+              onClick={() => saveGarmentMerchandising(!isPublished)}
+              className="min-h-[36px] px-3 py-1.5 rounded-md text-xs font-medium bg-chrome-900 hover:bg-chrome-850 border border-chrome-800 text-zinc-200 whitespace-nowrap disabled:opacity-50"
+            >
+              {isPublished ? 'Unpublish' : 'Publish Live'}
+            </button>
+            <button
+              type="button"
+              disabled={isSaving}
+              onClick={() => saveGarmentMerchandising(isPublished)}
+              className="min-h-[36px] px-4 py-1.5 rounded-md text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 text-white inline-flex items-center gap-1.5 whitespace-nowrap disabled:opacity-50"
+            >
+              {isSaving ? (
+                <>
+                  <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                  <span>Saving...</span>
+                </>
+              ) : (
+                <>
+                  <Save className="w-3.5 h-3.5" />
+                  <span>Save Changes</span>
+                </>
+              )}
+            </button>
+          </div>
         </div>
       </div>
-
-      {!isPublished && !publishReadiness.ready && (
-        <div className="p-3 bg-amber-950/30 border border-amber-800/70 text-xs text-amber-300 flex items-center gap-2">
-          <AlertCircle className="w-4 h-4 shrink-0" />
-          <span>
-            Inbound Readiness Checklist before publishing: {publishReadiness.reasons.join(' ')}
-          </span>
-        </div>
-      )}
 
       {/* Feedback Banner */}
       {feedback && (
         <div
-          className={`p-4 text-xs flex items-center gap-2.5 border ${
+          className={`px-4 py-3 rounded-lg border text-xs flex items-center justify-between gap-2.5 ${
             feedback.type === 'success'
-              ? 'bg-[#166534]/15 border-[#166534]/30 text-[#166534]'
-              : 'bg-rose-950/30 border-rose-800 text-rose-300'
+              ? 'bg-emerald-950/40 border-emerald-700/60 text-emerald-200'
+              : 'bg-rose-950/40 border-rose-700/60 text-rose-200'
           }`}
         >
-          {feedback.type === 'success' ? (
-            <CheckCircle2 className="w-4 h-4 shrink-0" />
-          ) : (
-            <AlertCircle className="w-4 h-4 shrink-0" />
-          )}
-          <span>{feedback.message}</span>
+          <div className="flex items-center gap-2">
+            {feedback.type === 'success' ? (
+              <CheckCircle2 className="w-4 h-4 shrink-0" />
+            ) : (
+              <AlertCircle className="w-4 h-4 shrink-0" />
+            )}
+            <span>{feedback.message}</span>
+          </div>
+          <button type="button" onClick={() => setFeedback(null)} className="opacity-70 hover:opacity-100">
+            <X className="w-4 h-4" />
+          </button>
         </div>
       )}
 
-      {/* Main Grid: Specification Form + Media & Variant Barcodes */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
-        {/* Left Column (7 cols): Base Garment Specifications */}
-        <div className="lg:col-span-7 space-y-6">
-          <div className="p-6 bg-chrome-900 border border-chrome-800 space-y-5">
-            <div className="flex items-center gap-2 text-xs text-neutral-300 font-semibold border-b border-chrome-800 pb-3">
-              <Scissors className="w-4 h-4 text-amber-400" />
-              <span className="uppercase tracking-caps">Garment Provenance & Materiality</span>
+      {/* Main 12-Col Grid */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+        {/* Left (8 cols): Details + Media Gallery */}
+        <div className="lg:col-span-8 space-y-5">
+          {/* Card 1: Details, Category & Pricing */}
+          <section className="bg-chrome-900 border border-chrome-800 rounded-lg overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-chrome-800 flex items-center justify-between gap-2">
+              <h2 className="text-sm font-semibold text-zinc-100 flex items-center gap-2">
+                <Scissors className="w-4 h-4 text-emerald-500" />
+                <span>Product Details &amp; Pricing</span>
+              </h2>
+              <button
+                type="button"
+                disabled={isWritingAi}
+                onClick={handleWriteWithAi}
+                className="min-h-[32px] px-3 py-1 rounded-md text-2xs font-medium bg-chrome-950 hover:bg-chrome-850 border border-chrome-800 text-zinc-100 inline-flex items-center gap-1.5 whitespace-nowrap disabled:opacity-50"
+              >
+                {isWritingAi ? (
+                  <RefreshCw className="w-3.5 h-3.5 animate-spin text-emerald-500" />
+                ) : (
+                  <Sparkles className="w-3.5 h-3.5 text-emerald-500" />
+                )}
+                <span>{isWritingAi ? 'Writing...' : 'Write with AI'}</span>
+              </button>
             </div>
 
-            <div className="space-y-4">
+            <div className="p-5 space-y-4">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div>
-                  <label className="block text-[10px] uppercase text-neutral-400 mb-1">Garment Title</label>
+                <div className="space-y-1">
+                  <label className="block text-2xs font-medium text-zinc-300">Garment Title</label>
                   <input
                     type="text"
                     value={title}
                     onChange={(e) => {
                       const next = e.target.value
                       setTitle(next)
-                      if (!isPublished && !slugManuallyEdited) {
-                        setSlug(normalizeProductSlug(next))
-                      }
+                      if (!isPublished && !slugManuallyEdited) setSlug(normalizeProductSlug(next))
                     }}
-                    className="w-full bg-chrome-950 border border-chrome-750 px-3.5 py-2 text-xs text-white focus:border-amber-400 focus:outline-none"
+                    className="w-full h-9 rounded-md bg-chrome-950 border border-chrome-800 px-3 text-xs text-zinc-100 focus:border-emerald-500 focus:outline-none"
                     required
                   />
                 </div>
-                <div>
-                  <label className="block text-[10px] uppercase text-neutral-400 mb-1">Clean PDP URL Slug</label>
+                <div className="space-y-1">
+                  <label className="block text-2xs font-medium text-zinc-300">Storefront URL Slug</label>
                   <input
                     type="text"
                     value={slug}
@@ -582,286 +687,362 @@ export default function GarmentEditStudioPage() {
                       setSlugManuallyEdited(true)
                       setSlug(normalizeProductSlug(e.target.value))
                     }}
-                    placeholder="ivory-silk-structured-kurta"
-                    className="w-full bg-chrome-950 border border-chrome-750 px-3.5 py-2 text-xs text-emerald-300 focus:border-amber-400 focus:outline-none"
+                    placeholder="ivory-silk-kurta"
+                    className="w-full h-9 rounded-md bg-chrome-950 border border-chrome-800 px-3 text-xs text-zinc-100 font-mono focus:border-emerald-500 focus:outline-none"
                   />
                 </div>
               </div>
 
+              <CategorySubcategorySelector
+                categories={categories}
+                value={categoryId}
+                onChange={(effectiveId) => setCategoryId(effectiveId)}
+                onCategoryCreated={(created) =>
+                  setCategories((prev) =>
+                    prev.some((c) => c.id === created.id) ? prev : [...prev, created]
+                  )
+                }
+              />
+
               {pricingBounds.belowCost && (
-                <label className="flex items-start gap-2.5 p-3 bg-rose-950/30 border border-rose-700/80 text-xs cursor-pointer">
+                <label className="flex items-start gap-2.5 p-3 rounded-md bg-rose-950/40 border border-rose-700/70 text-xs cursor-pointer">
                   <input
                     type="checkbox"
                     checked={confirmBelowCost}
                     onChange={(e) => setConfirmBelowCost(e.target.checked)}
                     className="w-4 h-4 mt-0.5 accent-rose-600 shrink-0"
                   />
-                  <span className="text-rose-300">
-                    Below Vendor Cost (WAC) on: {pricingBounds.affectedSkus.join(', ')}. Confirm below-cost publish.
+                  <span className="text-rose-200">
+                    Selling below Vendor Cost (WAC) on: {pricingBounds.affectedSkus.join(', ')}. Check to confirm.
                   </span>
                 </label>
               )}
 
-              <div>
-                <CategorySubcategorySelector
-                  categories={categories}
-                  value={categoryId}
-                  onChange={(effectiveId) => setCategoryId(effectiveId)}
-                  onCategoryCreated={(created) =>
-                    setCategories((prev) =>
-                      prev.some((c) => c.id === created.id) ? prev : [...prev, created]
-                    )
-                  }
-                />
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div>
-                  <label className="block text-[10px] uppercase text-neutral-400 mb-1">Selling Price (INR)</label>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                <div className="space-y-1">
+                  <label className="block text-2xs font-medium text-zinc-300">Selling Price (₹)</label>
                   <input
                     type="number"
                     step="0.01"
                     value={price}
                     onChange={(e) => setPrice(parseFloat(e.target.value) || 0)}
-                    className="w-full bg-chrome-950 border border-chrome-750 px-3.5 py-2 text-xs text-white focus:border-amber-400 focus:outline-none font-mono"
+                    className="w-full h-9 rounded-md bg-chrome-950 border border-chrome-800 px-3 text-xs text-zinc-100 font-mono tabular-nums focus:border-emerald-500 focus:outline-none"
                     required
                   />
-                  <span className="text-[10px] text-neutral-500 font-sans mt-0.5 block">Active price shoppers pay</span>
                 </div>
-
-                <div>
-                  <label className="block text-[10px] uppercase text-neutral-400 mb-1">Listing Price / MRP (Compare-At)</label>
+                <div className="space-y-1">
+                  <label className="block text-2xs font-medium text-zinc-300">MRP / Compare-At (₹)</label>
                   <input
                     type="number"
                     step="0.01"
                     value={compareAtPrice}
                     onChange={(e) => setCompareAtPrice(e.target.value === '' ? '' : parseFloat(e.target.value) || 0)}
-                    placeholder="e.g. 12499"
-                    className="w-full bg-chrome-950 border border-chrome-750 px-3.5 py-2 text-xs text-white focus:border-amber-400 focus:outline-none font-mono"
+                    placeholder="e.g. 1500"
+                    className="w-full h-9 rounded-md bg-chrome-950 border border-chrome-800 px-3 text-xs text-zinc-100 font-mono tabular-nums focus:border-emerald-500 focus:outline-none"
                   />
-                  <span className="text-[10px] text-neutral-500 font-sans mt-0.5 block">
-                    {compareAtPrice && Number(compareAtPrice) > price
-                      ? `Struck through (Save ${Math.round(((Number(compareAtPrice) - price) / Number(compareAtPrice)) * 100)}% OFF)`
-                      : 'Crossed-out MRP when > Selling Price'}
-                  </span>
+                </div>
+                <div className="space-y-1">
+                  <label className="block text-2xs font-medium text-zinc-300">HSN Code (GST)</label>
+                  <input
+                    type="text"
+                    value={hsnCode}
+                    onChange={(e) => setHsnCode(e.target.value)}
+                    placeholder="e.g. 62064000"
+                    className="w-full h-9 rounded-md bg-chrome-950 border border-chrome-800 px-3 text-xs text-zinc-100 font-mono focus:border-emerald-500 focus:outline-none"
+                  />
                 </div>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div>
-                  <label className="block text-[10px] uppercase text-neutral-400 mb-1">Fabric & GSM Specification</label>
+                <div className="space-y-1">
+                  <label className="block text-2xs font-medium text-zinc-300">Fabric &amp; Material</label>
                   <input
                     type="text"
                     value={material}
                     onChange={(e) => setMaterial(e.target.value)}
-                    placeholder="e.g. 480 GSM Organic Cotton French Terry"
-                    className="w-full bg-chrome-950 border border-chrome-750 px-3.5 py-2 text-xs text-white focus:border-amber-400 focus:outline-none"
+                    placeholder="e.g. Organic Cotton, Pure Katan Silk"
+                    className="w-full h-9 rounded-md bg-chrome-950 border border-chrome-800 px-3 text-xs text-zinc-100 focus:border-emerald-500 focus:outline-none"
                   />
                 </div>
-
-                <div>
-                  <label className="block text-[10px] uppercase text-neutral-400 mb-1">Drop / Edition Tag</label>
+                <div className="space-y-1">
+                  <label className="block text-2xs font-medium text-zinc-300">Edition / Drop Tag</label>
                   <input
                     type="text"
                     value={edition}
                     onChange={(e) => setEdition(e.target.value)}
-                    placeholder="Drop 01 // Limited 150 Pieces"
-                    className="w-full bg-chrome-950 border border-chrome-750 px-3.5 py-2 text-xs text-white focus:border-amber-400 focus:outline-none"
+                    placeholder="Drop 01"
+                    className="w-full h-9 rounded-md bg-chrome-950 border border-chrome-800 px-3 text-xs text-zinc-100 focus:border-emerald-500 focus:outline-none"
                   />
                 </div>
               </div>
 
-              <div>
-                <label className="block text-[10px] uppercase text-neutral-400 mb-1">HSN / SAC Code (GST Classification)</label>
-                <input
-                  type="text"
-                  value={hsnCode}
-                  onChange={(e) => setHsnCode(e.target.value)}
-                  placeholder="e.g. 62064000"
-                  className="w-full bg-chrome-950 border border-chrome-750 px-3.5 py-2 text-xs text-emerald-300 focus:border-amber-400 focus:outline-none font-mono"
-                />
-                <span className="text-[10px] text-neutral-500 font-sans mt-0.5 block">Applied to all variants of this garment for GSTR-1 HSN summary and E-Invoicing.</span>
-              </div>
-
-              {/* Bolt 45-Min Doorstep Try-On Service Eligibility */}
-              <div className="flex items-center justify-between p-4 bg-chrome-950/80 border border-chrome-750 rounded">
-                <div className="flex items-center gap-3">
-                  <div className="w-8 h-8 rounded-full bg-amber-500/10 border border-amber-500/30 flex items-center justify-center text-amber-500 font-bold text-sm">
-                    ⚡
-                  </div>
-                  <div>
-                    <div className="flex items-center gap-2">
-                      <label htmlFor="edit_is_try_on_eligible" className="text-xs font-semibold text-white uppercase cursor-pointer">
-                        Enable Bolt 45-Min Doorstep Try-On
-                      </label>
-                      <span className="text-[10px] uppercase font-mono px-1.5 py-0.5 bg-amber-500/20 text-amber-300 border border-amber-500/30 rounded">
-                        Bolt Concierge
-                      </span>
-                    </div>
-                    <p className="text-[11px] text-neutral-400 mt-0.5 font-sans">
-                      Allow shoppers in serviceable PIN codes to order up to 3 pieces for 45-minute at-home fitting before purchase settlement.
-                    </p>
-                  </div>
+              <div className="space-y-1">
+                <div className="flex items-center justify-between gap-2">
+                  <label className="block text-2xs font-medium text-zinc-300">Product Description</label>
+                  <span className="text-3xs text-zinc-500">Shown on storefront product page</span>
                 </div>
-                <input
-                  id="edit_is_try_on_eligible"
-                  type="checkbox"
-                  checked={isTryOnEligible}
-                  onChange={(e) => setIsTryOnEligible(e.target.checked)}
-                  className="w-4 h-4 rounded border-chrome-700 bg-chrome-900 text-[#166534] focus:ring-[#166534] cursor-pointer"
-                />
-              </div>
-
-              <div>
-                <label className="block text-[10px] uppercase text-neutral-400 mb-1">Provenance Description</label>
                 <textarea
                   rows={4}
                   value={description}
                   onChange={(e) => setDescription(e.target.value)}
-                  className="w-full bg-chrome-950 border border-chrome-750 p-3 text-xs text-white focus:border-amber-400 focus:outline-none font-sans leading-relaxed"
+                  placeholder="Describe fabric feel, silhouette, weave details, and care..."
+                  className="w-full rounded-md bg-chrome-950 border border-chrome-800 p-3 text-xs text-zinc-100 leading-relaxed focus:border-emerald-500 focus:outline-none"
                 />
               </div>
-            </div>
-          </div>
 
-          {/* Multi-Image Gallery Asset Studio */}
-          <div className="p-6 bg-chrome-900 border border-chrome-800 space-y-5">
-            <div className="flex items-center justify-between border-b border-chrome-800 pb-3">
-              <div className="flex items-center gap-2 text-xs text-neutral-300 font-semibold">
-                <UploadCloud className="w-4 h-4 text-emerald-400" />
-                <span className="uppercase tracking-caps">Multi-Image Gallery & Supabase Storage</span>
-              </div>
-              <label className="cursor-pointer inline-flex items-center gap-1.5 px-3 py-1.5 bg-chrome-850 hover:bg-[#252530] border border-[#2E2E3A] text-xs text-neutral-200 transition-colors">
-                <Plus className="w-3.5 h-3.5 text-emerald-400" />
-                <span>Upload Media</span>
+              <label className="flex items-center justify-between gap-4 p-3.5 rounded-md bg-chrome-950 border border-chrome-800 cursor-pointer">
+                <div className="space-y-0.5">
+                  <div className="text-xs font-semibold text-zinc-100">
+                    Enable Bolt 45-Min Doorstep Try-On
+                  </div>
+                  <p className="text-2xs text-zinc-400">
+                    Allow shoppers in serviceable PIN codes to book this garment for at-home fitting.
+                  </p>
+                </div>
                 <input
-                  type="file"
-                  multiple
-                  accept="image/*"
-                  onChange={handleMultiFileUpload}
-                  className="hidden"
-                  disabled={isUploadingMedia}
+                  type="checkbox"
+                  checked={isTryOnEligible}
+                  onChange={(e) => setIsTryOnEligible(e.target.checked)}
+                  className="w-4 h-4 accent-emerald-600 shrink-0"
                 />
               </label>
             </div>
+          </section>
 
-            {isUploadingMedia && (
-              <div className="p-3 bg-chrome-850 border border-chrome-750 text-xs text-amber-400 flex items-center gap-2">
-                <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                <span>Uploading high-resolution assets to Supabase Storage bucket 'products'...</span>
+          {/* Card 2: Unified Media Gallery + Folder Vault + AI Photo Studio */}
+          <section className="bg-chrome-900 border border-chrome-800 rounded-lg overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-chrome-800 flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="text-sm font-semibold text-zinc-100 flex items-center gap-2">
+                  <UploadCloud className="w-4 h-4 text-emerald-500" />
+                  <span>Gallery Photos ({mediaList.length}/10)</span>
+                </h2>
+                <p className="text-3xs text-zinc-400 mt-0.5">
+                  Upload directly, pick from your AI Media Studio folders, or generate a studio shot.
+                </p>
               </div>
-            )}
-
-            {/* Media Thumbnails Grid */}
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-              {mediaList.map((m, idx) => {
-                const isPrimary = primaryImageUrl ? m.url === primaryImageUrl : idx === 0
-                return (
-                  <div
-                    key={idx}
-                    className={`relative aspect-[3/4] bg-chrome-950 border ${
-                      isPrimary ? 'border-amber-400' : 'border-chrome-800'
-                    } overflow-hidden group`}
-                  >
-                    <Image src={m.url} alt={m.alt_text || 'Media'} fill unoptimized className="object-cover" sizes="120px" />
-                    {isPrimary && (
-                      <span className="absolute top-1.5 left-1.5 bg-amber-400 text-black text-[9px] font-bold px-1.5 py-0.5 uppercase">
-                        Primary
-                      </span>
-                    )}
-                    <div className="absolute inset-0 bg-black/70 opacity-0 group-hover:opacity-100 flex flex-col items-center justify-center gap-2 transition-opacity p-2">
-                      {!isPrimary && (
-                        <button
-                          type="button"
-                          onClick={() => setPrimaryImageUrl(m.url)}
-                          className="px-2 py-1 bg-white text-black text-[10px] font-bold uppercase hover:bg-neutral-200"
-                        >
-                          Set Primary
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => setMediaList((prev) => prev.filter((_, i) => i !== idx))}
-                        className="p-1 text-rose-400 hover:text-rose-300"
-                        title="Remove image"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
-                    </div>
-                  </div>
-                )
-              })}
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={openVaultPicker}
+                  className="min-h-[34px] px-3 py-1.5 rounded-md text-2xs font-medium bg-chrome-950 hover:bg-chrome-850 border border-chrome-800 text-zinc-200 inline-flex items-center gap-1.5 whitespace-nowrap"
+                >
+                  <FolderOpen className="w-3.5 h-3.5 text-zinc-400" />
+                  <span>From Folder Vault</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAiPresetOpen((v) => !v)}
+                  className="min-h-[34px] px-3 py-1.5 rounded-md text-2xs font-medium bg-chrome-950 hover:bg-chrome-850 border border-chrome-800 text-zinc-200 inline-flex items-center gap-1.5 whitespace-nowrap"
+                >
+                  <Wand2 className="w-3.5 h-3.5 text-emerald-500" />
+                  <span>Generate AI Photo</span>
+                </button>
+                <label className="cursor-pointer min-h-[34px] px-3 py-1.5 rounded-md text-2xs font-semibold bg-zinc-100 hover:bg-white text-zinc-950 inline-flex items-center gap-1.5 whitespace-nowrap">
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Upload</span>
+                  <input
+                    type="file"
+                    multiple
+                    accept="image/*"
+                    onChange={handleMultiFileUpload}
+                    className="hidden"
+                    disabled={isUploadingMedia}
+                  />
+                </label>
+              </div>
             </div>
-          </div>
+
+            <div className="p-5 space-y-4">
+              {aiPresetOpen && (
+                <div className="p-3.5 rounded-md bg-chrome-950 border border-chrome-800 flex flex-col sm:flex-row sm:items-center gap-3">
+                  <select
+                    value={selectedPresetId}
+                    onChange={(e) => setSelectedPresetId(e.target.value)}
+                    className="flex-1 h-9 rounded-md bg-chrome-900 border border-chrome-800 px-3 text-xs text-zinc-100"
+                  >
+                    {STUDIO_PHOTO_PRESETS.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.label} ({p.defaultAspect}) — {p.bestFor}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    disabled={isGeneratingAiPhoto}
+                    onClick={handleGenerateAiPhotoInline}
+                    className="min-h-[36px] px-4 py-1.5 rounded-md text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 text-white inline-flex items-center justify-center gap-1.5 whitespace-nowrap disabled:opacity-50"
+                  >
+                    {isGeneratingAiPhoto ? (
+                      <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Sparkles className="w-3.5 h-3.5" />
+                    )}
+                    <span>{isGeneratingAiPhoto ? 'Generating...' : 'Generate & Add'}</span>
+                  </button>
+                </div>
+              )}
+
+              {isUploadingMedia && (
+                <div className="p-3 rounded-md bg-chrome-950 border border-chrome-800 text-xs text-zinc-300 flex items-center gap-2">
+                  <RefreshCw className="w-3.5 h-3.5 animate-spin text-emerald-500" />
+                  <span>Uploading image(s)...</span>
+                </div>
+              )}
+
+              {mediaList.length === 0 ? (
+                <div className="py-10 px-4 rounded-md border border-dashed border-chrome-750 bg-chrome-950/60 text-center space-y-2">
+                  <p className="text-xs font-medium text-zinc-200">No photos attached yet</p>
+                  <p className="text-2xs text-zinc-400">
+                    Upload a photo, pull one from your AI Media Studio Folder Vault, or generate a studio render above.
+                  </p>
+                </div>
+              ) : (
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                  {mediaList.map((m, idx) => {
+                    const isPrimary = primaryImageUrl ? m.url === primaryImageUrl : idx === 0
+                    return (
+                      <div
+                        key={idx}
+                        className={`relative aspect-[3/4] rounded-md bg-chrome-950 border ${
+                          isPrimary ? 'border-emerald-500 ring-1 ring-emerald-500/40' : 'border-chrome-800'
+                        } overflow-hidden group`}
+                      >
+                        <Image src={m.url} alt={m.alt_text || 'Media'} fill unoptimized className="object-cover" sizes="180px" />
+                        {isPrimary && (
+                          <span className="absolute top-2 left-2 rounded-md bg-emerald-600 text-white text-3xs font-semibold px-2 py-0.5">
+                            Primary
+                          </span>
+                        )}
+                        <div className="absolute inset-0 bg-black/70 opacity-0 group-hover:opacity-100 flex flex-col items-center justify-center gap-2 transition-opacity p-2">
+                          {!isPrimary && (
+                            <button
+                              type="button"
+                              onClick={() => setPrimaryImageUrl(m.url)}
+                              className="px-2.5 py-1 rounded-md bg-white text-black text-3xs font-semibold hover:bg-zinc-200"
+                            >
+                              Set Primary
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => setMediaList((prev) => prev.filter((_, i) => i !== idx))}
+                            className="p-1.5 rounded-md bg-rose-600 text-white hover:bg-rose-500"
+                            title="Remove image"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    )
+                  })}
+                </div>
+              )}
+            </div>
+          </section>
         </div>
 
-        {/* Right Column (5 cols): Per-Variant Stock Matrix & Barcode Tagging */}
-        <div className="lg:col-span-5 space-y-6">
-          <div className="p-6 bg-chrome-900 border border-chrome-800 space-y-5">
-            <div className="flex items-center justify-between border-b border-chrome-800 pb-3">
-              <div className="flex items-center gap-2 text-xs text-neutral-300 font-semibold">
-                <BarcodeIcon className="w-4 h-4 text-amber-400" />
-                <span className="uppercase tracking-caps">Size Matrix & Barcode Tagging</span>
-              </div>
-              <span className="text-[10px] text-neutral-400 font-mono">Code 128 Compliant</span>
+        {/* Right (4 cols): Sticky Readiness Checklist + Size Matrix */}
+        <div className="lg:col-span-4 space-y-5 lg:sticky lg:top-4">
+          {/* Publish Readiness */}
+          <section className="bg-chrome-900 border border-chrome-800 rounded-lg overflow-hidden">
+            <div className="px-4 py-3 border-b border-chrome-800 flex items-center justify-between">
+              <h2 className="text-xs font-semibold text-zinc-100">Publish Readiness</h2>
+              <span
+                className={`text-3xs font-semibold px-2 py-0.5 rounded-full border ${
+                  publishReadiness.ready
+                    ? 'bg-emerald-950/50 text-emerald-300 border-emerald-700/60'
+                    : 'bg-amber-950/50 text-amber-300 border-amber-700/60'
+                }`}
+              >
+                {publishReadiness.ready ? 'Ready' : 'Incomplete'}
+              </span>
+            </div>
+            <ul className="p-4 space-y-2 text-2xs">
+              {[
+                { ok: hasCategory, label: 'Category assigned' },
+                { ok: hasPhoto, label: 'At least 1 gallery photo' },
+                { ok: hasPrice, label: 'Selling price greater than ₹0' },
+                { ok: hasHsn, label: 'HSN code added (recommended for GST)' },
+              ].map((item) => (
+                <li key={item.label} className="flex items-center gap-2">
+                  <span
+                    className={`w-4 h-4 rounded-full flex items-center justify-center shrink-0 border ${
+                      item.ok
+                        ? 'bg-emerald-600 border-emerald-600 text-white'
+                        : 'border-chrome-750 bg-chrome-950 text-transparent'
+                    }`}
+                  >
+                    <Check className="w-2.5 h-2.5" />
+                  </span>
+                  <span className={item.ok ? 'text-zinc-200' : 'text-zinc-400'}>{item.label}</span>
+                </li>
+              ))}
+            </ul>
+          </section>
+
+          {/* Size Matrix & Barcodes */}
+          <section className="bg-chrome-900 border border-chrome-800 rounded-lg overflow-hidden">
+            <div className="px-4 py-3 border-b border-chrome-800 flex items-center justify-between gap-2">
+              <h2 className="text-xs font-semibold text-zinc-100 flex items-center gap-2 whitespace-nowrap">
+                <BarcodeIcon className="w-4 h-4 text-emerald-500 shrink-0" />
+                <span>Size Matrix &amp; Barcodes</span>
+              </h2>
+              <span className="text-3xs text-zinc-400 whitespace-nowrap">Code 128</span>
             </div>
 
-            <div className="space-y-3">
+            <div className="p-4 space-y-3">
               {variants.map((v) => {
                 const barcodeValue = v.barcode || v.barcode_data || generateStandardBarcode(v.sku)
                 return (
                   <div
                     key={v.id}
-                    className="p-3.5 bg-chrome-950 border border-chrome-750 space-y-3 hover:border-chrome-700 transition-colors"
+                    className="p-3 rounded-md bg-chrome-950 border border-chrome-800 space-y-3"
                   >
-                    <div className="flex items-center justify-between">
-                      <div className="flex items-center gap-2">
-                        <span className="w-8 h-8 bg-chrome-850 text-foreground border border-chrome-750 flex items-center justify-center font-bold text-xs font-mono">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <span className="w-8 h-8 rounded-md bg-chrome-900 border border-chrome-800 text-zinc-100 flex items-center justify-center font-semibold text-xs shrink-0">
                           {v.size}
                         </span>
-                        <div>
-                          <p className="text-xs font-bold text-foreground font-mono">{v.sku}</p>
-                          <span className="text-[10px] text-muted-foreground font-mono">
-                            Allocated Stock: <strong className="text-foreground">{v.stock}</strong> units
-                          </span>
+                        <div className="min-w-0">
+                          <p className="text-xs font-semibold text-zinc-100 font-mono truncate">{v.sku}</p>
+                          <p className="text-3xs text-zinc-400 tabular-nums">
+                            Stock: <strong className="text-zinc-200">{v.stock}</strong> units
+                          </p>
                         </div>
                       </div>
 
-                      {/* Quick Adjust Stepper */}
-                      <div className="flex items-center gap-1.5">
+                      <div className="flex items-center gap-1 shrink-0">
                         <button
                           type="button"
                           onClick={() => handleVariantStockChange(v.id, -1)}
                           disabled={updatingVariantId === v.id || v.stock <= 0}
-                          className="w-7 h-7 bg-chrome-850 hover:bg-chrome-800 text-foreground border border-chrome-750 text-xs flex items-center justify-center active:scale-95 disabled:opacity-30 cursor-pointer"
+                          className="w-7 h-7 rounded-md bg-chrome-900 hover:bg-chrome-850 text-zinc-100 border border-chrome-800 flex items-center justify-center disabled:opacity-40"
                         >
-                          -
+                          −
                         </button>
-                        <span className="w-8 text-center text-xs font-bold text-foreground font-mono">{v.stock}</span>
+                        <span className="w-8 text-center text-xs font-semibold text-zinc-100 tabular-nums">{v.stock}</span>
                         <button
                           type="button"
                           onClick={() => handleVariantStockChange(v.id, 1)}
                           disabled={updatingVariantId === v.id}
-                          className="w-7 h-7 bg-chrome-850 hover:bg-chrome-800 text-foreground border border-chrome-750 text-xs flex items-center justify-center active:scale-95 cursor-pointer"
+                          className="w-7 h-7 rounded-md bg-chrome-900 hover:bg-chrome-850 text-zinc-100 border border-chrome-800 flex items-center justify-center"
                         >
                           +
                         </button>
                       </div>
                     </div>
 
-                    {/* Rendered Code 128 Barcode & Print Action */}
-                    <div className="pt-2 border-t border-border flex items-center justify-between gap-3">
-                      <div className="overflow-hidden bg-chrome-900 p-1.5 border border-chrome-750 rounded-none">
-                        <Barcode value={barcodeValue} height={28} barWidth={1.3} theme="terminal" />
+                    <div className="pt-2.5 border-t border-chrome-800 flex items-center justify-between gap-2">
+                      <div className="overflow-hidden bg-white p-1.5 rounded-md border border-chrome-800">
+                        <Barcode value={barcodeValue} height={26} barWidth={1.2} theme="light" />
                       </div>
-
                       <button
                         type="button"
                         onClick={() => handlePrintVariantLabel(v)}
-                        className="px-2.5 py-1.5 bg-slate-50 hover:bg-slate-100 dark:bg-chrome-850 dark:hover:bg-chrome-800 border border-slate-200 dark:border-chrome-750 text-foreground text-[10px] font-mono flex items-center gap-1.5 shrink-0 transition-colors cursor-pointer"
-                        title="Print 2x1 inch physical thermal tag"
+                        className="min-h-[32px] px-2.5 py-1 rounded-md bg-chrome-900 hover:bg-chrome-850 border border-chrome-800 text-zinc-200 text-3xs font-medium inline-flex items-center gap-1.5 shrink-0 whitespace-nowrap"
                       >
-                        <Printer className="w-3 h-3 text-amber-500" />
+                        <Printer className="w-3 h-3 text-zinc-400" />
                         <span>Print Tag</span>
                       </button>
                     </div>
@@ -870,14 +1051,128 @@ export default function GarmentEditStudioPage() {
               })}
 
               {variants.length === 0 && (
-                <div className="py-8 text-center text-xs text-neutral-500">
+                <div className="py-6 text-center text-xs text-zinc-400">
                   No size variants allocated for this garment.
+                </div>
+              )}
+            </div>
+          </section>
+        </div>
+      </div>
+
+      {/* Folder Vault Picker Modal */}
+      {vaultOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4"
+          onClick={() => setVaultOpen(false)}
+        >
+          <div
+            className="bg-chrome-900 border border-chrome-800 rounded-lg max-w-4xl w-full max-h-[82vh] flex flex-col shadow-2xl overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-5 py-3.5 border-b border-chrome-800 flex items-center justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-semibold text-zinc-100">Pick Photos from AI Media Studio Vault</h3>
+                <p className="text-3xs text-zinc-400">
+                  Click any uploaded sample or AI studio image to attach it to this garment.
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                <Link
+                  href={`/media-studio?productId=${encodeURIComponent(productId)}`}
+                  className="text-2xs text-emerald-500 hover:underline inline-flex items-center gap-1 whitespace-nowrap"
+                >
+                  Open Full Vault <ExternalLink className="w-3 h-3" />
+                </Link>
+                <button
+                  type="button"
+                  onClick={() => setVaultOpen(false)}
+                  className="p-1.5 rounded-md text-zinc-400 hover:text-zinc-100 hover:bg-chrome-850"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            <div className="px-5 py-2.5 border-b border-chrome-800 bg-chrome-950 flex items-center gap-2 overflow-x-auto">
+              <button
+                type="button"
+                onClick={() => setVaultFolderFilter('ALL')}
+                className={`px-2.5 py-1 rounded-md text-3xs font-medium border whitespace-nowrap ${
+                  vaultFolderFilter === 'ALL'
+                    ? 'bg-emerald-600 text-white border-emerald-600'
+                    : 'bg-chrome-900 text-zinc-300 border-chrome-800'
+                }`}
+              >
+                All Folders ({vaultAssets.length})
+              </button>
+              {vaultFolders.map((f) => (
+                <button
+                  key={f.id}
+                  type="button"
+                  onClick={() => setVaultFolderFilter(f.id)}
+                  className={`px-2.5 py-1 rounded-md text-3xs font-medium border whitespace-nowrap ${
+                    vaultFolderFilter === f.id
+                      ? 'bg-emerald-600 text-white border-emerald-600'
+                      : 'bg-chrome-900 text-zinc-300 border-chrome-800'
+                  }`}
+                >
+                  {f.full_path}
+                </button>
+              ))}
+            </div>
+
+            <div className="p-5 overflow-y-auto admin-scroller flex-1">
+              {isLoadingVault ? (
+                <div className="py-12 text-center text-xs text-zinc-400 flex items-center justify-center gap-2">
+                  <RefreshCw className="w-4 h-4 animate-spin" /> Loading uploaded folders...
+                </div>
+              ) : filteredVaultAssets.length === 0 ? (
+                <div className="py-12 text-center text-xs text-zinc-400 space-y-2">
+                  <p>No photos found in this folder yet.</p>
+                  <Link
+                    href={`/media-studio?productId=${encodeURIComponent(productId)}`}
+                    className="inline-flex items-center gap-1.5 text-emerald-500 font-medium hover:underline"
+                  >
+                    Drop photo folders in AI Media Studio <ExternalLink className="w-3.5 h-3.5" />
+                  </Link>
+                </div>
+              ) : (
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                  {filteredVaultAssets.map((asset) => {
+                    const alreadyAdded = mediaList.some((m) => m.url === asset.url)
+                    return (
+                      <button
+                        key={asset.id}
+                        type="button"
+                        onClick={() => handleAttachFromVault(asset)}
+                        className={`text-left rounded-md border overflow-hidden transition-all ${
+                          alreadyAdded
+                            ? 'border-emerald-500 ring-1 ring-emerald-500/40'
+                            : 'border-chrome-800 hover:border-chrome-700'
+                        }`}
+                      >
+                        <div className="relative aspect-[3/4] bg-chrome-950">
+                          {/* eslint-disable-next-line @next/next/no-img-element */}
+                          <img src={asset.url} alt="" className="w-full h-full object-cover" />
+                          {alreadyAdded && (
+                            <span className="absolute top-1.5 right-1.5 rounded-full bg-emerald-600 text-white w-5 h-5 flex items-center justify-center">
+                              <Check className="w-3 h-3" />
+                            </span>
+                          )}
+                        </div>
+                        <div className="p-2 text-3xs text-zinc-300 truncate bg-chrome-950">
+                          {asset.original_filename || 'photo'}
+                        </div>
+                      </button>
+                    )
+                  })}
                 </div>
               )}
             </div>
           </div>
         </div>
-      </div>
+      )}
     </div>
   )
 }

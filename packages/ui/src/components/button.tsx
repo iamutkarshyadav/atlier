@@ -13,29 +13,29 @@ export interface ButtonProps
 export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
   ({ className, variant = 'default', size = 'default', isLoading, children, disabled, ...props }, ref) => {
     const baseStyles =
-      'inline-flex items-center justify-center text-xs tracking-caps uppercase font-medium transition-all duration-300 focus-visible:outline-none disabled:pointer-events-none disabled:opacity-40 select-none'
+      'inline-flex items-center justify-center whitespace-nowrap shrink-0 rounded-md text-xs font-medium transition-colors duration-150 focus-visible:outline-none disabled:pointer-events-none disabled:opacity-50 select-none'
 
     const variants = {
       default:
         'bg-couture-obsidian text-couture-alabaster hover:bg-couture-pitch active:scale-[0.99]',
       editorial:
-        'bg-couture-pitch text-couture-bone border border-couture-pitch hover:bg-transparent hover:text-couture-pitch transition-colors duration-500',
+        'bg-couture-pitch text-couture-bone border border-couture-pitch uppercase tracking-caps hover:bg-transparent hover:text-couture-pitch transition-colors duration-500 rounded-none',
       outline:
-        'border border-neutral-300 bg-transparent text-neutral-900 hover:border-neutral-900 transition-colors duration-300',
+        'border border-neutral-300 bg-transparent text-neutral-900 hover:border-neutral-900 transition-colors duration-200',
       ghost:
         'bg-transparent text-neutral-700 hover:text-neutral-950 hover:bg-neutral-100/60',
       terminal:
-        'bg-terminal-surface border border-terminal-border text-neutral-200 hover:border-neutral-500 hover:text-white font-mono',
+        'bg-terminal-surface border border-terminal-border text-neutral-200 hover:border-neutral-500 hover:text-white',
       link:
-        'bg-transparent text-neutral-900 underline-offset-4 hover:underline p-0 h-auto tracking-normal lowercase first-letter:uppercase',
+        'bg-transparent text-neutral-900 underline-offset-4 hover:underline p-0 h-auto tracking-normal',
     }
 
     const sizes = {
-      default: 'h-11 px-6 py-2.5',
-      sm: 'h-9 px-4 text-[10px]',
-      lg: 'h-14 px-8 text-xs tracking-luxury',
-      xl: 'h-16 px-10 text-sm tracking-luxury',
-      icon: 'h-11 w-11 p-0',
+      default: 'min-h-[38px] px-4 py-2',
+      sm: 'min-h-[34px] px-3 py-1.5 text-xs',
+      lg: 'h-12 px-7 text-xs tracking-wide',
+      xl: 'h-14 px-9 text-sm tracking-wide',
+      icon: 'h-9 w-9 p-0',
     }
 
     return (

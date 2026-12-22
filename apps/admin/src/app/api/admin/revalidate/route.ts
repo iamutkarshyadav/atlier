@@ -38,13 +38,18 @@ export async function POST(req: NextRequest) {
         path: parsed.data.path || '/',
         tag: parsed.data.tag,
       }),
+      signal: AbortSignal.timeout(3000),
     })
 
     if (!res.ok) {
       const err = await res.json().catch(() => ({}))
       return NextResponse.json(
-        { success: false, message: err.error || `HTTP ${res.status}` },
-        { status: res.status }
+        {
+          success: false,
+          skipped: true,
+          message: err.error || `Storefront revalidation returned HTTP ${res.status}`,
+        },
+        { status: 200 }
       )
     }
 
@@ -53,6 +58,24 @@ export async function POST(req: NextRequest) {
       message: 'Storefront ISR cache purged successfully',
     })
   } catch (err: any) {
+    const code = err?.cause?.code || err?.code || ''
+    const isOffline =
+      code === 'ECONNREFUSED' ||
+      code === 'ENOTFOUND' ||
+      err?.name === 'TimeoutError' ||
+      /fetch failed/i.test(err?.message || '')
+
+    if (isOffline) {
+      return NextResponse.json(
+        {
+          success: false,
+          skipped: true,
+          message: 'Storefront is offline locally — saved changes will appear when Storefront starts.',
+        },
+        { status: 200 }
+      )
+    }
+
     return NextResponse.json(
       { success: false, message: err?.message || 'Network error triggering revalidation' },
       { status: 500 }

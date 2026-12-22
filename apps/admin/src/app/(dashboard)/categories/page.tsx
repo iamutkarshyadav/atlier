@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect, useRef, useMemo } from 'react'
 import Image from 'next/image'
+import Link from 'next/link'
 import {
   FolderTree,
   Plus,
@@ -17,16 +18,18 @@ import {
   Search,
   Check,
   AlertCircle,
-  MoreVertical,
   ChevronsDown,
   ChevronsUp,
   Tags,
+  Sparkles,
 } from 'lucide-react'
 import { Button } from '@repo/ui'
 import { triggerStorefrontRevalidation } from '@/lib/revalidate'
 import { createBrowserClient } from '@repo/supabase/browser'
 import { formatINR, resolveProductTaxonomyIds, type Category } from '@repo/supabase/utils'
+import { PageShell, PageHeader, StatCard } from '@/components/ui/PageShell'
 import { SlideOverDrawer } from '@/components/ui/SlideOverDrawer'
+import { ConfirmModal } from '@/components/ui/ConfirmModal'
 
 const CURATED_PRESETS = [
   {
@@ -55,6 +58,8 @@ const CURATED_PRESETS = [
   },
 ]
 
+const FORM_ID = 'category-editor-form'
+
 export default function AdminCategoriesPage() {
   const [categories, setCategories] = useState<Category[]>([])
   const [isLoading, setIsLoading] = useState(true)
@@ -73,7 +78,8 @@ export default function AdminCategoriesPage() {
       if (
         e.key === '/' &&
         document.activeElement?.tagName !== 'INPUT' &&
-        document.activeElement?.tagName !== 'TEXTAREA'
+        document.activeElement?.tagName !== 'TEXTAREA' &&
+        document.activeElement?.tagName !== 'SELECT'
       ) {
         e.preventDefault()
         searchInputRef.current?.focus()
@@ -93,6 +99,10 @@ export default function AdminCategoriesPage() {
   const [isUploading, setIsUploading] = useState(false)
   const [isSaving, setIsSaving] = useState(false)
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null)
+
+  // Delete confirmation modal state
+  const [deleteTarget, setDeleteTarget] = useState<{ id: string; name: string; childCount: number } | null>(null)
+  const [isDeleting, setIsDeleting] = useState(false)
 
   // Expand / collapse parent nodes
   const [collapsedParents, setCollapsedParents] = useState<Set<string>>(new Set())
@@ -195,6 +205,16 @@ export default function AdminCategoriesPage() {
     return Object.values(subcategoriesMap).reduce((acc, list) => acc + list.length, 0)
   }, [subcategoriesMap])
 
+  const emptyParentsCount = useMemo(() => {
+    return parentCategories.filter((p) => (subcategoriesMap[p.id] || []).length === 0).length
+  }, [parentCategories, subcategoriesMap])
+
+  const withSubcategoriesCount = parentCategories.length - emptyParentsCount
+
+  const totalAssignedGarments = useMemo(() => {
+    return parentCategories.reduce((acc, p) => acc + (productCountsByCategoryId[p.id]?.total ?? 0), 0)
+  }, [parentCategories, productCountsByCategoryId])
+
   // Filtered tree by search query and category status
   const filteredParents = useMemo(() => {
     let result = parentCategories
@@ -243,7 +263,6 @@ export default function AdminCategoriesPage() {
     setDisplayOrder(String(existingChildren.length + 1))
     setIsDrawerOpen(true)
 
-    // Ensure target parent is expanded so user sees it right away
     if (targetParentId) {
       setCollapsedParents((prev) => {
         const next = new Set(prev)
@@ -393,12 +412,12 @@ export default function AdminCategoriesPage() {
 
     const effectiveParentId = formMode === 'subcategory' ? parentId.trim() : null
     if (formMode === 'subcategory' && !effectiveParentId) {
-      setFeedback({ type: 'error', message: 'Please select a parent collection for this subcategory.' })
+      setFeedback({ type: 'error', message: 'Please select a parent category for this subcategory.' })
       return
     }
 
     if (editingId && effectiveParentId && effectiveParentId === editingId) {
-      setFeedback({ type: 'error', message: 'A collection cannot be its own parent.' })
+      setFeedback({ type: 'error', message: 'A category cannot be its own parent.' })
       return
     }
 
@@ -429,10 +448,9 @@ export default function AdminCategoriesPage() {
           type: 'success',
           message: editingId
             ? `Category "${name}" updated.`
-            : `${formMode === 'parent' ? 'Collection' : 'Subcategory'} "${name}" published.`,
+            : `${formMode === 'parent' ? 'Category' : 'Subcategory'} "${name}" published.`,
         })
 
-        // Auto-expand the parent collection
         if (effectiveParentId) {
           setCollapsedParents((prev) => {
             const next = new Set(prev)
@@ -453,23 +471,26 @@ export default function AdminCategoriesPage() {
     }
   }
 
-  const handleDeleteCategory = async (id: string, catName: string) => {
-    if (!confirm(`Are you sure you want to delete "${catName}"?`)) return
-
+  const handleConfirmDelete = async () => {
+    if (!deleteTarget) return
+    setIsDeleting(true)
     try {
-      const res = await fetch(`/api/admin/categories?id=${encodeURIComponent(id)}`, {
+      const res = await fetch(`/api/admin/categories?id=${encodeURIComponent(deleteTarget.id)}`, {
         method: 'DELETE',
       })
       const json = await res.json()
       if (json.success) {
         await triggerStorefrontRevalidation({ path: '/' })
-        setFeedback({ type: 'success', message: `Category "${catName}" removed.` })
+        setFeedback({ type: 'success', message: `Category "${deleteTarget.name}" removed.` })
+        setDeleteTarget(null)
         loadData()
       } else {
         setFeedback({ type: 'error', message: json.error || 'Failed to delete category' })
       }
     } catch (err: any) {
       setFeedback({ type: 'error', message: err?.message || 'Delete failed' })
+    } finally {
+      setIsDeleting(false)
     }
   }
 
@@ -486,64 +507,88 @@ export default function AdminCategoriesPage() {
   const collapseAll = () => setCollapsedParents(new Set(parentCategories.map((p) => p.id)))
 
   return (
-    <div className="space-y-6 font-sans pb-24 max-w-7xl mx-auto">
-      {/* Top Header Strip */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-chrome-800 pb-4">
-        <div>
-          <div className="flex items-center gap-3">
-            <div className="w-8 h-8 bg-chrome-900 border border-chrome-800 flex items-center justify-center text-zinc-300">
-              <FolderTree className="w-4 h-4 text-emerald-400" />
-            </div>
-            <div>
-              <div className="flex items-center gap-2.5">
-                <h1 className="text-base font-semibold tracking-tight text-zinc-100">
-                  Collections & Categories
-                </h1>
-                <span className="text-2xs font-mono text-zinc-400">
-                  ({parentCategories.length} collections · {totalSubcategories} subcategories)
-                </span>
-              </div>
-              <p className="text-2xs text-zinc-400 mt-0.5">
-                Taxonomy architecture governing storefront mega-menus, navigation, and catalog filters.
-              </p>
-            </div>
-          </div>
-        </div>
+    <PageShell>
+      {/* Unified Header */}
+      <PageHeader
+        title="Categories & Subcategories"
+        description="Manage the storefront navigation tree, flyout imagery, and garment taxonomy assignments."
+        badge={
+          <span className="px-2 py-0.5 rounded-full text-3xs font-medium bg-chrome-900 border border-chrome-800 text-zinc-400 tabular-nums">
+            {parentCategories.length} parents &middot; {totalSubcategories} subcategories
+          </span>
+        }
+        actions={
+          <>
+            <Link
+              href="/collections"
+              className="min-h-[34px] px-3 py-1.5 rounded-md text-xs font-medium bg-chrome-900 text-zinc-200 border border-chrome-800 hover:bg-chrome-850 inline-flex items-center gap-1.5 whitespace-nowrap transition-colors"
+            >
+              <Sparkles className="w-3.5 h-3.5 text-zinc-400" />
+              <span>Collections</span>
+            </Link>
 
-        {/* Global Action Bar */}
-        <div className="flex items-center gap-2 flex-wrap">
-          <Button
-            variant="terminal"
-            size="sm"
-            onClick={loadData}
-            isLoading={isLoading}
-            className="flex items-center gap-1.5 text-xs h-7 px-2.5 bg-chrome-900 border-chrome-800 text-zinc-300 hover:bg-chrome-850 hover:text-zinc-100 rounded-none"
-          >
-            <RefreshCw className="w-3 h-3 text-zinc-400" /> Refresh
-          </Button>
+            <Button
+              variant="terminal"
+              size="sm"
+              onClick={loadData}
+              isLoading={isLoading}
+              className="min-h-[34px] px-3 rounded-md bg-chrome-900 border-chrome-800 text-zinc-200 hover:bg-chrome-850 inline-flex items-center gap-1.5 whitespace-nowrap"
+            >
+              <RefreshCw className="w-3.5 h-3.5 text-zinc-400" />
+              <span>Refresh</span>
+            </Button>
 
-          <Button
-            variant="terminal"
-            size="sm"
-            onClick={() => openAddSubcategory()}
-            className="flex items-center gap-1.5 text-xs h-7 px-3 bg-chrome-900 border-chrome-800 text-zinc-200 hover:bg-chrome-850 hover:text-white rounded-none"
-          >
-            <Plus className="w-3 h-3 text-zinc-400" /> Add Subcategory
-          </Button>
+            <Button
+              variant="terminal"
+              size="sm"
+              onClick={() => openAddSubcategory()}
+              className="min-h-[34px] px-3 rounded-md bg-chrome-900 border-chrome-800 text-zinc-200 hover:bg-chrome-850 inline-flex items-center gap-1.5 whitespace-nowrap"
+            >
+              <Plus className="w-3.5 h-3.5 text-zinc-400" />
+              <span>Add Subcategory</span>
+            </Button>
 
-          <Button
-            variant="default"
-            size="sm"
-            onClick={openAddParent}
-            className="bg-zinc-100 hover:bg-white text-zinc-950 font-semibold flex items-center gap-1.5 text-xs h-7 px-3.5 rounded-none shadow-xs"
-          >
-            <FolderPlus className="w-3.5 h-3.5 text-zinc-950" /> Add Parent Collection
-          </Button>
-        </div>
+            <Button
+              variant="default"
+              size="sm"
+              onClick={openAddParent}
+              className="min-h-[34px] px-3.5 rounded-md bg-zinc-100 hover:bg-white text-zinc-950 font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shadow-xs"
+            >
+              <FolderPlus className="w-3.5 h-3.5" />
+              <span>Add Category</span>
+            </Button>
+          </>
+        }
+      />
+
+      {/* Compact KPI Summary Strip */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+        <StatCard
+          label="Parent Categories"
+          value={parentCategories.length}
+          hint="Top-level navbar entries"
+        />
+        <StatCard
+          label="Subcategories"
+          value={totalSubcategories}
+          hint="Nested mega-menu items"
+        />
+        <StatCard
+          label="Empty Parents"
+          value={emptyParentsCount}
+          hint={emptyParentsCount === 0 ? 'All parents have children' : 'Without subcategories yet'}
+          tone={emptyParentsCount > 0 ? 'amber' : 'emerald'}
+        />
+        <StatCard
+          label="Mapped Garments"
+          value={totalAssignedGarments}
+          hint="Linked across active tree"
+          tone="emerald"
+        />
       </div>
 
-      {/* Precision Search & Filter Ribbon (Architectural Light & Dark Theme Native) */}
-      <div className="flex flex-col lg:flex-row justify-between items-stretch lg:items-center gap-2.5 p-2 bg-chrome-900 border border-chrome-800 text-xs">
+      {/* Unified Search, Filter & Tree Toolbar */}
+      <div className="flex flex-col lg:flex-row justify-between items-stretch lg:items-center gap-3 p-3 bg-chrome-900 border border-chrome-800 rounded-lg">
         {/* Search Input */}
         <div className="flex-1 max-w-md relative">
           <Search className="w-3.5 h-3.5 text-zinc-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -552,112 +597,102 @@ export default function AdminCategoriesPage() {
             type="text"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Search collections or subcategories by name, slug, or keyword..."
-            className="w-full bg-chrome-950 border border-chrome-800 pl-9 pr-12 py-1.5 text-xs text-zinc-100 placeholder-zinc-500 focus:outline-none focus:border-zinc-400 transition-colors"
+            placeholder="Search categories or subcategories by name or slug..."
+            className="w-full h-9 bg-chrome-950 border border-chrome-800 rounded-md pl-9 pr-10 text-xs text-zinc-100 placeholder-zinc-500 focus:outline-none focus:border-emerald-500 transition-colors"
           />
           <div className="absolute right-2.5 top-1/2 -translate-y-1/2 flex items-center">
             {searchQuery ? (
               <button
                 type="button"
                 onClick={() => setSearchQuery('')}
-                className="p-1 text-zinc-400 hover:text-zinc-200 transition-colors"
+                className="p-1 text-zinc-400 hover:text-zinc-100 rounded transition-colors"
                 title="Clear search"
               >
                 <X className="w-3.5 h-3.5" />
               </button>
             ) : (
-              <kbd className="hidden sm:inline-block px-1.5 py-0.5 text-3xs font-mono bg-chrome-900 text-zinc-400 border border-chrome-800 pointer-events-none">
+              <kbd className="hidden sm:inline-block px-1.5 py-0.5 text-3xs font-mono bg-chrome-900 text-zinc-400 border border-chrome-800 rounded pointer-events-none">
                 /
               </kbd>
             )}
           </div>
         </div>
 
-        {/* Dynamic Filter Controls & Tree Actions */}
+        {/* Filter Segments & Collapse Controls */}
         <div className="flex items-center gap-2 flex-wrap justify-between lg:justify-end">
-          {/* Segmented Filter Buttons */}
-          <div className="flex items-center gap-1">
-            <button
-              type="button"
-              onClick={() => setFilterStatus('all')}
-              className={`px-2.5 py-1 text-2xs font-mono border transition-colors ${
-                filterStatus === 'all'
-                  ? 'bg-chrome-800 text-zinc-100 border-zinc-500 font-semibold shadow-xs'
-                  : 'bg-chrome-950 text-zinc-400 border-chrome-800 hover:text-zinc-200 hover:bg-chrome-850'
-              }`}
-            >
-              All ({parentCategories.length})
-            </button>
-            <button
-              type="button"
-              onClick={() => setFilterStatus('with-subcategories')}
-              className={`px-2.5 py-1 text-2xs font-mono border transition-colors ${
-                filterStatus === 'with-subcategories'
-                  ? 'bg-chrome-800 text-zinc-100 border-zinc-500 font-semibold shadow-xs'
-                  : 'bg-chrome-950 text-zinc-400 border-chrome-800 hover:text-zinc-200 hover:bg-chrome-850'
-              }`}
-            >
-              With Subcategories ({parentCategories.filter((p) => (subcategoriesMap[p.id] || []).length > 0).length})
-            </button>
-            <button
-              type="button"
-              onClick={() => setFilterStatus('empty')}
-              className={`px-2.5 py-1 text-2xs font-mono border transition-colors ${
-                filterStatus === 'empty'
-                  ? 'bg-chrome-800 text-zinc-100 border-zinc-500 font-semibold shadow-xs'
-                  : 'bg-chrome-950 text-zinc-400 border-chrome-800 hover:text-zinc-200 hover:bg-chrome-850'
-              }`}
-            >
-              Empty ({parentCategories.filter((p) => (subcategoriesMap[p.id] || []).length === 0).length})
-            </button>
+          <div className="inline-flex items-center p-0.5 bg-chrome-950 border border-chrome-800 rounded-md gap-0.5">
+            {(
+              [
+                { id: 'all', label: 'All', count: parentCategories.length },
+                { id: 'with-subcategories', label: 'With Children', count: withSubcategoriesCount },
+                { id: 'empty', label: 'Empty', count: emptyParentsCount },
+              ] as const
+            ).map((opt) => {
+              const active = filterStatus === opt.id
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => setFilterStatus(opt.id)}
+                  className={`whitespace-nowrap px-2.5 py-1 rounded text-xs font-medium transition-colors ${
+                    active
+                      ? 'bg-chrome-850 text-zinc-100 shadow-xs'
+                      : 'text-zinc-400 hover:text-zinc-100'
+                  }`}
+                >
+                  <span>{opt.label}</span>
+                  <span className="ml-1.5 text-3xs tabular-nums text-zinc-500">{opt.count}</span>
+                </button>
+              )
+            })}
           </div>
 
-          <div className="h-4 w-px bg-chrome-800 hidden sm:block mx-0.5" />
+          <div className="h-5 w-px bg-chrome-800 hidden sm:block" />
 
-          {/* Tree View Controls */}
-          <div className="flex items-center gap-1">
+          <div className="flex items-center gap-1.5">
             <button
               type="button"
               onClick={expandAll}
-              className="px-2 py-1 text-2xs font-mono text-zinc-400 hover:text-zinc-200 bg-chrome-950 border border-chrome-800 hover:bg-chrome-850 flex items-center gap-1 transition-colors"
-              title="Expand all parent collections"
+              className="whitespace-nowrap min-h-[34px] px-2.5 rounded-md text-xs font-medium text-zinc-300 hover:text-zinc-100 bg-chrome-950 border border-chrome-800 hover:bg-chrome-850 inline-flex items-center gap-1.5 transition-colors"
+              title="Expand all parent categories"
             >
-              <ChevronsDown className="w-3 h-3 text-zinc-400" />
-              <span>Expand All</span>
+              <ChevronsDown className="w-3.5 h-3.5 text-zinc-400" />
+              <span>Expand</span>
             </button>
             <button
               type="button"
               onClick={collapseAll}
-              className="px-2 py-1 text-2xs font-mono text-zinc-400 hover:text-zinc-200 bg-chrome-950 border border-chrome-800 hover:bg-chrome-850 flex items-center gap-1 transition-colors"
-              title="Collapse all parent collections"
+              className="whitespace-nowrap min-h-[34px] px-2.5 rounded-md text-xs font-medium text-zinc-300 hover:text-zinc-100 bg-chrome-950 border border-chrome-800 hover:bg-chrome-850 inline-flex items-center gap-1.5 transition-colors"
+              title="Collapse all parent categories"
             >
-              <ChevronsUp className="w-3 h-3 text-zinc-400" />
-              <span>Collapse All</span>
+              <ChevronsUp className="w-3.5 h-3.5 text-zinc-400" />
+              <span>Collapse</span>
             </button>
           </div>
         </div>
       </div>
 
-      {/* Main Hierarchical Collection Cards */}
-      <div className="space-y-3">
+      {/* Category Hierarchy Cards */}
+      <div className="space-y-4">
         {filteredParents.map((parent) => {
           const children = subcategoriesMap[parent.id] || []
           const isCollapsed = collapsedParents.has(parent.id)
+          const totalItems = productCountsByCategoryId[parent.id]?.total ?? 0
 
           return (
-            <div
+            <section
               key={parent.id}
-              className="bg-chrome-900 border border-chrome-800 overflow-hidden transition-colors"
+              className="bg-chrome-900 border border-chrome-800 rounded-lg overflow-hidden transition-colors"
             >
-              {/* Parent Collection Header */}
-              <div className="p-3 bg-chrome-900 flex items-center justify-between gap-3 border-b border-chrome-800">
+              {/* Parent Header */}
+              <div className="px-4 py-3.5 bg-chrome-900 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div className="flex items-center gap-3 min-w-0">
-                  {/* Expand / Collapse Chevron */}
                   <button
                     type="button"
                     onClick={() => toggleParentCollapse(parent.id)}
-                    className="p-1 text-zinc-400 hover:text-zinc-200 hover:bg-chrome-850 transition-colors"
+                    className="p-1.5 rounded-md text-zinc-400 hover:text-zinc-100 hover:bg-chrome-850 transition-colors shrink-0"
                     title={isCollapsed ? 'Expand subcategories' : 'Collapse subcategories'}
+                    aria-expanded={!isCollapsed}
                   >
                     {isCollapsed ? (
                       <ChevronRight className="w-4 h-4" />
@@ -667,7 +702,7 @@ export default function AdminCategoriesPage() {
                   </button>
 
                   {/* Parent Thumbnail */}
-                  <div className="w-9 h-9 bg-chrome-950 border border-chrome-800 shrink-0 overflow-hidden relative">
+                  <div className="w-11 h-11 rounded-md bg-chrome-950 border border-chrome-800 shrink-0 overflow-hidden relative flex items-center justify-center">
                     {parent.image_url ? (
                       <Image
                         src={parent.image_url}
@@ -677,162 +712,182 @@ export default function AdminCategoriesPage() {
                         className="object-cover"
                       />
                     ) : (
-                      <div className="w-full h-full flex items-center justify-center text-zinc-500 bg-chrome-950">
-                        <FolderTree className="w-4 h-4 text-zinc-500" />
-                      </div>
+                      <FolderTree className="w-4 h-4 text-zinc-500" />
                     )}
                   </div>
 
-                  {/* Info Block */}
+                  {/* Metadata */}
                   <div className="min-w-0">
                     <div className="flex items-center gap-2 flex-wrap">
-                      <h2 className="font-semibold text-zinc-100 text-xs tracking-tight">
+                      <h2 className="text-sm font-semibold text-zinc-100 leading-tight">
                         {parent.name}
                       </h2>
-                      <span className="text-2xs font-mono px-1.5 py-0.5 bg-chrome-950 text-zinc-400 border border-chrome-800">
+                      <span className="text-3xs font-mono px-2 py-0.5 rounded-full bg-chrome-950 text-zinc-400 border border-chrome-800">
                         /{parent.slug}
                       </span>
-                      <span className="text-2xs font-mono text-zinc-400 font-normal">
-                        &middot; {children.length} {children.length === 1 ? 'subcategory' : 'subcategories'}
+                      <span className="text-3xs font-medium px-2 py-0.5 rounded-full bg-chrome-950 text-zinc-300 border border-chrome-800 tabular-nums">
+                        {children.length} {children.length === 1 ? 'subcategory' : 'subcategories'}
                       </span>
-                      <span className="text-2xs font-mono px-1.5 py-0.5 bg-chrome-950 text-emerald-400 border border-chrome-800">
-                        {productCountsByCategoryId[parent.id]?.total ?? 0}{' '}
-                        {(productCountsByCategoryId[parent.id]?.total ?? 0) === 1 ? 'garment' : 'garments'}
+                      <span
+                        className={`text-3xs font-medium px-2 py-0.5 rounded-full border tabular-nums ${
+                          totalItems > 0
+                            ? 'bg-emerald-950/40 text-emerald-400 border-emerald-800/60'
+                            : 'bg-chrome-950 text-zinc-500 border-chrome-800'
+                        }`}
+                      >
+                        {totalItems} {totalItems === 1 ? 'garment' : 'garments'}
                       </span>
                       {parent.display_order !== undefined && (
-                        <span className="text-2xs text-zinc-500 font-mono">
-                          Seq #{parent.display_order}
+                        <span className="text-3xs text-zinc-500 tabular-nums">
+                          Order #{parent.display_order}
                         </span>
                       )}
                     </div>
                     {parent.description && (
-                      <p className="text-2xs text-zinc-400 truncate max-w-2xl mt-0.5">
+                      <p className="text-xs text-zinc-400 truncate max-w-2xl mt-1">
                         {parent.description}
                       </p>
                     )}
                   </div>
                 </div>
 
-                {/* Parent Action Buttons */}
-                <div className="flex items-center gap-1 shrink-0">
-                  <Button
-                    variant="terminal"
-                    size="sm"
+                {/* Parent Actions */}
+                <div className="flex items-center gap-1.5 shrink-0 pl-10 sm:pl-0">
+                  <button
+                    type="button"
                     onClick={() => openAssignDrawer(parent)}
-                    className="h-6.5 px-2 text-2xs bg-chrome-950 border-chrome-800 text-emerald-400 hover:bg-chrome-850 hover:text-emerald-300 flex items-center gap-1 rounded-none font-mono"
+                    className="whitespace-nowrap min-h-[34px] px-2.5 rounded-md text-xs font-medium bg-chrome-950 border border-chrome-800 text-zinc-200 hover:bg-chrome-850 hover:text-zinc-100 inline-flex items-center gap-1.5 transition-colors"
                     title={`Assign garments directly to ${parent.name}`}
                   >
-                    <Tags className="w-3 h-3" />
-                    <span className="hidden md:inline">Assign Garments</span>
-                  </Button>
-
-                  <Button
-                    variant="terminal"
-                    size="sm"
-                    onClick={() => openAddSubcategory(parent.id)}
-                    className="h-6.5 px-2 text-2xs bg-chrome-950 border-chrome-800 text-zinc-300 hover:bg-chrome-850 hover:text-white flex items-center gap-1 rounded-none font-mono"
-                    title={`Add subcategory to ${parent.name}`}
-                  >
-                    <Plus className="w-3 h-3 text-zinc-400" />
-                    <span className="hidden sm:inline">Add Subcategory</span>
-                  </Button>
+                    <Tags className="w-3.5 h-3.5 text-emerald-400" />
+                    <span>Assign Garments</span>
+                  </button>
 
                   <button
+                    type="button"
+                    onClick={() => openAddSubcategory(parent.id)}
+                    className="whitespace-nowrap min-h-[34px] px-2.5 rounded-md text-xs font-medium bg-chrome-950 border border-chrome-800 text-zinc-200 hover:bg-chrome-850 hover:text-zinc-100 inline-flex items-center gap-1.5 transition-colors"
+                    title={`Add subcategory to ${parent.name}`}
+                  >
+                    <Plus className="w-3.5 h-3.5 text-zinc-400" />
+                    <span>Subcategory</span>
+                  </button>
+
+                  <button
+                    type="button"
                     onClick={() => startEditCategory(parent)}
-                    className="p-1.5 text-zinc-400 hover:text-zinc-200 hover:bg-chrome-850 transition-colors"
-                    title="Edit Parent Category"
+                    className="min-h-[34px] w-[34px] rounded-md bg-chrome-950 border border-chrome-800 text-zinc-400 hover:text-zinc-100 hover:bg-chrome-850 inline-flex items-center justify-center transition-colors"
+                    title="Edit Category"
+                    aria-label={`Edit ${parent.name}`}
                   >
                     <Edit3 className="w-3.5 h-3.5" />
                   </button>
 
                   <button
-                    onClick={() => handleDeleteCategory(parent.id, parent.name)}
-                    className="p-1.5 text-zinc-500 hover:text-rose-400 hover:bg-chrome-850 transition-colors"
-                    title="Delete Parent Category"
+                    type="button"
+                    onClick={() =>
+                      setDeleteTarget({
+                        id: parent.id,
+                        name: parent.name,
+                        childCount: children.length,
+                      })
+                    }
+                    className="min-h-[34px] w-[34px] rounded-md bg-chrome-950 border border-chrome-800 text-zinc-400 hover:text-rose-400 hover:border-rose-800/70 hover:bg-rose-950/30 inline-flex items-center justify-center transition-colors"
+                    title="Delete Category"
+                    aria-label={`Delete ${parent.name}`}
                   >
                     <Trash2 className="w-3.5 h-3.5" />
                   </button>
                 </div>
               </div>
 
-              {/* Subcategories Container */}
+              {/* Subcategories Responsive Grid */}
               {!isCollapsed && (
-                <div className="p-3.5 bg-chrome-950/60">
+                <div className="p-4 border-t border-chrome-800 bg-chrome-950/50">
                   {children.length > 0 ? (
-                    <div className="flex flex-wrap gap-3">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-3">
                       {children.map((child) => {
-                        const childImg =
-                          child.image_url ||
-                          parent.image_url ||
-                          'https://images.unsplash.com/photo-1583391733956-3750e0ff4e8b?auto=format&fit=crop&w=800&q=85'
+                        const childImg = child.image_url || parent.image_url || ''
+                        const directCount = productCountsByCategoryId[child.id]?.direct ?? 0
 
                         return (
                           <div
                             key={child.id}
-                            className="group w-40 sm:w-44 bg-chrome-900 border border-chrome-800 hover:border-chrome-750 overflow-hidden transition-colors flex flex-col justify-between shrink-0 shadow-xs"
+                            className="group bg-chrome-900 border border-chrome-800 hover:border-chrome-700 rounded-lg overflow-hidden flex flex-col justify-between transition-colors"
                           >
-                            {/* Card Media Preview (Compact & Proportional) */}
-                            <div className="relative h-28 w-full bg-chrome-950 overflow-hidden">
-                              <Image
-                                src={childImg}
-                                alt={child.name}
-                                fill
-                                unoptimized
-                                className="object-cover group-hover:scale-103 transition-transform duration-300"
-                              />
+                            {/* Media Preview */}
+                            <div className="relative aspect-[4/3] w-full bg-chrome-950 overflow-hidden flex items-center justify-center">
+                              {childImg ? (
+                                <Image
+                                  src={childImg}
+                                  alt={child.name}
+                                  fill
+                                  unoptimized
+                                  className="object-cover group-hover:scale-[1.03] transition-transform duration-300"
+                                />
+                              ) : (
+                                <ImageIcon className="w-5 h-5 text-zinc-600" />
+                              )}
+                              <span className="absolute top-2 right-2 px-2 py-0.5 rounded-full text-3xs font-medium bg-chrome-950/85 backdrop-blur-sm border border-chrome-800 text-zinc-200 tabular-nums">
+                                {directCount} {directCount === 1 ? 'item' : 'items'}
+                              </span>
                             </div>
 
-                            {/* Card Content Footer with Single Authoritative Edit Action */}
-                            <div className="p-2.5 border-t border-chrome-800 bg-chrome-900 flex-1 flex flex-col justify-between gap-2">
-                              <div>
-                                <h3 className="font-semibold text-xs text-zinc-100 line-clamp-1" title={child.name}>
+                            {/* Body */}
+                            <div className="p-3 flex-1 flex flex-col justify-between gap-3">
+                              <div className="min-w-0">
+                                <h3
+                                  className="text-xs font-semibold text-zinc-100 truncate"
+                                  title={child.name}
+                                >
                                   {child.name}
                                 </h3>
-                                <span className="text-2xs font-mono text-zinc-500 block mt-0.5 truncate">
+                                <span className="text-3xs font-mono text-zinc-500 block mt-0.5 truncate">
                                   /{child.slug}
                                 </span>
-                                {child.description ? (
-                                  <p className="text-2xs text-zinc-400 line-clamp-2 mt-1 leading-snug">
+                                {child.description && (
+                                  <p className="text-3xs text-zinc-400 line-clamp-2 mt-1.5 leading-relaxed">
                                     {child.description}
-                                  </p>
-                                ) : (
-                                  <p className="text-2xs text-zinc-600 italic mt-1">
-                                    No description
                                   </p>
                                 )}
                               </div>
 
-                              {/* Prominent Action Strip */}
-                              <div className="pt-2 border-t border-chrome-800 flex items-center justify-between gap-1">
-                                <span className="text-2xs text-zinc-400 font-mono">
-                                  {productCountsByCategoryId[child.id]?.direct ?? 0} items
-                                </span>
+                              {/* Aligned Footer Actions */}
+                              <div className="pt-2.5 border-t border-chrome-800 flex items-center justify-between gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => openAssignDrawer(child, parent)}
+                                  className="whitespace-nowrap min-h-[30px] px-2.5 rounded-md text-3xs font-medium bg-chrome-950 border border-chrome-800 text-zinc-200 hover:bg-chrome-850 inline-flex items-center gap-1 transition-colors"
+                                  title={`Assign garments to ${child.name}`}
+                                >
+                                  <Tags className="w-3 h-3 text-emerald-400" />
+                                  <span>Assign</span>
+                                </button>
+
                                 <div className="flex items-center gap-1">
                                   <button
                                     type="button"
-                                    onClick={() => openAssignDrawer(child, parent)}
-                                    className="px-1.5 py-0.5 text-2xs font-mono bg-chrome-950 hover:bg-chrome-850 text-emerald-400 border border-chrome-800 hover:border-emerald-700 flex items-center gap-1 transition-colors"
-                                    title={`Assign garments to ${child.name}`}
-                                  >
-                                    <Tags className="w-2.5 h-2.5" />
-                                    <span>Assign</span>
-                                  </button>
-                                  <button
-                                    type="button"
                                     onClick={() => startEditCategory(child)}
-                                    className="px-1.5 py-0.5 text-2xs font-mono bg-chrome-950 hover:bg-chrome-850 text-zinc-200 border border-chrome-800 hover:border-chrome-750 flex items-center gap-1 transition-colors"
-                                    title="Edit Subcategory details"
+                                    className="min-h-[30px] px-2 rounded-md text-3xs font-medium bg-chrome-950 border border-chrome-800 text-zinc-300 hover:text-zinc-100 hover:bg-chrome-850 inline-flex items-center gap-1 transition-colors"
+                                    title="Edit Subcategory"
                                   >
-                                    <Edit3 className="w-3 h-3 text-zinc-400" />
+                                    <Edit3 className="w-3 h-3" />
                                     <span>Edit</span>
                                   </button>
                                   <button
                                     type="button"
-                                    onClick={() => handleDeleteCategory(child.id, child.name)}
-                                    className="p-1 text-zinc-500 hover:text-rose-400 hover:bg-chrome-850 transition-colors"
+                                    onClick={() =>
+                                      setDeleteTarget({
+                                        id: child.id,
+                                        name: child.name,
+                                        childCount: 0,
+                                      })
+                                    }
+                                    className="min-h-[30px] w-[30px] rounded-md text-zinc-400 hover:text-rose-400 hover:bg-rose-950/30 inline-flex items-center justify-center transition-colors"
                                     title="Delete Subcategory"
+                                    aria-label={`Delete ${child.name}`}
                                   >
-                                    <Trash2 className="w-3 h-3" />
+                                    <Trash2 className="w-3.5 h-3.5" />
                                   </button>
                                 </div>
                               </div>
@@ -842,364 +897,371 @@ export default function AdminCategoriesPage() {
                       })}
                     </div>
                   ) : (
-                    /* Empty Subcategories State */
-                    <div className="border border-dashed border-chrome-800 p-6 text-center bg-chrome-900/30 flex flex-col items-center justify-center">
-                      <p className="text-xs text-zinc-400 font-mono">
-                        No subcategories in &quot;{parent.name}&quot; yet.
+                    <div className="border border-dashed border-chrome-800 rounded-lg p-6 text-center bg-chrome-900/40 flex flex-col items-center justify-center gap-2">
+                      <p className="text-xs text-zinc-400">
+                        No subcategories inside <span className="font-medium text-zinc-200">{parent.name}</span> yet.
                       </p>
                       <Button
                         variant="terminal"
                         size="sm"
                         onClick={() => openAddSubcategory(parent.id)}
-                        className="mt-2.5 h-6.5 px-3 text-2xs bg-chrome-950 border-chrome-800 text-zinc-300 hover:bg-chrome-850 hover:text-white flex items-center gap-1 rounded-none font-mono"
+                        className="mt-1 min-h-[32px] px-3 rounded-md text-xs bg-chrome-950 border-chrome-800 text-zinc-200 hover:bg-chrome-850 inline-flex items-center gap-1.5"
                       >
-                        <Plus className="w-3 h-3 text-zinc-400" /> Add First Subcategory
+                        <Plus className="w-3.5 h-3.5 text-zinc-400" />
+                        <span>Add First Subcategory</span>
                       </Button>
                     </div>
                   )}
                 </div>
               )}
-            </div>
+            </section>
           )
         })}
 
         {filteredParents.length === 0 && !isLoading && (
-          <div className="p-12 text-center text-xs text-zinc-400 border border-chrome-800 bg-chrome-900/40">
-            {searchQuery ? (
-              <div>
-                <p className="text-zinc-300 font-mono">No categories found matching &quot;{searchQuery}&quot;.</p>
+          <div className="p-12 text-center rounded-lg border border-chrome-800 bg-chrome-900 space-y-2">
+            {searchQuery || filterStatus !== 'all' ? (
+              <>
+                <p className="text-sm font-medium text-zinc-200">
+                  No categories match your current filters
+                </p>
+                <p className="text-xs text-zinc-400">
+                  Try clearing your search query or switching to the All filter.
+                </p>
                 <button
-                  onClick={() => setSearchQuery('')}
-                  className="mt-2 text-zinc-400 underline hover:text-zinc-200 text-xs font-mono"
+                  type="button"
+                  onClick={() => {
+                    setSearchQuery('')
+                    setFilterStatus('all')
+                  }}
+                  className="mt-2 min-h-[34px] px-3.5 rounded-md text-xs font-medium bg-chrome-950 border border-chrome-800 text-zinc-200 hover:bg-chrome-850 inline-flex items-center gap-1.5 transition-colors"
                 >
-                  Clear search query
+                  Clear Filters
                 </button>
-              </div>
+              </>
             ) : (
-              <div>
-                <p className="text-zinc-300 font-mono">No collections defined yet.</p>
-                <p className="text-zinc-500 mt-1 font-mono text-2xs">Click &quot;Add Parent Collection&quot; to build your store taxonomy.</p>
-              </div>
+              <>
+                <FolderTree className="w-6 h-6 text-zinc-500 mx-auto" />
+                <p className="text-sm font-medium text-zinc-200">No categories defined yet</p>
+                <p className="text-xs text-zinc-400 max-w-md mx-auto">
+                  Create your first parent category to organize the storefront navigation and catalog filters.
+                </p>
+                <Button
+                  variant="default"
+                  size="sm"
+                  onClick={openAddParent}
+                  className="mt-2 min-h-[34px] px-3.5 rounded-md bg-zinc-100 hover:bg-white text-zinc-950 font-semibold inline-flex items-center gap-1.5"
+                >
+                  <FolderPlus className="w-3.5 h-3.5" />
+                  <span>Add First Category</span>
+                </Button>
+              </>
             )}
+          </div>
+        )}
+
+        {isLoading && filteredParents.length === 0 && (
+          <div className="p-12 text-center text-xs text-zinc-400 rounded-lg border border-chrome-800 bg-chrome-900">
+            Loading category hierarchy...
           </div>
         )}
       </div>
 
-      {/* Floating Minimalist Feedback Toast (Bottom Right) */}
+      {/* Floating Feedback Toast */}
       {feedback && (
-        <div className="fixed bottom-6 right-6 z-50 flex items-center gap-2.5 px-3.5 py-2.5 bg-chrome-900 border border-chrome-750 text-zinc-200 shadow-2xl text-xs font-mono backdrop-blur-md">
+        <div className="fixed bottom-6 right-6 z-50 flex items-center gap-2.5 px-4 py-2.5 rounded-lg bg-chrome-900 border border-chrome-750 text-zinc-100 shadow-2xl text-xs">
           {feedback.type === 'success' ? (
-            <Check className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+            <Check className="w-4 h-4 text-emerald-400 shrink-0" />
           ) : (
-            <AlertCircle className="w-3.5 h-3.5 text-rose-400 shrink-0" />
+            <AlertCircle className="w-4 h-4 text-rose-400 shrink-0" />
           )}
-          <span className="font-normal">{feedback.message}</span>
+          <span>{feedback.message}</span>
           <button
+            type="button"
             onClick={() => setFeedback(null)}
-            className="ml-2 text-zinc-500 hover:text-zinc-200"
+            className="ml-1 p-0.5 text-zinc-400 hover:text-zinc-100 rounded transition-colors"
+            aria-label="Dismiss notification"
           >
             <X className="w-3.5 h-3.5" />
           </button>
         </div>
       )}
 
-      {/* Slide-Over Drawer for Adding / Editing Categories */}
-      {isDrawerOpen && (
-        <div className="fixed inset-0 z-50 overflow-hidden flex justify-end">
-          {/* Backdrop */}
-          <div
-            className="fixed inset-0 bg-black/60 backdrop-blur-xs transition-opacity"
-            onClick={cancelForm}
-          />
-
-          {/* Drawer Container */}
-          <div className="relative w-full max-w-lg bg-chrome-900 border-l border-chrome-800 h-full shadow-2xl flex flex-col z-10 overflow-y-auto">
-            {/* Drawer Header */}
-            <div className="p-4 border-b border-chrome-800 flex items-center justify-between sticky top-0 bg-chrome-900/95 backdrop-blur-md z-20">
-              <div>
-                <h2 className="text-sm font-semibold text-zinc-100 flex items-center gap-2">
-                  <FolderTree className="w-4 h-4 text-zinc-400" />
-                  <span>
-                    {editingId
-                      ? `Edit ${formMode === 'parent' ? 'Parent Collection' : 'Subcategory'}`
-                      : `New ${formMode === 'parent' ? 'Parent Collection' : 'Subcategory'}`}
-                  </span>
-                </h2>
-                <p className="text-2xs text-zinc-400 mt-0.5 font-mono">
-                  Configure hierarchy, naming, and storefront flyout photography.
-                </p>
+      {/* Add / Edit Category Slide-Over Drawer */}
+      <SlideOverDrawer
+        isOpen={isDrawerOpen}
+        onClose={cancelForm}
+        title={
+          editingId
+            ? `Edit ${formMode === 'parent' ? 'Parent Category' : 'Subcategory'}`
+            : `New ${formMode === 'parent' ? 'Parent Category' : 'Subcategory'}`
+        }
+        description="Configure hierarchy, URL slug, sort sequence, and mega-menu photography."
+        width="lg"
+        footer={
+          <>
+            <Button
+              type="button"
+              variant="terminal"
+              size="sm"
+              onClick={cancelForm}
+              className="min-h-[34px] px-3.5 rounded-md text-xs bg-chrome-900 border-chrome-800 text-zinc-200 hover:bg-chrome-850"
+            >
+              Cancel
+            </Button>
+            <Button
+              type="submit"
+              form={FORM_ID}
+              variant="default"
+              size="sm"
+              isLoading={isSaving}
+              className="min-h-[34px] px-4 rounded-md bg-zinc-100 hover:bg-white text-zinc-950 font-semibold text-xs"
+            >
+              {editingId
+                ? 'Save Changes'
+                : formMode === 'parent'
+                  ? 'Publish Category'
+                  : 'Publish Subcategory'}
+            </Button>
+          </>
+        }
+      >
+        <form id={FORM_ID} onSubmit={handleSaveCategory} className="space-y-4 text-xs">
+          {/* Taxonomy Tier */}
+          {!editingId && (
+            <div className="space-y-1.5">
+              <label className="text-xs font-medium text-zinc-300 block">
+                Taxonomy Tier
+              </label>
+              <div className="grid grid-cols-2 gap-1 bg-chrome-950 p-1 rounded-md border border-chrome-800">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setFormMode('parent')
+                    setParentId('')
+                  }}
+                  className={`py-2 px-3 rounded text-xs font-medium transition-colors ${
+                    formMode === 'parent'
+                      ? 'bg-chrome-850 text-zinc-100 shadow-xs'
+                      : 'text-zinc-400 hover:text-zinc-100'
+                  }`}
+                >
+                  Parent Category
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setFormMode('subcategory')
+                    if (!parentId && parentCategories[0]) setParentId(parentCategories[0].id)
+                  }}
+                  className={`py-2 px-3 rounded text-xs font-medium transition-colors ${
+                    formMode === 'subcategory'
+                      ? 'bg-chrome-850 text-zinc-100 shadow-xs'
+                      : 'text-zinc-400 hover:text-zinc-100'
+                  }`}
+                >
+                  Child Subcategory
+                </button>
               </div>
+            </div>
+          )}
 
-              <button
-                type="button"
-                onClick={cancelForm}
-                className="p-1 text-zinc-400 hover:text-zinc-200 hover:bg-chrome-850 transition-colors"
-                title="Close drawer"
+          {/* Parent Selector */}
+          {formMode === 'subcategory' && (
+            <div className="space-y-1.5 p-3.5 rounded-lg bg-chrome-950/60 border border-chrome-800">
+              <label className="text-xs font-medium text-zinc-300 block">
+                Parent Category *
+              </label>
+              <select
+                value={parentId}
+                onChange={(e) => setParentId(e.target.value)}
+                required
+                className="w-full h-9 bg-chrome-900 border border-chrome-800 rounded-md px-3 text-xs text-zinc-100 focus:border-emerald-500 focus:outline-none transition-colors"
               >
-                <X className="w-4 h-4" />
-              </button>
+                <option value="">Select parent category...</option>
+                {parentCategories
+                  .filter((c) => !editingId || c.id !== editingId)
+                  .map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name} (/{c.slug})
+                    </option>
+                  ))}
+              </select>
+            </div>
+          )}
+
+          {/* Name & Slug */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="space-y-1.5">
+              <label className="text-xs font-medium text-zinc-300 block">
+                {formMode === 'parent' ? 'Category Name *' : 'Subcategory Name *'}
+              </label>
+              <input
+                type="text"
+                placeholder={formMode === 'parent' ? 'e.g. Kurta Sets' : 'e.g. Anarkali Sets'}
+                value={name}
+                onChange={(e) => {
+                  setName(e.target.value)
+                  if (!editingId || !slug) {
+                    setSlug(
+                      e.target.value
+                        .toLowerCase()
+                        .replace(/[^a-z0-9]+/g, '-')
+                        .replace(/(^-|-$)/g, '')
+                    )
+                  }
+                }}
+                className="w-full h-9 bg-chrome-950 border border-chrome-800 rounded-md px-3 text-xs text-zinc-100 placeholder-zinc-500 focus:border-emerald-500 focus:outline-none transition-colors"
+                required
+              />
             </div>
 
-            {/* Form Body */}
-            <form onSubmit={handleSaveCategory} className="p-4 space-y-4 flex-1 text-xs">
-              {/* Category Tier Selector (Parent vs Subcategory) */}
-              {!editingId && (
-                <div className="space-y-1">
-                  <label className="text-2xs font-mono font-medium text-zinc-400 block">
-                    Taxonomy Tier
-                  </label>
-                  <div className="grid grid-cols-2 gap-1.5 bg-chrome-950 p-1 border border-chrome-800">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setFormMode('parent')
-                        setParentId('')
-                      }}
-                      className={`py-1.5 px-3 text-2xs font-mono font-medium transition-all ${
-                        formMode === 'parent'
-                          ? 'bg-chrome-850 text-zinc-100 border border-zinc-500 font-semibold shadow-xs'
-                          : 'text-zinc-400 hover:text-zinc-200'
-                      }`}
-                    >
-                      Parent Collection
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setFormMode('subcategory')
-                        if (!parentId && parentCategories[0]) setParentId(parentCategories[0].id)
-                      }}
-                      className={`py-1.5 px-3 text-2xs font-mono font-medium transition-all ${
-                        formMode === 'subcategory'
-                          ? 'bg-chrome-850 text-zinc-100 border border-zinc-500 font-semibold shadow-xs'
-                          : 'text-zinc-400 hover:text-zinc-200'
-                      }`}
-                    >
-                      Child Subcategory
-                    </button>
-                  </div>
-                </div>
-              )}
-
-              {/* Parent Selector (When Subcategory Mode) */}
-              {formMode === 'subcategory' && (
-                <div className="space-y-1 p-3 bg-chrome-950/60 border border-chrome-800">
-                  <label className="text-2xs font-mono font-medium text-zinc-300 block">
-                    Parent Collection *
-                  </label>
-                  <select
-                    value={parentId}
-                    onChange={(e) => setParentId(e.target.value)}
-                    required
-                    className="w-full h-8 bg-chrome-900 border border-chrome-750 px-2.5 text-xs text-zinc-200 focus:border-zinc-400 focus:outline-none transition-colors"
-                  >
-                    <option value="">Select Parent Collection...</option>
-                    {parentCategories
-                      .filter((c) => !editingId || c.id !== editingId)
-                      .map((c) => (
-                        <option key={c.id} value={c.id}>
-                          {c.name} (/{c.slug})
-                        </option>
-                      ))}
-                  </select>
-                </div>
-              )}
-
-              {/* Title & Slug */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div className="space-y-1">
-                  <label className="text-2xs font-mono font-medium text-zinc-400 block">
-                    {formMode === 'parent' ? 'Collection Name *' : 'Subcategory Name *'}
-                  </label>
-                  <input
-                    type="text"
-                    placeholder={formMode === 'parent' ? 'e.g. Kurta Sets' : 'e.g. Anarkali Sets'}
-                    value={name}
-                    onChange={(e) => {
-                      setName(e.target.value)
-                      if (!editingId || !slug) {
-                        setSlug(e.target.value.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, ''))
-                      }
-                    }}
-                    className="w-full h-8 bg-chrome-950 border border-chrome-800 px-2.5 text-xs text-zinc-200 placeholder-zinc-500 focus:border-zinc-400 focus:outline-none transition-colors"
-                    required
-                  />
-                </div>
-
-                <div className="space-y-1">
-                  <label className="text-2xs font-mono font-medium text-zinc-400 block">
-                    URL Slug *
-                  </label>
-                  <div className="relative">
-                    <span className="absolute left-2.5 top-1/2 -translate-y-1/2 text-zinc-500 font-mono text-xs">/</span>
-                    <input
-                      type="text"
-                      placeholder={formMode === 'parent' ? 'kurta-sets' : 'anarkali-sets'}
-                      value={slug}
-                      onChange={(e) => setSlug(e.target.value)}
-                      className="w-full h-8 bg-chrome-950 border border-chrome-800 pl-5 pr-2.5 text-xs font-mono text-zinc-200 placeholder-zinc-500 focus:border-zinc-400 focus:outline-none transition-colors"
-                      required
-                    />
-                  </div>
-                </div>
-              </div>
-
-              {/* Display Order */}
-              <div className="space-y-1">
-                <div className="flex items-center justify-between">
-                  <label className="text-2xs font-mono font-medium text-zinc-400 block">
-                    Display Order (Position Sequence)
-                  </label>
-                  <span className="text-2xs text-zinc-500 font-mono">1 = First, 2 = Second...</span>
-                </div>
+            <div className="space-y-1.5">
+              <label className="text-xs font-medium text-zinc-300 block">
+                URL Slug *
+              </label>
+              <div className="relative">
+                <span className="absolute left-3 top-1/2 -translate-y-1/2 text-zinc-500 font-mono text-xs">
+                  /
+                </span>
                 <input
-                  type="number"
-                  min="1"
-                  value={displayOrder}
-                  onChange={(e) => setDisplayOrder(e.target.value)}
-                  className="w-28 h-8 bg-chrome-950 border border-chrome-800 px-2.5 text-xs font-mono text-zinc-200 focus:border-zinc-400 focus:outline-none transition-colors"
-                />
-                <p className="text-2xs text-zinc-500 font-mono">
-                  Controls sorting order in storefront navbar (left-to-right) and mega-menu grid.
-                </p>
-              </div>
-
-              {/* Description */}
-              <div className="space-y-1">
-                <label className="text-2xs font-mono font-medium text-zinc-400 block">
-                  Description
-                </label>
-                <textarea
-                  rows={2}
-                  placeholder="Short description displayed on storefront flyouts and catalog filters"
-                  value={description}
-                  onChange={(e) => setDescription(e.target.value)}
-                  className="w-full bg-chrome-950 border border-chrome-800 p-2.5 text-xs text-zinc-200 placeholder-zinc-500 focus:border-zinc-400 focus:outline-none transition-colors"
+                  type="text"
+                  placeholder={formMode === 'parent' ? 'kurta-sets' : 'anarkali-sets'}
+                  value={slug}
+                  onChange={(e) => setSlug(e.target.value)}
+                  className="w-full h-9 bg-chrome-950 border border-chrome-800 rounded-md pl-6 pr-3 text-xs font-mono text-zinc-100 placeholder-zinc-500 focus:border-emerald-500 focus:outline-none transition-colors"
+                  required
                 />
               </div>
+            </div>
+          </div>
 
-              {/* Photography Section */}
-              <div className="space-y-3 p-3 bg-chrome-950/60 border border-chrome-800">
-                <div className="flex items-center justify-between">
-                  <span className="text-2xs font-mono font-medium text-zinc-300 flex items-center gap-1.5">
-                    <ImageIcon className="w-3.5 h-3.5 text-zinc-400" />
-                    Photography (Storefront Hover Mega-Menu)
-                  </span>
-                  <span className="text-2xs font-mono text-zinc-500">4:5 portrait</span>
-                </div>
+          {/* Display Order */}
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between">
+              <label className="text-xs font-medium text-zinc-300">
+                Display Order
+              </label>
+              <span className="text-3xs text-zinc-500">1 = First, 2 = Second</span>
+            </div>
+            <input
+              type="number"
+              min="1"
+              value={displayOrder}
+              onChange={(e) => setDisplayOrder(e.target.value)}
+              className="w-28 h-9 bg-chrome-950 border border-chrome-800 rounded-md px-3 text-xs font-mono tabular-nums text-zinc-100 focus:border-emerald-500 focus:outline-none transition-colors"
+            />
+            <p className="text-3xs text-zinc-500">
+              Controls left-to-right sorting in the storefront navbar and mega-menu grid.
+            </p>
+          </div>
 
-                <div className="flex gap-3 items-start">
-                  {/* Image Preview */}
-                  <div className="w-20 h-25 bg-chrome-900 border border-chrome-800 shrink-0 relative overflow-hidden flex items-center justify-center">
-                    {imageUrl ? (
-                      <Image
-                        src={imageUrl}
-                        alt={name || 'Category Preview'}
-                        fill
-                        unoptimized
-                        className="object-cover"
-                      />
-                    ) : (
-                      <div className="text-center p-1 text-zinc-500 text-2xs font-mono">
-                        No Image
-                      </div>
-                    )}
-                  </div>
+          {/* Description */}
+          <div className="space-y-1.5">
+            <label className="text-xs font-medium text-zinc-300 block">
+              Description
+            </label>
+            <textarea
+              rows={2}
+              placeholder="Short summary shown on storefront flyouts and catalog headers"
+              value={description}
+              onChange={(e) => setDescription(e.target.value)}
+              className="w-full bg-chrome-950 border border-chrome-800 rounded-md p-3 text-xs text-zinc-100 placeholder-zinc-500 focus:border-emerald-500 focus:outline-none transition-colors"
+            />
+          </div>
 
-                  <div className="flex-1 space-y-2.5 w-full">
-                    {/* File Upload */}
-                    <div>
-                      <input
-                        type="file"
-                        ref={fileInputRef}
-                        accept="image/*"
-                        onChange={handleFileUpload}
-                        className="hidden"
-                      />
-                      <Button
-                        type="button"
-                        variant="terminal"
-                        size="sm"
-                        isLoading={isUploading}
-                        onClick={() => fileInputRef.current?.click()}
-                        className="h-7 px-3 text-2xs bg-chrome-900 border-chrome-800 text-zinc-300 hover:bg-chrome-850 flex items-center gap-1.5 rounded-none font-mono"
-                      >
-                        <Upload className="w-3 h-3 text-zinc-400" />
-                        <span>{isUploading ? 'Uploading...' : 'Upload Image File'}</span>
-                      </Button>
-                    </div>
+          {/* Photography */}
+          <div className="space-y-3 p-4 rounded-lg bg-chrome-950/60 border border-chrome-800">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-medium text-zinc-200 flex items-center gap-1.5">
+                <ImageIcon className="w-3.5 h-3.5 text-zinc-400" />
+                <span>Mega-Menu Photography</span>
+              </span>
+              <span className="text-3xs text-zinc-500">Recommended 4:5 portrait</span>
+            </div>
 
-                    {/* Direct URL Input */}
-                    <div className="flex items-center gap-2">
-                      <input
-                        type="url"
-                        placeholder="https://images.unsplash.com/..."
-                        value={imageUrl}
-                        onChange={(e) => setImageUrl(e.target.value)}
-                        className="flex-1 h-8 bg-chrome-900 border border-chrome-800 px-2.5 text-xs text-zinc-200 placeholder-zinc-500 focus:border-zinc-400 focus:outline-none transition-colors"
-                      />
-                      {imageUrl && (
-                        <button
-                          type="button"
-                          onClick={() => setImageUrl('')}
-                          className="p-1.5 text-zinc-500 hover:text-zinc-300"
-                          title="Clear image"
-                        >
-                          <X className="w-3.5 h-3.5" />
-                        </button>
-                      )}
-                    </div>
-
-                    {/* Presets */}
-                    <div className="flex flex-wrap gap-1 pt-1">
-                      {CURATED_PRESETS.map((preset) => (
-                        <button
-                          key={preset.label}
-                          type="button"
-                          onClick={() => setImageUrl(preset.url)}
-                          className={`text-2xs font-mono px-2 py-0.5 border transition-colors ${
-                            imageUrl === preset.url
-                              ? 'bg-chrome-800 text-zinc-100 border-zinc-500 font-semibold'
-                              : 'bg-chrome-950 text-zinc-400 border-chrome-800 hover:text-zinc-200 hover:bg-chrome-850'
-                          }`}
-                        >
-                          {preset.label}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                </div>
+            <div className="flex flex-col sm:flex-row gap-3 items-start">
+              <div className="w-24 h-28 rounded-md bg-chrome-900 border border-chrome-800 shrink-0 relative overflow-hidden flex items-center justify-center">
+                {imageUrl ? (
+                  <Image
+                    src={imageUrl}
+                    alt={name || 'Category preview'}
+                    fill
+                    unoptimized
+                    className="object-cover"
+                  />
+                ) : (
+                  <span className="text-3xs text-zinc-500 text-center px-2">No image</span>
+                )}
               </div>
 
-              {/* Drawer Footer Actions */}
-              <div className="pt-3 flex items-center justify-end gap-2 border-t border-chrome-800 sticky bottom-0 bg-chrome-900/95 py-3 -mx-4 px-4 z-20">
+              <div className="flex-1 space-y-2.5 w-full">
+                <input
+                  type="file"
+                  ref={fileInputRef}
+                  accept="image/*"
+                  onChange={handleFileUpload}
+                  className="hidden"
+                />
                 <Button
                   type="button"
                   variant="terminal"
                   size="sm"
-                  onClick={cancelForm}
-                  className="h-7 px-3.5 text-2xs bg-chrome-900 border-chrome-800 text-zinc-300 hover:bg-chrome-850 rounded-none font-mono"
+                  isLoading={isUploading}
+                  onClick={() => fileInputRef.current?.click()}
+                  className="min-h-[34px] px-3 rounded-md text-xs bg-chrome-900 border-chrome-800 text-zinc-200 hover:bg-chrome-850 inline-flex items-center gap-1.5"
                 >
-                  Cancel
+                  <Upload className="w-3.5 h-3.5 text-zinc-400" />
+                  <span>{isUploading ? 'Uploading...' : 'Upload Image'}</span>
                 </Button>
-                <Button
-                  type="submit"
-                  variant="default"
-                  size="sm"
-                  isLoading={isSaving}
-                  className="bg-zinc-100 hover:bg-white text-zinc-950 font-semibold h-7 px-4 text-2xs rounded-none shadow-xs font-mono"
-                >
-                  {editingId
-                    ? 'Save Changes'
-                    : formMode === 'parent'
-                      ? 'Publish Collection'
-                      : 'Publish Subcategory'}
-                </Button>
+
+                <div className="flex items-center gap-1.5">
+                  <input
+                    type="url"
+                    placeholder="https://images.unsplash.com/..."
+                    value={imageUrl}
+                    onChange={(e) => setImageUrl(e.target.value)}
+                    className="flex-1 h-9 bg-chrome-900 border border-chrome-800 rounded-md px-3 text-xs text-zinc-100 placeholder-zinc-500 focus:border-emerald-500 focus:outline-none transition-colors"
+                  />
+                  {imageUrl && (
+                    <button
+                      type="button"
+                      onClick={() => setImageUrl('')}
+                      className="h-9 w-9 rounded-md border border-chrome-800 bg-chrome-900 text-zinc-400 hover:text-zinc-100 inline-flex items-center justify-center transition-colors"
+                      title="Clear image"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+
+                <div className="space-y-1">
+                  <span className="text-3xs text-zinc-500 block">Quick presets</span>
+                  <div className="flex flex-wrap gap-1.5">
+                    {CURATED_PRESETS.map((preset) => {
+                      const selected = imageUrl === preset.url
+                      return (
+                        <button
+                          key={preset.label}
+                          type="button"
+                          onClick={() => setImageUrl(preset.url)}
+                          className={`text-3xs font-medium px-2 py-1 rounded-md border transition-colors ${
+                            selected
+                              ? 'bg-chrome-850 text-zinc-100 border-emerald-500/70'
+                              : 'bg-chrome-900 text-zinc-400 border-chrome-800 hover:text-zinc-100 hover:bg-chrome-850'
+                          }`}
+                        >
+                          {preset.label}
+                        </button>
+                      )
+                    })}
+                  </div>
+                </div>
               </div>
-            </form>
+            </div>
           </div>
-        </div>
-      )}
+        </form>
+      </SlideOverDrawer>
 
       {/* Assign Garments Slide-Over Drawer */}
       <SlideOverDrawer
@@ -1207,50 +1269,81 @@ export default function AdminCategoriesPage() {
         onClose={() => setAssignTarget(null)}
         title={
           assignTarget
-            ? `Assign Garments -> ${
+            ? `Assign Garments — ${
                 assignTarget.targetCategory.parent_id
                   ? `${assignTarget.parentCategory.name} / ${assignTarget.targetCategory.name}`
                   : assignTarget.parentCategory.name
               }`
             : 'Assign Garments'
         }
-        description="Select existing catalog garments to move into this taxonomy node and sync live to Storefront."
+        description="Select catalog garments to place inside this category node and sync to the storefront."
         width="lg"
+        footer={
+          assignTarget ? (
+            <div className="w-full flex items-center justify-between gap-3">
+              <span className="text-xs text-zinc-400 tabular-nums">
+                {selectedAssignIds.size} selected
+              </span>
+              <div className="flex items-center gap-2">
+                <Button
+                  type="button"
+                  variant="terminal"
+                  size="sm"
+                  onClick={() => setAssignTarget(null)}
+                  className="min-h-[34px] px-3.5 rounded-md text-xs bg-chrome-900 border-chrome-800 text-zinc-200 hover:bg-chrome-850"
+                >
+                  Cancel
+                </Button>
+                <Button
+                  type="button"
+                  variant="default"
+                  size="sm"
+                  disabled={selectedAssignIds.size === 0 || isSavingAssign}
+                  isLoading={isSavingAssign}
+                  onClick={handleConfirmAssignGarments}
+                  className="min-h-[34px] px-4 rounded-md bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-xs"
+                >
+                  Assign {selectedAssignIds.size || ''} Garment{selectedAssignIds.size === 1 ? '' : 's'}
+                </Button>
+              </div>
+            </div>
+          ) : undefined
+        }
       >
         {assignTarget && (
           <div className="space-y-4">
-            <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+            <div className="flex flex-col sm:flex-row sm:items-center gap-2.5">
               <div className="relative flex-1">
-                <Search className="w-3.5 h-3.5 text-zinc-500 absolute left-2.5 top-2.5" />
+                <Search className="w-3.5 h-3.5 text-zinc-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <input
                   type="text"
                   value={assignSearch}
                   onChange={(e) => setAssignSearch(e.target.value)}
                   placeholder="Search garments by title or current category..."
-                  className="w-full h-8 bg-chrome-950 border border-chrome-800 pl-8 pr-3 text-xs text-zinc-100 placeholder-zinc-500 focus:outline-none focus:border-emerald-600"
+                  className="w-full h-9 bg-chrome-950 border border-chrome-800 rounded-md pl-9 pr-3 text-xs text-zinc-100 placeholder-zinc-500 focus:outline-none focus:border-emerald-500 transition-colors"
                 />
               </div>
-              <label className="flex items-center gap-1.5 text-2xs font-mono text-zinc-300 cursor-pointer shrink-0">
+              <label className="flex items-center gap-2 text-xs text-zinc-300 cursor-pointer shrink-0 select-none">
                 <input
                   type="checkbox"
                   checked={assignOnlyOther}
                   onChange={(e) => setAssignOnlyOther(e.target.checked)}
-                  className="w-3.5 h-3.5 accent-emerald-600"
+                  className="w-4 h-4 rounded accent-emerald-600"
                 />
                 <span>Hide already here</span>
               </label>
             </div>
 
             {loadingAssignProducts ? (
-              <div className="py-12 text-center text-xs font-mono text-zinc-400">
+              <div className="py-12 text-center text-xs text-zinc-400">
                 Loading active garments...
               </div>
             ) : filteredAssignProducts.length === 0 ? (
-              <div className="py-12 text-center text-xs font-mono text-zinc-500 border border-dashed border-chrome-800">
+              <div className="py-12 text-center text-xs text-zinc-400 rounded-lg border border-dashed border-chrome-800">
                 No matching garments found.
               </div>
             ) : (
-              <div className="max-h-[420px] overflow-y-auto border border-chrome-800 divide-y divide-chrome-800 bg-chrome-950">
+              <div className="max-h-[460px] overflow-y-auto rounded-lg border border-chrome-800 divide-y divide-chrome-800 bg-chrome-950 admin-scroller">
                 {filteredAssignProducts.map((prod) => {
                   const isChecked = selectedAssignIds.has(prod.id)
                   const isAlreadyHere = prod.category_id === assignTarget.targetCategory.id
@@ -1266,18 +1359,18 @@ export default function AdminCategoriesPage() {
                   return (
                     <label
                       key={prod.id}
-                      className={`flex items-center justify-between gap-3 p-2.5 cursor-pointer transition-colors ${
+                      className={`flex items-center justify-between gap-3 px-3 py-2.5 cursor-pointer transition-colors ${
                         isChecked ? 'bg-emerald-950/30' : 'hover:bg-chrome-900'
                       }`}
                     >
-                      <div className="flex items-center gap-2.5 min-w-0">
+                      <div className="flex items-center gap-3 min-w-0">
                         <input
                           type="checkbox"
                           checked={isChecked}
                           onChange={() => toggleAssignProductId(prod.id)}
-                          className="w-3.5 h-3.5 accent-emerald-600 shrink-0"
+                          className="w-4 h-4 rounded accent-emerald-600 shrink-0"
                         />
-                        <div className="w-8 h-8 bg-chrome-900 border border-chrome-800 relative shrink-0 overflow-hidden">
+                        <div className="w-10 h-10 rounded-md bg-chrome-900 border border-chrome-800 relative shrink-0 overflow-hidden">
                           {prod.image_url && (
                             <Image
                               src={prod.image_url}
@@ -1292,7 +1385,7 @@ export default function AdminCategoriesPage() {
                           <div className="text-xs font-medium text-zinc-100 truncate">
                             {prod.title}
                           </div>
-                          <div className="text-2xs font-mono text-zinc-400 flex items-center gap-2">
+                          <div className="text-3xs text-zinc-400 tabular-nums flex items-center gap-1.5 mt-0.5">
                             <span>{formatINR(Number(prod.price) || 0)}</span>
                             <span>&middot;</span>
                             <span>{prod.stock} units</span>
@@ -1300,13 +1393,13 @@ export default function AdminCategoriesPage() {
                         </div>
                       </div>
 
-                      <div className="shrink-0 text-right">
+                      <div className="shrink-0">
                         {isAlreadyHere ? (
-                          <span className="px-1.5 py-0.5 text-3xs font-mono bg-emerald-950 text-emerald-300 border border-emerald-700">
-                            Already Here
+                          <span className="px-2 py-0.5 rounded-full text-3xs font-medium bg-emerald-950/50 text-emerald-300 border border-emerald-800/70">
+                            Already here
                           </span>
                         ) : (
-                          <span className="px-1.5 py-0.5 text-3xs font-mono bg-chrome-900 text-zinc-400 border border-chrome-800">
+                          <span className="px-2 py-0.5 rounded-full text-3xs font-medium bg-chrome-900 text-zinc-400 border border-chrome-800 max-w-[160px] truncate inline-block">
                             {currentPath}
                           </span>
                         )}
@@ -1316,36 +1409,29 @@ export default function AdminCategoriesPage() {
                 })}
               </div>
             )}
-
-            <div className="pt-3 border-t border-chrome-800 flex items-center justify-between gap-2">
-              <span className="text-2xs font-mono text-zinc-400">
-                {selectedAssignIds.size} selected
-              </span>
-              <div className="flex items-center gap-2">
-                <Button
-                  type="button"
-                  variant="terminal"
-                  size="sm"
-                  onClick={() => setAssignTarget(null)}
-                  className="h-8 px-3 text-2xs font-mono rounded-none"
-                >
-                  Cancel
-                </Button>
-                <Button
-                  type="button"
-                  size="sm"
-                  disabled={selectedAssignIds.size === 0 || isSavingAssign}
-                  isLoading={isSavingAssign}
-                  onClick={handleConfirmAssignGarments}
-                  className="h-8 px-4 bg-emerald-700 hover:bg-emerald-600 text-white font-mono text-2xs uppercase tracking-wider rounded-none"
-                >
-                  Assign {selectedAssignIds.size || ''} Garment{selectedAssignIds.size === 1 ? '' : 's'}
-                </Button>
-              </div>
-            </div>
           </div>
         )}
       </SlideOverDrawer>
-    </div>
+
+      {/* Delete Confirmation Modal */}
+      <ConfirmModal
+        isOpen={!!deleteTarget}
+        title={deleteTarget ? `Delete "${deleteTarget.name}"?` : 'Delete category?'}
+        description={
+          deleteTarget && deleteTarget.childCount > 0
+            ? `This parent category contains ${deleteTarget.childCount} subcategor${
+                deleteTarget.childCount === 1 ? 'y' : 'ies'
+              }. Deleting it may unlink those child entries and affect storefront navigation.`
+            : 'This will remove the category from your storefront navigation and catalog filters.'
+        }
+        confirmLabel="Delete Category"
+        variant="danger"
+        isLoading={isDeleting}
+        onConfirm={handleConfirmDelete}
+        onCancel={() => {
+          if (!isDeleting) setDeleteTarget(null)
+        }}
+      />
+    </PageShell>
   )
 }

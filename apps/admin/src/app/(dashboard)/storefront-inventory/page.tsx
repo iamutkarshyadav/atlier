@@ -24,54 +24,47 @@ export default async function StorefrontInventoryPage() {
   ])
 
   return (
-    <div className="space-y-4 font-mono pb-16">
+    <div className="space-y-5 max-w-[1600px] mx-auto pb-16">
       {/* Header */}
-      <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 border-b border-chrome-800 pb-3">
-        <div>
-          <h1 className="text-base font-semibold text-zinc-100 flex items-center gap-2">
-            <Store className="w-4 h-4 text-emerald-400" />
-            <span>Storefront Inventory & Merchandising</span>
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 border-b border-chrome-800 pb-4">
+        <div className="min-w-0">
+          <h1 className="text-xl font-semibold text-zinc-100 flex items-center gap-2">
+            <Store className="w-5 h-5 text-emerald-500 shrink-0" />
+            <span>Storefront Inventory &amp; Merchandising</span>
           </h1>
-          <p className="text-2xs text-zinc-400">
-            All vendor inbound items & live Storefront garments — upload up to 10 photos, adjust retail prices & MRP, and control live publication
+          <p className="text-xs text-zinc-400 mt-1">
+            Assign a category, add photos (or generate in AI Studio), set your selling price, and publish live to the storefront.
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
-          <Link href="/inbound">
-            <Button
-              variant="terminal"
-              size="sm"
-              className="h-7 px-2.5 text-2xs bg-chrome-900 text-emerald-300 border border-emerald-800/70 hover:bg-emerald-950/40 flex items-center gap-1.5"
-            >
-              <PackageCheck className="w-3 h-3" /> Inbound Desk
-            </Button>
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <Link
+            href="/inbound"
+            className="min-h-[34px] px-3 py-1.5 rounded-md text-xs font-medium bg-chrome-900 text-zinc-200 border border-chrome-800 hover:bg-chrome-850 inline-flex items-center gap-1.5 whitespace-nowrap transition-colors"
+          >
+            <PackageCheck className="w-3.5 h-3.5 text-zinc-400" />
+            <span>Inbound Desk</span>
           </Link>
-          <Link href="/transfers">
-            <Button
-              variant="terminal"
-              size="sm"
-              className="h-7 px-2.5 text-2xs bg-chrome-900 text-zinc-300 border border-chrome-800 hover:bg-chrome-850 flex items-center gap-1.5"
-            >
-              <ArrowLeftRight className="w-3 h-3 text-zinc-400" /> Transfers
-            </Button>
+          <Link
+            href="/transfers"
+            className="min-h-[34px] px-3 py-1.5 rounded-md text-xs font-medium bg-chrome-900 text-zinc-200 border border-chrome-800 hover:bg-chrome-850 inline-flex items-center gap-1.5 whitespace-nowrap transition-colors"
+          >
+            <ArrowLeftRight className="w-3.5 h-3.5 text-zinc-400" />
+            <span>Transfers</span>
           </Link>
-          <Link href="/ledger">
-            <Button
-              variant="terminal"
-              size="sm"
-              className="h-7 px-2.5 text-2xs bg-chrome-900 text-zinc-300 border border-chrome-800 hover:bg-chrome-850 flex items-center gap-1.5"
-            >
-              <FileText className="w-3 h-3 text-zinc-400" /> Audit Ledger
-            </Button>
+          <Link
+            href="/ledger"
+            className="min-h-[34px] px-3 py-1.5 rounded-md text-xs font-medium bg-chrome-900 text-zinc-200 border border-chrome-800 hover:bg-chrome-850 inline-flex items-center gap-1.5 whitespace-nowrap transition-colors"
+          >
+            <FileText className="w-3.5 h-3.5 text-zinc-400" />
+            <span>Audit Ledger</span>
           </Link>
-          <Link href="/storefront-inventory/new">
-            <Button
-              size="sm"
-              className="h-7 px-3 text-2xs bg-zinc-100 hover:bg-white text-zinc-950 font-semibold rounded-none flex items-center gap-1.5"
-            >
-              <Plus className="w-3.5 h-3.5" /> List Inbound Item
-            </Button>
+          <Link
+            href="/storefront-inventory/new"
+            className="min-h-[34px] px-3.5 py-1.5 rounded-md text-xs font-semibold bg-zinc-100 hover:bg-white text-zinc-950 inline-flex items-center gap-1.5 whitespace-nowrap transition-colors"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            <span>List Inbound Item</span>
           </Link>
         </div>
       </div>

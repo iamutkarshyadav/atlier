@@ -63,16 +63,16 @@ export function SlideOverDrawer({
           {/* Header */}
           <div className="px-6 py-4 border-b border-chrome-800 flex items-start justify-between bg-chrome-950">
             <div>
-              <h2 className="text-sm font-semibold uppercase tracking-wider text-white font-mono">
+              <h2 className="text-sm font-semibold text-zinc-100">
                 {title}
               </h2>
               {desc && (
-                <p className="text-xs text-neutral-400 font-sans mt-0.5">{desc}</p>
+                <p className="text-xs text-zinc-400 font-sans mt-0.5">{desc}</p>
               )}
             </div>
             <button
               onClick={onClose}
-              className="p-1.5 text-neutral-400 hover:text-white hover:bg-chrome-800 transition-colors rounded-none"
+              className="p-1.5 text-zinc-400 hover:text-zinc-100 hover:bg-chrome-850 transition-colors rounded-md"
               aria-label="Close drawer"
             >
               <X className="w-4 h-4" />
@@ -80,7 +80,7 @@ export function SlideOverDrawer({
           </div>
 
           {/* Scrollable Body */}
-          <div className="flex-1 overflow-y-auto p-6 space-y-6 text-neutral-200 text-xs">
+          <div className="flex-1 overflow-y-auto p-6 space-y-6 text-zinc-200 text-xs admin-scroller">
             {children}
           </div>
 
